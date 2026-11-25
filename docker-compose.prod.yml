@@ -142,6 +142,11 @@ services:
       # 已核实 frontend 依赖树无 native 二进制（零 .node），Windows 主树可安全共享。
       - ${YUNNAN_SOURCE_ROOT:-.}/./frontend/package.json:/app/frontend/package.json:ro
       - ${YUNNAN_SOURCE_ROOT:-.}/./frontend/node_modules:/app/frontend/node_modules
+      # 预构建产物（2026-11-25 发布隔离）：make_release 在生成阶段构建好 dist 并写指纹戳
+      # （deploy/release_tool.py prebuild），启动脚本核对一致就跳过构建——切换窗口不再有
+      # 高内存编译（2026-11-25 切换时构建与推理 worker 加载模型争内存，worker 崩溃重启
+      # 3 次）。挂 rw：无戳或指纹不符时现场构建要能写回 dist 与戳。
+      - ${YUNNAN_SOURCE_ROOT:-.}/./frontend/dist:/app/frontend/dist
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3000/ >/dev/null || exit 1"]
       interval: 30s
@@ -292,6 +297,8 @@ services:
       - ${YUNNAN_SOURCE_ROOT:-.}/./docker:/app/docker:ro
       - ${YUNNAN_SOURCE_ROOT:-.}/./miner/src:/app/miner/src:ro
       - ${YUNNAN_SOURCE_ROOT:-.}/./miner/vite.config.js:/app/miner/vite.config.js:ro
+      # 预构建产物，与 frontend 的 dist 挂载同一机制（见上方注释）；rw 供回退现场构建写回
+      - ${YUNNAN_SOURCE_ROOT:-.}/./miner/dist:/app/miner/dist
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:4000/ >/dev/null || exit 1"]
       interval: 30s

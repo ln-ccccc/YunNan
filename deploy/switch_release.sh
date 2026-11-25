@@ -18,7 +18,9 @@
 #   --hash-assets          切完的核对里把运行时资产逐个重算 SHA256（读 10GB，多几分钟）；默认只比大小和文件数
 #
 # 顺序：核对发布目录 → 用目标目录渲染配置并对账 → 查进行中的任务 → 写 .env →
-#       后端与 worker → GeoView → Miner 适配层与界面 → 核对运行中的栈。
+#       后端 → GeoView → Miner 适配层与界面 → worker（最后：模型加载不再与前端
+#       构建重叠，2026-11-25 生产切换曾因此打断推理 worker 3 次）→ 核对运行中的栈。
+#       发布目录带预构建产物（指纹戳一致）时，前端容器启动只服务、不编译。
 #
 # 失败安全：
 # - 前三步只读。写 .env 之前无论哪一步失败，.env 一个字节都不动。
@@ -207,9 +209,17 @@ run_stages() {
   if [ "$WITH_MYSQL" = 1 ] && ! docker inspect "$PROJECT-mysql" >/dev/null 2>&1; then
     switch_stage "创建数据库" mysql || fail "数据库没有起来"
   fi
-  switch_stage "后端与 worker" backend ${WORKERS[@]+"${WORKERS[@]}"} || fail "后端阶段没有健康（容器退出了，或等了 $TIMEOUT 秒；见上面的容器状态与日志）"
-  switch_stage "GeoView" frontend || fail "GeoView 阶段没有健康（容器退出了，或等了 $TIMEOUT 秒；冷构建要四五分钟，可以加大 --timeout）"
+  switch_stage "后端" backend || fail "后端阶段没有健康（容器退出了，或等了 $TIMEOUT 秒；见上面的容器状态与日志）"
+  switch_stage "GeoView" frontend || fail "GeoView 阶段没有健康（容器退出了，或等了 $TIMEOUT 秒；没有预构建产物时冷构建要四五分钟，可以加大 --timeout）"
   switch_stage "Miner 适配层与界面" miner-api miner-web || fail "Miner 阶段没有健康（容器退出了，或等了 $TIMEOUT 秒；见上面的容器状态与日志）"
+  # worker 最后切换：模型加载（CPU 回退路径进程内存 ~4GiB）不再与前端构建重叠，
+  # 2026-11-25 生产切换时两者争内存，推理 worker 被打断重启 3 次。
+  # 就绪语义（不需要看显存）：进程存活=docker running；健康=compose 健康检查
+  # （worker 是 DB 心跳）；模型就绪=首次能力心跳——run_forever 先 initialize()
+  # （模型加载+冒烟）成功、之后才开始心跳循环，心跳新鲜即模型已加载。
+  if [ ${#WORKERS[@]} -gt 0 ]; then
+    switch_stage "worker（最后切换，避免与前端构建争内存）" ${WORKERS[@]+"${WORKERS[@]}"} || fail "worker 阶段没有健康（容器退出了，或等了 $TIMEOUT 秒；见上面的容器状态与日志）"
+  fi
 }
 
 # 切换状态文件与发布目录放在一起（仓库之外）。生产（项目名 yunnan）用 .switch-state.json；

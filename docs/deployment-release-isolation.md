@@ -316,3 +316,34 @@ deploy/switch_release.sh <发布目录> --project yunnan-rehearsal \
   与改造前"没有权重"的状态等价，但会留下一个 0 字节的 `model.pth`，容易看错。
 - 本机 Docker 虚拟机只有 4 核、6 GB，演练与生产、验收栈同在一台机器上；GeoView 构建期间生产会变慢。
 - 在这台机器之外的环境（Linux 宿主、别的 Docker 配置）没有测过。
+
+## 10. 预构建与切换顺序（2026-11-25 资源竞争修复）
+
+2026-11-25 生产切换时，推理 worker 因内存竞争崩溃重启 3 次（最终自愈，但不能把反复重启当部署策略）。
+根因：切换把 worker 与后端放在第一个阶段重启，模型加载（CPU 回退路径进程内存约 4 GiB）与随后
+GeoView / Miner 容器启动时的高内存编译（vue-cli / vite，compose 分别限 2 GiB / 768 MiB）重叠。
+本次修复（候选改进，未经确认不部署、不重启生产）：
+
+1. **worker 最后切换**：`run_stages` 顺序改为 后端 → GeoView → Miner → worker。模型加载不再与任何
+   前端构建重叠；切换期间本就没有运行中的任务（切换前有任务闸门），worker 晚几分钟启动没有业务影响。
+2. **前端预构建**：`deploy/make_release.sh` 在生成阶段（第 3/5 步）调用 `release_tool.py prebuild`，
+   用运行镜像起一次性容器（`--memory` 与 compose 上限一致、`--env-file` 与切换时同一批）把 GeoView 与
+   Miner 界面构建进发布目录，并写指纹戳（`docker/prebuild_stamp.py`，锁定 config.yaml、源码、
+   package.json 与构建相关环境变量——这些会被烤进 bundle）。compose 把 `frontend/dist`、`miner/dist`
+   从发布目录挂进容器；启动脚本核对戳一致就直接服务，**切换窗口里不再有高内存编译**。
+3. **就绪语义分层**（不看显存）：进程存活 = docker `running`；健康 = compose 健康检查（worker 是
+   DB 心跳判活，`worker_healthcheck.py`）；模型就绪 = 首次能力心跳——`run_forever` 先 `initialize()`
+   （模型加载 + 冒烟）成功、之后才开始心跳循环，心跳新鲜即模型已加载，切换脚本的等健康等待因此已经
+   覆盖模型就绪。
+4. **有界等待与回滚不变**：每次 docker 调用 5 分钟、每阶段健康等待 `--timeout`（默认 900 秒）；
+   写 .env 之前的失败（含预构建失败）什么都不改，之后的失败按状态文件给出 `--rollback` 恢复命令，
+   不自动回滚的既有设计保持不变。
+
+兼容性：没有预构建产物的发布目录（此前生成的、回滚目标）在切换时由 Docker 把缺失的 dist 挂载源建成
+空目录，启动脚本核对不到戳就照旧现场构建并回写戳——行为与改造前等价。演练栈的 config-override 端口
+与生成时不同会指纹不符，同样回退现场构建（演练发现不了跳过构建的好处，也不会被它坑）。
+
+测试：`deploy/test_switch_order.sh`（顺序/失败传播/跳过/mysql 最前，纯桩）、`deploy/test_prebuild_stamp.py`
+（指纹稳定性与敏感性 7 例）、`deploy/test_start_prebuild_skip.sh`（跳过/回退/回写 10 例），
+与既有 `test_release_tool.py`（49）、`test_release_tool_state.py`（10）、`test_switch_state.sh`、
+`test_switch_wait_healthy.sh`（真实小容器）全绿。`YUNNAN_SKIP_PREBUILD=1` 是生成阶段的逃生口，尽量别用。

@@ -71,6 +71,9 @@ ASSET_PATHS = tuple(path for path, _, _ in ASSETS)
 ASSET_KIND = {path: kind for path, kind, _ in ASSETS}
 # 命名卷的挂载点
 MOUNTPOINTS = ("backend/static", "backend/runtime/inference_jobs")
+# 预构建产物的挂载点（2026-11-25 发布隔离）：make_release 在生成阶段构建好并写指纹戳
+# （docker/prebuild_stamp.py），compose 从发布目录挂进前端容器，切换窗口不再现场编译
+DIST_DIRS = ("frontend/dist", "miner/dist")
 # backend 的指纹不计这些路径：发布目录里是空挂载点，容器里被卷或真资产盖住
 EXCLUDED = MOUNTPOINTS + ASSET_PATHS
 # 开发树的发布路径下，未提交但不属于运行时资产的东西。清单之外的一律拦下：靠"整个开发树一起挂上去"
@@ -480,7 +483,7 @@ def cmd_untracked_check(args):
 
 def cmd_placeholders(args):
     release = Path(args.release)
-    for relative in MOUNTPOINTS:
+    for relative in MOUNTPOINTS + DIST_DIRS:
         (release / relative).mkdir(parents=True, exist_ok=True)
     for relative in ASSET_PATHS:
         target = release / relative
@@ -489,7 +492,87 @@ def cmd_placeholders(args):
         else:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.touch()
-    print("已建 %d 个空挂载点" % (len(MOUNTPOINTS) + len(ASSETS)))
+    print("已建 %d 个空挂载点" % (len(MOUNTPOINTS) + len(DIST_DIRS) + len(ASSETS)))
+
+
+# 预构建哪两个前端：容器内工作目录、内存上限（与 compose 的 mem_limit 对齐）、
+# 从发布目录挂什么（与 compose 的 volumes 一致）、构建命令（与 start-*.sh 的
+# 构建段一致）。2026-11-25 生产切换时，启动容器内的高内存编译与推理 worker
+# 加载模型争内存，worker 被打断重启 3 次——预构建把编译移出切换窗口。
+PREBUILD_TARGETS = (
+    ("frontend", {
+        "workdir": "/app/frontend",
+        "memory": "2048m",
+        "dist": "frontend/dist",
+        "mounts": (("config.yaml", True), ("docker", True), ("frontend/src", True),
+                   ("frontend/package.json", True), ("frontend/node_modules", False)),
+        "env": {},
+        "command": "python /app/docker/write-runtime-env.py"
+                   " && node /app/docker/check-node-deps.mjs /app/frontend"
+                   " && npm run build",
+    }),
+    ("miner", {
+        "workdir": "/app/miner",
+        "memory": "768m",
+        "dist": "miner/dist",
+        "mounts": (("config.yaml", True), ("docker", True), ("miner/src", True),
+                   ("miner/vite.config.js", True)),
+        # compose 给 miner-web 显式设了空串，保持一致，指纹才对得上
+        "env": {"VITE_MINER_API_BASE_URL": ""},
+        "command": "python /app/docker/write-runtime-env.py"
+                   " && env PATH=/opt/node20/bin:$PATH node /app/docker/check-node-deps.mjs /app/miner"
+                   " && env PATH=/opt/node20/bin:$PATH npm run build",
+    }),
+)
+PREBUILD_TIMEOUT = 1800   # 冷构建四五分钟，上限半小时
+
+
+def cmd_prebuild(args):
+    """在发布目录里预构建 GeoView 与 Miner 界面并写指纹戳（发布生成阶段执行）。
+
+    失败即中止：make_release 不会把没构建好的目录交付出去。指纹戳把 config.yaml、
+    源码、package.json 与构建相关的环境变量一并锁定，容器启动时核对一致才跳过构建。
+    """
+    release = Path(args.release).resolve()
+    image = args.image or os.environ.get("APP_IMAGE") or "yunnan-runtime:current"
+    stamp_tool = Path(__file__).resolve().parent.parent / "docker" / "prebuild_stamp.py"
+    if not stamp_tool.is_file():
+        sys.exit("找不到指纹戳工具：%s" % stamp_tool)
+    env_files = [Path(item) for item in (args.env_file or default_env_files())]
+    missing = [str(item) for item in env_files if not item.is_file()]
+    if missing:
+        sys.exit("环境文件不存在：%s" % ", ".join(missing))
+    for kind, target in PREBUILD_TARGETS:
+        dist = release / target["dist"]
+        dist.mkdir(parents=True, exist_ok=True)
+        run_arguments = ["--rm", "--memory", target["memory"], "--workdir", target["workdir"]]
+        for relative, read_only in target["mounts"]:
+            suffix = ":ro" if read_only else ""
+            run_arguments += ["--volume", "%s:/app/%s%s" % ((release / relative).as_posix(), relative, suffix)]
+        for key, value in target["env"].items():
+            run_arguments += ["--env", "%s=%s" % (key, value)]
+        for item in env_files:
+            run_arguments += ["--env-file", item.as_posix()]
+        print("[prebuild/%s] 构建 %s（内存上限 %s）" % (kind, target["dist"], target["memory"]))
+        process = docker("run", *run_arguments, image, "/bin/bash", "-c", target["command"], timeout=PREBUILD_TIMEOUT)
+        if process.returncode != 0:
+            print(text(process)[-2000:], file=sys.stderr)
+            sys.exit("预构建 %s 失败（退出码 %s）。发布目录不要交付：先解决再重新生成。"
+                     % (kind, process.returncode))
+        if not (dist / "index.html").is_file():
+            sys.exit("预构建 %s 结束但 %s/index.html 不存在，构建产物不可信。" % (kind, target["dist"]))
+        stamp = run([sys.executable, str(stamp_tool), kind, release.as_posix(),
+                     "--write", (dist / ".prebuilt.json").as_posix()], timeout=60)
+        if stamp.returncode != 0:
+            sys.exit("预构建 %s 的指纹戳写入失败：%s" % (kind, text(stamp)))
+        print(text(stamp))
+    print("预构建完成：切换窗口里前端容器不再编译。")
+
+
+def default_env_files():
+    """与切换时 compose 读的同一批环境文件（存在的才算）。"""
+    repo = Path(__file__).resolve().parent.parent
+    return [repo / name for name in (".env", "image_bundle.env") if (repo / name).is_file()]
 
 
 def asset_signature(kind, status):
@@ -974,6 +1057,13 @@ def main(argv):
     placeholders = commands.add_parser("placeholders", help="建空挂载点")
     placeholders.add_argument("release")
     placeholders.set_defaults(handler=cmd_placeholders)
+
+    prebuild = commands.add_parser("prebuild", help="预构建 GeoView 与 Miner 界面并写指纹戳（发布生成阶段执行）")
+    prebuild.add_argument("release")
+    prebuild.add_argument("--image", help="构建用的运行镜像（默认 APP_IMAGE 环境变量，再退 yunnan-runtime:current）")
+    prebuild.add_argument("--env-file", action="append", default=[],
+                          help="构建容器继承的环境文件，可重复；与切换时 compose 用的一致（缺省取仓库下存在的那几份）")
+    prebuild.set_defaults(handler=cmd_prebuild)
 
     manifest = commands.add_parser("manifest", help="写 RELEASE.json")
     manifest.add_argument("release")
