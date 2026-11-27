@@ -40,6 +40,17 @@
         show-icon
       />
 
+      <!-- 近距离底图（2026-11-28）：当年原始影像叠在项目底图之上；独立 v-if，不参与下方 v-else 链 -->
+      <div v-if="sourceImageryText" class="source-imagery-bar" :data-available="sourceImagery?.available ? 'true' : 'false'">
+        <el-checkbox
+          v-if="sourceImagery?.available"
+          v-model="sourceImageryVisible"
+          size="small"
+          @change="applySourceImageryVisibility"
+        >显示高清影像</el-checkbox>
+        <span class="source-imagery-text">{{ sourceImageryText }}</span>
+      </div>
+
       <!-- 被取代提示（2026-11-24）：概览、台账、变化矩阵、溯源只认"同矿山同年 id 最大的
            那条"成果。生产 3036 条可编辑成果里 2387 条已被更新的推理成果取代，此前编辑它们
            没有任何提示，保存成功却哪里都不体现。与上面的覆盖提示一样独立成链 -->
@@ -187,6 +198,7 @@ import {
   exportClassificationResult,
   getClassificationResult,
   getClassificationRevisions,
+  getClassificationSourceImagery,
   saveClassificationRevision,
   simplifyClassificationGeometries,
   unionClassificationGeometries,
@@ -211,6 +223,13 @@ import {
   rewriteFeatureCollectionJson,
 } from '@/utils/classificationEditor.mjs';
 import { createEditorHistory } from '@/utils/classificationEditorHistory.mjs';
+import {
+  SOURCE_IMAGERY_LAYER_ID,
+  SOURCE_IMAGERY_SOURCE_ID,
+  describeSourceImagery,
+  sourceImageryBeforeId,
+  sourceImagerySpec,
+} from '@/utils/editorSourceImagery.mjs';
 import {
   createSimplifiedRegistry,
   createValidationCoordinator,
@@ -384,11 +403,17 @@ export default {
       map: null,
       draw: null,
       tileTemplate: null,
+      // 近距离编辑用的当年原始影像（叠在项目底图之上）；null 表示尚未取到
+      sourceImagery: null,
+      sourceImageryVisible: true,
     };
   },
   computed: {
     hasBasemap() {
-      return Boolean(this.tileTemplate);
+      return Boolean(this.tileTemplate) || Boolean(this.sourceImagery?.available);
+    },
+    sourceImageryText() {
+      return describeSourceImagery(this.sourceImagery);
     },
     // 选中面地类不一致（E2-b）：合并按钮置灰并用 title 说明，
     // 不再等用户点了才报"仅支持合并同地类的面"
@@ -694,7 +719,33 @@ export default {
         this.map.on('draw.delete', this.handleDrawDelete);
         this.map.on('draw.selectionchange', this.handleSelectionChange);
         this.fitToCurrentFeatures(bounds);
+        this.loadSourceImagery();
       });
+    },
+    async loadSourceImagery() {
+      // 绑定发起时的地图实例与成果：切换成果/卸载后晚到的响应直接丢弃
+      const map = this.map;
+      const resultId = this.context?.resultId;
+      let meta;
+      try {
+        meta = await getClassificationSourceImagery(this.context.projectId, resultId);
+      } catch (error) {
+        meta = { available: false, year: this.result?.year, reason: error?.message || '读取失败' };
+      }
+      if (map !== this.map || resultId !== this.context?.resultId || !this.map) return;
+      this.sourceImagery = meta;
+      const spec = sourceImagerySpec(meta, global.BASEURL);
+      if (!spec || this.map.getSource(SOURCE_IMAGERY_SOURCE_ID)) return;
+      this.map.addSource(SOURCE_IMAGERY_SOURCE_ID, spec.source);
+      // 插在项目底图之上、绘制图层之下，否则影像会盖住正在编辑的图斑
+      this.map.addLayer(spec.layer, sourceImageryBeforeId(this.map.getStyle()?.layers));
+      this.applySourceImageryVisibility();
+    },
+    applySourceImageryVisibility() {
+      if (!this.map || !this.map.getLayer(SOURCE_IMAGERY_LAYER_ID)) return;
+      this.map.setLayoutProperty(
+        SOURCE_IMAGERY_LAYER_ID, 'visibility', this.sourceImageryVisible ? 'visible' : 'none',
+      );
     },
     destroyMap() {
       // 待校验的 draw id 随画布一起作废，逐面的校验状态清空：切换成果或卸载后，
@@ -708,6 +759,7 @@ export default {
       this.map = null;
       this.draw = null;
       this.tileTemplate = null;
+      this.sourceImagery = null;
       this.drawMode = 'simple_select';
     },
     fitToCurrentFeatures(manifestBounds = null) {
@@ -1494,6 +1546,19 @@ h1 {
 .editor-alert {
   margin-top: 22px;
 }
+
+.source-imagery-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  max-width: 1480px;
+  margin: 12px auto 0;
+  color: #4d6460;
+  font-size: 12px;
+}
+.source-imagery-bar[data-available="false"] { color: #a86a1b; }
+.source-imagery-text { overflow-wrap: anywhere; }
 
 .editor-toolbar {
   margin-top: 22px;

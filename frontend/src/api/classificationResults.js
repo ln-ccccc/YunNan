@@ -73,6 +73,14 @@ export async function getClassificationResult(projectId, resultId) {
   return response.data.data;
 }
 
+// 编辑器近距离底图：成果当年的原始影像（首次打开需服务端裁切重投影，后续读缓存）
+export async function getClassificationSourceImagery(projectId, resultId) {
+  const response = await classificationClient.get(resultUrl(projectId, resultId, '/source-imagery'), {
+    timeout: 60000,
+  });
+  return response.data.data;
+}
+
 export async function getClassificationRevisions(projectId, resultId) {
   // 版本列表很小且有界(最多几十条)。客户端其余请求默认不限时, 只有它需要超时:
   // 首屏不再等它(2026-11-23 A2), 但请求挂住会让版本面板一直停在"加载中…"

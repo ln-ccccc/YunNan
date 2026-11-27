@@ -563,6 +563,38 @@ def classification_result_api(project_id, result_id):
         return _classification_error_response(error)
 
 
+@project_api.get("/<int:project_id>/classification-results/<int:result_id>/source-imagery")
+@login_required
+def classification_result_source_imagery_api(project_id, result_id):
+    """编辑器近距离底图：成果当年的原始影像（矿区窗口，EPSG:3857 四角配准）。"""
+    try:
+        from applications.project_hub.editor_imagery import get_result_source_imagery
+
+        return success_api(data=get_result_source_imagery(project_id, result_id))
+    except Exception as error:
+        return _classification_error_response(error)
+
+
+@project_api.get("/<int:project_id>/classification-results/<int:result_id>/source-imagery.png")
+@login_required
+def classification_result_source_imagery_png_api(project_id, result_id):
+    try:
+        from applications.project_hub.editor_imagery import (
+            EditorImageryUnavailable,
+            get_result_source_imagery_png,
+        )
+
+        png_path = get_result_source_imagery_png(project_id, result_id)
+    except EditorImageryUnavailable as error:
+        return fail_api(str(error)), 404
+    except Exception as error:
+        return _classification_error_response(error)
+    response = send_from_directory(str(png_path.parent), png_path.name, mimetype="image/png")
+    # 地址带内容版本号（缓存键），可长期缓存
+    response.headers["Cache-Control"] = "private, max-age=86400"
+    return response
+
+
 @project_api.get("/<int:project_id>/classification-results/<int:result_id>/revisions")
 @login_required
 def classification_revision_list_api(project_id, result_id):
