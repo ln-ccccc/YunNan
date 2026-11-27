@@ -17,7 +17,7 @@
         <div class="metric-card">
           <div class="metric-label">NDVI 趋势</div>
           <div class="metric-value" :class="ndviTrendClass">{{ formatNdviDelta(ndviStats?.trend) }}</div>
-          <div class="metric-unit">首末差值</div>
+          <div class="metric-unit">{{ ndviTrendUnit }}</div>
         </div>
         <div class="metric-card full-width">
           <div class="metric-label">光谱覆盖矿山</div>
@@ -72,20 +72,36 @@ const props = defineProps({
   }
 });
 
-const formatNdvi = (value) => {
+// Number(null) === 0：缺失值必须先判空，否则"暂无数据"会显示成真实的 0
+const finiteOrNull = (value) => {
+  if (value === null || value === undefined || value === '') return null;
   const num = Number(value);
-  return Number.isFinite(num) ? num.toFixed(3) : '--';
+  return Number.isFinite(num) ? num : null;
+};
+
+const formatNdvi = (value) => {
+  const num = finiteOrNull(value);
+  return num === null ? '暂无数据' : num.toFixed(3);
 };
 
 const formatNdviDelta = (value) => {
-  const num = Number(value);
-  if (!Number.isFinite(num)) return '--';
+  const num = finiteOrNull(value);
+  if (num === null) {
+    return props.ndviStats?.status === 'single_period' ? '样本不足' : '暂无数据';
+  }
   return (num >= 0 ? '+' : '') + num.toFixed(4);
 };
 
+const ndviTrendUnit = computed(() => {
+  const years = props.ndviStats?.trend_years || [];
+  if (years.length === 2) return `${years[0]}→${years[1]} 首末差值`;
+  if (props.ndviStats?.status === 'single_period') return '仅一期，不计算趋势';
+  return '首末差值';
+});
+
 const ndviTrendClass = computed(() => {
-  const num = Number(props.ndviStats?.trend);
-  if (!Number.isFinite(num) || num === 0) return 'text-blue';
+  const num = finiteOrNull(props.ndviStats?.trend);
+  if (num === null || num === 0) return 'text-blue';
   return num > 0 ? 'text-cyan' : 'text-yellow';
 });
 

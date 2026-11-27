@@ -189,8 +189,8 @@
                   </span>
                 </div>
                 <div class="stat-box">
-                  <span class="label">MK检验</span>
-                  <span class="val">{{ currentIndexData?.mk_trend }}</span>
+                  <span class="label">趋势方向</span>
+                  <span class="val">{{ trendDirectionLabel(currentIndexData?.mk_trend) }}</span>
                 </div>
               </div>
 
@@ -281,6 +281,15 @@ async function openHdPreview(item) {
 const trendChartRef = ref(null);
 let trendChartInst = null;
 const currentIndexData = computed(() => props.indicesData?.[props.selectedTab?.toLowerCase()] || null);
+// 后端 mk_trend 为线性斜率符号（并非 Mann-Kendall 显著性检验），按方向显示中文
+const TREND_DIRECTION_LABELS = {
+  upward: '上升',
+  downward: '下降',
+  stable: '平稳',
+  insufficient_data: '样本不足（仅一期）',
+  no_data: '暂无数据',
+};
+const trendDirectionLabel = (value) => TREND_DIRECTION_LABELS[value] || value || '暂无数据';
 const classificationItems = computed(() => buildClassificationItems(props.changeMatrixData));
 const matrixYearLabels = computed(() => buildMatrixYearLabels(props.changeMatrixData));
 const originalImageryItems = computed(() => buildOriginalImageryItems(props.originalImageryData));

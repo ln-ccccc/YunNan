@@ -6,8 +6,8 @@ const rawMinerApiBase = import.meta.env.VITE_MINER_API_BASE_URL;
 const MINER_API_BASE_URL = rawMinerApiBase ? String(rawMinerApiBase).replace(/\/$/, '') : '';
 const apiUrl = (path) => `${MINER_API_BASE_URL}${path}`;
 const buildEmptyIndexEntry = () => ({
-  mean: 0,
-  trend: 0,
+  mean: null,
+  trend: null,
   mk_trend: '暂无',
   data: [],
   available: false,
@@ -327,19 +327,22 @@ export function useMineData(projectId) {
     saveBlobAsFile(blob, `trend_report_${Date.now()}.csv`);
   };
 
+  // Number(null) === 0：null/undefined 表示缺失，不能格式化成 0
+  const toFinite = (v) => (v === null || v === undefined || v === '' ? NaN : Number(v));
+
   const formatMaybeNumber = (v, d = 2) => {
-    const n = Number(v);
+    const n = toFinite(v);
     return Number.isFinite(n) ? n.toFixed(d) : '--';
   };
 
   const formatTrend = (v) => {
-    const n = Number(v);
-    if (!Number.isFinite(n)) return '--';
+    const n = toFinite(v);
+    if (!Number.isFinite(n)) return '样本不足';
     return n > 0 ? `+${n.toFixed(4)}` : `${n.toFixed(4)}`;
   };
 
   const getTrendClass = (v) => {
-    const n = Number(v);
+    const n = toFinite(v);
     if (!Number.isFinite(n)) return '';
     return n > 0 ? 'text-green' : (n < 0 ? 'text-red' : '');
   };

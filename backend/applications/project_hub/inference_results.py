@@ -403,11 +403,37 @@ def publish_project_inference_result(project_id, request_payload, pipeline_summa
 
 
 def _index_summary(points):
+    # 缺失与真实零值必须可区分：无有效观测 → mean/trend 为 None；
+    # 仅一期 → 只给当期均值，趋势为 None（样本不足），不能把 0 当作另一期参与计算
+    points = [
+        point for point in points
+        if point.get("value") is not None and math.isfinite(float(point["value"]))
+    ]
+    if not points:
+        return {
+            "data": [],
+            "mean": None,
+            "trend": None,
+            "mk_trend": "no_data",
+            "available": False,
+            "source_file": "project_inference",
+            "reason": "no_valid_observation",
+            "message": "暂无有效观测",
+        }
     values = [float(point["value"]) for point in points]
     years = [int(point["year"]) for point in points]
     mean = sum(values) / len(values)
     if len(points) < 2:
-        trend = 0.0
+        return {
+            "data": points,
+            "mean": mean,
+            "trend": None,
+            "mk_trend": "insufficient_data",
+            "available": True,
+            "source_file": "project_inference",
+            "reason": "single_period",
+            "message": "仅一期有效观测，无法计算趋势",
+        }
     else:
         mean_year = sum(years) / len(years)
         denominator = sum((year - mean_year) ** 2 for year in years)

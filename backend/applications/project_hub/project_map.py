@@ -1,5 +1,6 @@
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -161,7 +162,9 @@ def _aggregate_project_indices(project_id, fids):
     """
     summary_years = {}
     means = []
-    trend_counter = {"upward": 0, "downward": 0, "stable": 0, "no_data": 0}
+    trend_counter = {
+        "upward": 0, "downward": 0, "stable": 0, "insufficient_data": 0, "no_data": 0,
+    }
     available = 0
     # 逐 fid 走 _read_project_output 会每文件重查项目行（565 次 DB 查询）+
     # 整路径 resolve（bind mount 上 lstat 慢，实测 8s 中 5s+ 花在此）：
@@ -189,20 +192,35 @@ def _aggregate_project_indices(project_id, fids):
         if not ndvi.get("available"):
             trend_counter["no_data"] += 1
             continue
+        valid_points = []
+        for point in ndvi.get("data") or []:
+            try:
+                year = int(point.get("year"))
+                value = float(point.get("value"))
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(value):
+                valid_points.append((year, value))
+        if not valid_points:
+            trend_counter["no_data"] += 1
+            continue
         available += 1
         try:
-            means.append(float(ndvi.get("mean")))
+            stored_mean = float(ndvi.get("mean"))
         except (TypeError, ValueError):
-            pass
+            stored_mean = math.nan
+        means.append(
+            stored_mean if math.isfinite(stored_mean)
+            else sum(value for _year, value in valid_points) / len(valid_points)
+        )
         mk = str(ndvi.get("mk_trend") or "no_data")
+        if len({year for year, _value in valid_points}) < 2:
+            # 旧产物单期时 mk_trend 可能写成 stable，按实际期数归类
+            mk = "insufficient_data"
         if mk in trend_counter:
             trend_counter[mk] += 1
-        for point in ndvi.get("data") or []:
-            year = point.get("year")
-            value = point.get("value")
-            if year is None or value is None:
-                continue
-            summary_years.setdefault(year, []).append(float(value))
+        for year, value in valid_points:
+            summary_years.setdefault(year, []).append(value)
 
     yearly = [
         {
@@ -212,13 +230,20 @@ def _aggregate_project_indices(project_id, fids):
         }
         for year, values in sorted(summary_years.items(), key=lambda item: item[0])
     ]
-    overall_mean = round(sum(means) / len(means), 4) if means else 0
-    first = yearly[0]["mean"] if yearly else 0
-    last = yearly[-1]["mean"] if len(yearly) >= 2 else 0
+    # 缺失 ≠ 0：无数据时均值/趋势为 None；单期只给均值；多期按年份先后取首末差
+    overall_mean = round(sum(means) / len(means), 4) if means else None
+    if len(yearly) >= 2:
+        trend = round(yearly[-1]["mean"] - yearly[0]["mean"], 4)
+        status = "ok"
+    else:
+        trend = None
+        status = "single_period" if yearly else "no_data"
     return {
         "ndviStats": {
             "mean": overall_mean,
-            "trend": round(last - first, 4),
+            "trend": trend,
+            "status": status,
+            "trend_years": [yearly[0]["year"], yearly[-1]["year"]] if len(yearly) >= 2 else [],
             "available_mine_count": available,
             "mk_trend_counter": trend_counter,
             "yearly": yearly,
@@ -386,7 +411,31 @@ def get_project_mine_indices(project_id, fid):
     project = _project(project_id)
     if not any(binding.mine_fid == fid_value for binding in project.mines):
         raise ValueError("矿山不属于当前项目")
-    return _read_project_output(project_id, "indices", f"{fid_value}.json")
+    payload = _read_project_output(project_id, "indices", f"{fid_value}.json")
+    if isinstance(payload, dict):
+        for key in ("ndvi", "ndbi", "ndwi", "ndsi"):
+            if isinstance(payload.get(key), dict):
+                payload[key] = _normalize_index_entry(payload[key])
+    return payload
+
+
+def _normalize_index_entry(entry):
+    """历史产物（xlsx 迁移、旧推理）单期时写 trend=0/stable、无数据时写 mean=0，
+    读出时按实际有效期数纠正，避免把缺失显示成真实零值。"""
+    valid_years = set()
+    for point in entry.get("data") or []:
+        try:
+            value = float(point.get("value"))
+            year = int(point.get("year"))
+        except (TypeError, ValueError):
+            continue
+        if math.isfinite(value):
+            valid_years.add(year)
+    if not valid_years:
+        return {**entry, "mean": None, "trend": None, "mk_trend": "no_data", "available": False}
+    if len(valid_years) < 2:
+        return {**entry, "trend": None, "mk_trend": "insufficient_data"}
+    return entry
 
 
 def get_project_trend_report(project_id, fid, class_name="bareground", direction="all"):
