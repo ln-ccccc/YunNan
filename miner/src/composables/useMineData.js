@@ -1,8 +1,9 @@
 import { ref, unref } from 'vue';
 import axios from 'axios';
 import { saveBlobAsFile } from '../utils/blobDownload.js';
+import { buildCsv, extractErrorMessage } from '../utils/displayHelpers.js';
 
-const rawMinerApiBase = import.meta.env.VITE_MINER_API_BASE_URL;
+const rawMinerApiBase = import.meta.env?.VITE_MINER_API_BASE_URL;
 const MINER_API_BASE_URL = rawMinerApiBase ? String(rawMinerApiBase).replace(/\/$/, '') : '';
 const apiUrl = (path) => `${MINER_API_BASE_URL}${path}`;
 const buildEmptyIndexEntry = () => ({
@@ -14,6 +15,13 @@ const buildEmptyIndexEntry = () => ({
   message: '暂无项目数据',
   reason: 'missing_project_data',
   source_file: '',
+});
+
+const buildEmptyIndices = () => ({
+  ndvi: buildEmptyIndexEntry(),
+  ndbi: buildEmptyIndexEntry(),
+  ndwi: buildEmptyIndexEntry(),
+  ndsi: buildEmptyIndexEntry(),
 });
 
 export function useMineData(projectId) {
@@ -63,6 +71,7 @@ export function useMineData(projectId) {
     const mineTraceability = ref(null);
   // fetchIndices/fetchChangeMatrix 的竞态序号：过期响应直接丢弃
   let fetchIndicesSeq = 0;
+  const mineDetailLoading = ref(false);
   const dataLoadError = ref('');
   const trendReportLoading = ref(false);
   const trendReportError = ref('');
@@ -114,7 +123,7 @@ export function useMineData(projectId) {
       }
     } catch (e) {
       console.error('Data load error:', e);
-      dataLoadError.value = e?.response?.data?.error || e?.message || '矿山数据加载失败，请检查 Miner API 服务';
+      dataLoadError.value = extractErrorMessage(e, '矿山数据加载失败，请检查 Miner API 服务');
     }
   };
 
@@ -150,36 +159,41 @@ export function useMineData(projectId) {
     applyFilters();
   };
 
+  // 打开矿山：序号门控 + 先清空上一座矿山数据；四项请求相互独立，任一失败不影响其余
   const fetchIndices = async (fid) => {
-    // 竞态门控：快速连续点击两座矿山时，后到的旧响应不得覆盖新矿山指标
     const seq = (fetchIndicesSeq = (fetchIndicesSeq || 0) + 1);
     stopMatrixStateRefresh();
+    mineIndices.value = buildEmptyIndices();
+    mineChangeMatrix.value = null;
+    mineOriginalImagery.value = null;
+    mineTraceability.value = null;
+    mineDetailLoading.value = true;
+    try {
+      await Promise.all([
+        loadIndices(fid, seq),
+        loadChangeMatrix(fid, seq),
+        fetchOriginalImagery(fid, seq),
+        fetchTraceability(fid, seq),
+      ]);
+    } finally {
+      if (seq === fetchIndicesSeq) mineDetailLoading.value = false;
+    }
+  };
+
+  const loadIndices = async (fid, seq) => {
     try {
       const res = await axios.get(apiUrl(projectApiPath(`/mines/indices?fid=${encodeURIComponent(fid)}`)));
       if (seq !== fetchIndicesSeq) return;
       const merged = unwrap(res) || {};
-      mineIndices.value = merged.available === false
-        ? { ndvi: buildEmptyIndexEntry(), ndbi: buildEmptyIndexEntry(), ndwi: buildEmptyIndexEntry(), ndsi: buildEmptyIndexEntry() }
-        : merged;
-      await fetchChangeMatrix(fid, seq);
+      mineIndices.value = merged.available === false ? buildEmptyIndices() : merged;
     } catch (e) {
       if (seq !== fetchIndicesSeq) return;
       console.warn('No indices data for FID:', fid);
-      mineIndices.value = {
-        ndvi: buildEmptyIndexEntry(),
-        ndbi: buildEmptyIndexEntry(),
-        ndwi: buildEmptyIndexEntry(),
-        ndsi: buildEmptyIndexEntry(),
-      };
-      mineChangeMatrix.value = null;
-      // 失败路径此前不清原始影像：矿山 B 的弹窗会残留矿山 A 的溯源列表
-      mineOriginalImagery.value = null;
-      mineTraceability.value = null;
-      await fetchOriginalImagery(fid, seq);
+      mineIndices.value = buildEmptyIndices();
     }
   };
 
-  const fetchChangeMatrix = async (fid, seq = fetchIndicesSeq) => {
+  const loadChangeMatrix = async (fid, seq) => {
     try {
       const res = await axios.get(apiUrl(projectApiPath(`/mines/change-matrix?fid=${encodeURIComponent(fid)}`)));
       if (seq !== fetchIndicesSeq) return;
@@ -196,6 +210,11 @@ export function useMineData(projectId) {
         data_source: 'none'
       };
     }
+  };
+
+  // 待重算刷新路径使用：重取矩阵、原始影像与溯源
+  const fetchChangeMatrix = async (fid, seq = fetchIndicesSeq) => {
+    await loadChangeMatrix(fid, seq);
     await fetchOriginalImagery(fid, seq);
     await fetchTraceability(fid, seq);
   };
@@ -298,7 +317,7 @@ export function useMineData(projectId) {
       trendReport.value = unwrap(res) || null;
       return trendReport.value;
     } catch (e) {
-      trendReportError.value = e?.response?.data?.error || e?.message || '趋势统计加载失败';
+      trendReportError.value = extractErrorMessage(e, '趋势统计加载失败');
       throw e;
     } finally {
       trendReportLoading.value = false;
@@ -308,22 +327,13 @@ export function useMineData(projectId) {
   const exportTrendReport = async () => {
     const rows = trendReport.value?.tables?.selected_class_rows || [];
     const header = ['FID', 'MineName', 'StartYear', 'EndYear', 'StartPercent', 'EndPercent', 'DeltaPercent', 'StartAreaKm2', 'EndAreaKm2', 'DeltaAreaKm2'];
-    const lines = [header.join(',')];
-    rows.forEach((r) => {
-      lines.push([
-        r.fid ?? '',
-        `"${(r.mine_name || '').replace(/"/g, '""')}"`,
-        r.start_year ?? '',
-        r.end_year ?? '',
-        r.start_percent ?? '',
-        r.end_percent ?? '',
-        r.delta_percent ?? '',
-        r.start_area_km2 ?? '',
-        r.end_area_km2 ?? '',
-        r.delta_area_km2 ?? ''
-      ].join(','));
-    });
-    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const lines = rows.map((r) => [
+      r.fid, r.mine_name, r.start_year, r.end_year,
+      r.start_percent, r.end_percent, r.delta_percent,
+      r.start_area_km2, r.end_area_km2, r.delta_area_km2,
+    ]);
+    // BOM 让 Excel 正确识别 UTF-8；单元格已做公式注入中和
+    const blob = new Blob([buildCsv(header, lines)], { type: 'text/csv;charset=utf-8;' });
     saveBlobAsFile(blob, `trend_report_${Date.now()}.csv`);
   };
 
@@ -370,6 +380,7 @@ export function useMineData(projectId) {
     mineChangeMatrix,
     mineOriginalImagery,
     mineTraceability,
+    mineDetailLoading,
     downloadOriginalImagery,
     dataLoadError,
     trendReportLoading,

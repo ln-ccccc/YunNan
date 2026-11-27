@@ -208,6 +208,7 @@ export function buildRatioSeriesRows(traceability) {
     .map(([name, values]) => ({
       name,
       label: RATIO_CLASS_LABELS[name] || name,
-      values: years.map((_, index) => Number(values[index] ?? 0)),
+      // 缺失年份保持 NaN，由界面显示 '--'，不伪装成 0%
+      values: years.map((_, index) => Number(values[index] ?? NaN)),
     }));
 }

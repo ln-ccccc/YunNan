@@ -72,6 +72,7 @@
 
     <MineDetailModal
       :visible="showMineDetail"
+      :loading="mineDetailLoading"
       :mineData="selectedMine"
       :indicesData="mineIndices"
       :changeMatrixData="mineChangeMatrix"
@@ -198,6 +199,7 @@ const {
   mineChangeMatrix,
   mineOriginalImagery,
   mineTraceability,
+  mineDetailLoading,
   downloadOriginalImagery,
   loadData,
   applyFilters,

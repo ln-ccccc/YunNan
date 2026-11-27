@@ -101,6 +101,7 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue';
+import { toFiniteOrNull } from '../utils/displayHelpers.js';
 
 const props = defineProps({
   visible: Boolean,
@@ -175,20 +176,18 @@ const emitExport = () => {
   });
 };
 
+// null/undefined/'' 表示缺失，Number(null) 会变成 0，须先排除
+const toFinite = toFiniteOrNull;
+
 const formatNum = (v, digits = 2) => {
-  const n = Number(v);
-  return Number.isFinite(n) ? n.toFixed(digits) : '-';
+  const n = toFinite(v);
+  return n !== null ? n.toFixed(digits) : '-';
 };
 
 const deltaClass = (v) => {
-  const n = Number(v);
-  if (!Number.isFinite(n)) return '';
+  const n = toFinite(v);
+  if (n === null) return '';
   return n > 0 ? 'upward' : (n < 0 ? 'downward' : '');
-};
-
-const toFinite = (v) => {
-  const n = Number(v);
-  return Number.isFinite(n) ? n : null;
 };
 
 const deriveMineAreaKm2 = (row) => {
@@ -227,8 +226,8 @@ const getDeltaAreaKm2 = (row) => {
 };
 
 const formatAreaKm2 = (v) => {
-  const n = Number(v);
-  return Number.isFinite(n) ? n.toFixed(4) : '无数据';
+  const n = toFinite(v);
+  return n !== null ? n.toFixed(4) : '无数据';
 };
 </script>
 

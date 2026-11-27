@@ -53,6 +53,7 @@
 import { defineProps, ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue';
 import * as echarts from 'echarts';
 import { makeStatBarOption } from './statBarOption.js';
+import { isPieEmpty } from '../utils/displayHelpers.js';
 
 const props = defineProps({
   collapsed: Boolean,
@@ -127,7 +128,16 @@ const landChartMinHeight = computed(() => {
 
 const landChartRows = () => (props.landTypeList || []).slice(0, 12);
 
-const getPieData = () => ([
+// 治理/未治理合计为 0 时不画环（否则 ECharts 会画出红绿各半的假环），改显示空状态文字
+const getPieTitle = () => ({
+  show: isPieEmpty(props.treatedCount, props.untreatedCount),
+  text: '暂无数据',
+  left: 'center',
+  top: '36%',
+  textStyle: { color: '#61767b', fontSize: 13, fontWeight: 'normal' }
+});
+
+const getPieData = () => isPieEmpty(props.treatedCount, props.untreatedCount) ? [] : ([
   { value: props.treatedCount, name: '已治理', itemStyle: { color: '#408471' } },
   { value: props.untreatedCount, name: '未治理', itemStyle: { color: '#c36a60' } }
 ]);
@@ -140,6 +150,7 @@ const initPieChart = () => {
     animation: !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
     animationDuration: 240,
     animationDurationUpdate: 180,
+    title: getPieTitle(),
     tooltip: { trigger: 'item', confine: true, backgroundColor: '#fcfdfd', borderColor: '#dbe5e2', textStyle: { color: '#16383c' } },
     legend: {
       bottom: 2,
@@ -178,6 +189,7 @@ const initLandChart = () => {
 const updateCharts = () => {
   if (pieChartInst) {
     pieChartInst.setOption({
+      title: getPieTitle(),
       series: [{ data: getPieData() }]
     });
   }

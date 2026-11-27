@@ -15,7 +15,7 @@
                 {{ mineData.status_raw || '未知' }}
               </span>
             </div>
-            <div class="info-item"><span class="label">坐标:</span> <span class="val">{{ (mineData.center_lat||0).toFixed(4) }}, {{ (mineData.center_lng||0).toFixed(4) }}</span></div>
+            <div class="info-item"><span class="label">坐标:</span> <span class="val">{{ formatFixedOrDash(mineData.center_lat, 4) }}, {{ formatFixedOrDash(mineData.center_lng, 4) }}</span></div>
           </div>
 
           <div class="source-badge" v-if="selectedTab === 'Change Matrix' || selectedTab === 'Classification'">
@@ -31,7 +31,9 @@
             </button>
           </div>
 
-          <template v-if="selectedTab === 'Change Matrix'">
+          <div v-if="loading" class="no-data">数据加载中…</div>
+
+          <template v-else-if="selectedTab === 'Change Matrix'">
             <p v-if="matrixState.note" class="matrix-state-note" :data-state="matrixState.state">{{ matrixState.note }}</p>
             <div v-if="matrixCoverage" class="matrix-coverage" :data-warn="matrixCoverage.warn ? 'true' : 'false'">
               <p class="matrix-coverage-note">{{ matrixCoverage.note }}</p>
@@ -60,7 +62,7 @@
                       <td v-for="(val, idx) in row.values" :key="idx"
                           :style="{ backgroundColor: getHeatmapColor(val) }"
                           class="matrix-cell">
-                        {{ val.toFixed(1) }}%
+                        {{ formatFixedOrDash(val, 1) }}{{ isMissingNumber(val) ? '' : '%' }}
                       </td>
                     </template>
                     <td v-else :colspan="row.values.length" class="matrix-cell matrix-no-sample">
@@ -98,7 +100,7 @@
                   </div>
                   <div v-if="row.classRatio" class="trace-ratio">
                     <span v-for="(val, name) in row.classRatio" :key="name" class="trace-ratio-chip" :class="{ zero: val < 0.5 }">
-                      {{ formatRatioClass(name) }} {{ val.toFixed(1) }}%
+                      {{ formatRatioClass(name) }} {{ formatFixedOrDash(val, 1) }}{{ isMissingNumber(val) ? '' : '%' }}
                     </span>
                   </div>
                   <div v-if="row.revisions.length" class="trace-revisions">
@@ -120,7 +122,7 @@
                   <tbody>
                     <tr v-for="row in ratioSeriesRows" :key="row.name">
                       <td class="row-label">{{ row.label }}</td>
-                      <td v-for="(val, i) in row.values" :key="i">{{ val.toFixed(1) }}</td>
+                      <td v-for="(val, i) in row.values" :key="i">{{ formatFixedOrDash(val, 1) }}</td>
                     </tr>
                   </tbody>
                 </table>
@@ -221,6 +223,7 @@
 import { computed, defineProps, defineEmits, ref, watch, nextTick, onUnmounted } from 'vue';
 import * as echarts from 'echarts';
 import { formatAreaKm2 } from '../utils/areaDisplay.js';
+import { formatFixedOrDash, toFiniteOrNull } from '../utils/displayHelpers.js';
 import {
   buildClassificationItems,
   buildMatrixCoverage,
@@ -241,6 +244,7 @@ onUnmounted(() => {
 
 const props = defineProps({
   visible: Boolean,
+  loading: Boolean,
   mineData: Object,
   indicesData: Object,
   changeMatrixData: Object,
@@ -341,8 +345,10 @@ const getMatrixSourceText = () => {
   return '无数据';
 };
 
+const isMissingNumber = (val) => toFiniteOrNull(val) === null;
+
 const getHeatmapColor = (val) => {
-  const opacity = Math.min(val / 100, 1);
+  const opacity = Math.min((toFiniteOrNull(val) ?? 0) / 100, 1);
   return `rgba(78, 205, 196, ${opacity * 0.8})`;
 };
 
@@ -389,7 +395,7 @@ const renderTrendChart = () => {
   });
 };
 
-watch(() => [props.visible, props.selectedTab, props.indicesData], () => {
+watch(() => [props.visible, props.loading, props.selectedTab, props.indicesData], () => {
   if (props.visible) {
     nextTick(() => renderTrendChart());
   }
