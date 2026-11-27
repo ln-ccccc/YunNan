@@ -899,8 +899,13 @@ def cancel_spatial_job(project_id, job_id, actor="system"):
         job.status = "cancelled"
         job.stage = "cancelled"
         resource = ProjectSpatialResource.query.filter_by(id=job.resource_id, project_id=project_id).first()
-        if resource is not None:
-            resource.status = "retained"
+        if resource is not None and resource.status != "active":
+            # 与 worker 侧取消一致（后端审查 BR-04）：未切完的资源落 failed。原先标 retained，
+            # 空壳会占掉"保留最近 2 份历史底图"的名额，下次激活时把真正可回切的历史底图删掉
+            from applications.project_hub.spatial_worker import CANCELLED_TILING_MESSAGE
+
+            resource.status = "failed"
+            resource.error_message = CANCELLED_TILING_MESSAGE
     else:
         job.cancel_requested = True
     _activity(

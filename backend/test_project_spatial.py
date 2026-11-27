@@ -500,6 +500,33 @@ class TestProjectSpatialState(unittest.TestCase):
         spatial = get_project_spatial(created["id"])
         self.assertEqual([job["id"] for job in spatial["jobs"]], ["job-newer", "job-older"])
 
+    def test_cancel_queued_tiling_marks_resource_failed_not_retained(self):
+        """后端审查 BR-04：排队中取消的切片若标 retained，会占掉"保留最近 2 份"名额，
+        下次激活时把真正可回切的历史底图删掉。必须与 worker 侧取消一致落 failed。"""
+        from applications.models.project_spatial import ProjectSpatialJob
+        from applications.project_hub.spatial_service import cancel_spatial_job
+        from applications.project_hub.spatial_worker import CANCELLED_TILING_MESSAGE
+
+        created = create_project({"name": "排队取消项目", "region": "昆明"})
+        resource = ProjectSpatialResource(
+            project_id=created["id"], resource_type="basemap", version=3, status="pending",
+            source_path="incoming/queued.tif", source_format="tif",
+        )
+        db.session.add(resource)
+        db.session.flush()
+        db.session.add(ProjectSpatialJob(
+            id="job-queued", project_id=created["id"], resource_id=resource.id,
+            job_type="basemap_tiles", status="queued", stage="queued",
+        ))
+        db.session.commit()
+
+        cancel_spatial_job(created["id"], "job-queued")
+
+        refreshed = ProjectSpatialResource.query.get(resource.id)
+        self.assertEqual(refreshed.status, "failed")
+        self.assertEqual(refreshed.error_message, CANCELLED_TILING_MESSAGE)
+        self.assertEqual(ProjectSpatialJob.query.get("job-queued").status, "cancelled")
+
     def test_basemap_candidate_is_scoped_to_incoming_and_queues_job(self):
         from applications.project_hub.spatial_service import list_basemap_candidates, register_basemap
 
