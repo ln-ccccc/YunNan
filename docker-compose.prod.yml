@@ -19,6 +19,13 @@ x-app-env: &app-env
   # 会话 Cookie Secure 标记（后端 configs/config.py 经 _bool_env 读取）：
   # TLS 终止后置 true，默认 false 不破坏 http 内网部署（2026-10-24 审查 P2-12）
   SESSION_COOKIE_SECURE: "${SESSION_COOKIE_SECURE:-false}"
+  # 浏览器访问地址白名单（2026-11-28 前端审查 FR-12）：GeoView 跨源调用后端且带登录 Cookie。
+  # 未配置时只放行 localhost/127.0.0.1，其他电脑用 IP/域名访问会被浏览器拦截。
+  # 填写用户实际打开的地址（逗号分隔，含端口），例如 http://10.0.0.5:3000,http://10.0.0.5:4000
+  CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-}"
+  # 变化矩阵低覆盖业务提醒阈值（0~1，可选）：两期共同有效区占矿区比例低于该值时提示
+  # "不代表整个矿区"。业务门槛，不配置则只显示覆盖率、不提醒
+  CHANGE_MATRIX_COVERAGE_WARN_RATIO: "${CHANGE_MATRIX_COVERAGE_WARN_RATIO:-}"
   FLASK_CONFIG: production
   # 运行版本自描述（2026-11-05 生产化检查）：宿主 up 前可
   # export YUNNAN_GIT_SHA=$(git rev-parse --short HEAD) 注入，/api/system/version 对账
@@ -200,6 +207,9 @@ services:
     <<: *runtime-base
     image: ${INFERENCE_IMAGE:-yunnan-inference-worker:current}
     container_name: yunnan-inference-worker
+    # 固定主机名（2026-11-28 后端审查 BR-01）：worker_id = 主机名:PID，启动时只回收同主机名
+    # 前缀的 running 任务。默认主机名是容器 ID，重建容器后会变，旧任务将永远卡在 running
+    hostname: yunnan-inference-worker
     # CPU 回退路径加载 checkpoint 需 ~4GiB 进程内存，上限给到 4.5GiB
     mem_limit: 4608m
     entrypoint: ["/bin/bash", "/app/docker/start-inference-worker.sh"]

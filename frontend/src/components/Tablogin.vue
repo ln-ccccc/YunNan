@@ -42,7 +42,12 @@ export default {
       return process.env.VUE_APP_MINER_ENABLED === 'true';
     },
     minerUrl() {
-      return process.env.VUE_APP_MINER_URL || 'http://localhost:4000';
+      // 运行时配置默认写 localhost:4000；其他电脑按 IP 打开 GeoView 时换成当前主机名（前端审查 FR-01）
+      const configured = process.env.VUE_APP_MINER_URL || 'http://localhost:4000';
+      return configured.replace(
+        /^(https?:\/\/)(localhost|127\.0\.0\.1)(?=[:/]|$)/i,
+        `$1${window.location.hostname}`,
+      );
     },
   },
   async mounted() {

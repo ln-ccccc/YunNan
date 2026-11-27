@@ -17,6 +17,7 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { createTileFallbackState, noteTileError, noteTileLoad } from '../map/tileFallbackPolicy.js';
 import { projectBoundsLimit, normalizeProjectBounds } from '../utils/mapBoundsLimit.js';
+import { rebaseLoopbackHost } from '../navigation/geoviewNavigation.js';
 
 const props = defineProps({
   minesData: Array,
@@ -83,7 +84,8 @@ const makeGaodeLayer = (kind) => {
 };
 
 const makeLocalLayer = (url, minZoom = 0, maxNativeZoom = localTileMaxNativeZoom, layerBounds = null) => {
-  const value = String(url || '').trim();
+  // 默认瓦片地址是 localhost:8000，其他电脑访问时要换成服务器主机名（前端审查 FR-01）
+  const value = rebaseLoopbackHost(String(url || '').trim(), window.location);
   if (!value) return null;
   return L.tileLayer(value, {
     minZoom,
