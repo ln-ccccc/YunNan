@@ -12,6 +12,7 @@
 """
 import hashlib
 import io
+import math
 import json
 import os
 import uuid
@@ -29,7 +30,7 @@ from applications.project_hub.spatial_storage import get_storage_root, resolve_s
 
 _MAX_EDGE_PX = 4096
 _MARGIN_RATIO = 0.15
-_CACHE_VERSION = 1
+_CACHE_VERSION = 2
 
 
 class EditorImageryUnavailable(Exception):
@@ -129,12 +130,14 @@ def _render(path, bounds_4326):
     from rasterio.warp import transform as warp_points
 
     lons, lats = warp_points("EPSG:3857", "EPSG:4326", [minx, maxx, maxx, minx], [maxy, maxy, miny, miny])
+    # 3857 米按 1/cos(纬度) 放大，给用户看的分辨率换成地面真米
+    ground_scale = math.cos(math.radians((lats[0] + lats[2]) / 2.0))
     meta = {
         "coordinates": [[lons[i], lats[i]] for i in range(4)],
         "width": out_w,
         "height": out_h,
-        "native_resolution_m": round(native_m, 3),
-        "display_resolution_m": round((maxx - minx) / out_w, 3),
+        "native_resolution_m": round(native_m * ground_scale, 3),
+        "display_resolution_m": round((maxx - minx) / out_w * ground_scale, 3),
     }
     return buffer.getvalue(), meta
 

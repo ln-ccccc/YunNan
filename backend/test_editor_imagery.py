@@ -66,7 +66,7 @@ class TestEditorImageryRender(unittest.TestCase):
         # UTM 47N，约 1.1 m/像元（10 km × 11 km）
         _write_rgb(source, "EPSG:32647", (WEST, SOUTH, EAST, NORTH), 9100, 10100, marker=MARKER)
         png, meta = _render(source, MINE)
-        self.assertLess(meta["native_resolution_m"], 1.4)
+        self.assertLess(meta["native_resolution_m"], 1.25)
         self.assertLessEqual(max(meta["width"], meta["height"]), 4096)
         # 只读矿区窗口：输出远小于整幅
         self.assertLess(meta["width"], 1000)
