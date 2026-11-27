@@ -36,6 +36,7 @@ from applications.project_hub._foundation import (
     _write_artifact_atomic,
     dataset_ids_referenced_by_inference_jobs,
 )
+from applications.project_hub.assets import imagery_has_supported_format
 from applications.project_hub.project_storage import (
     ProjectStorageValidationError,
     resolve_project_record_file,
@@ -285,6 +286,81 @@ def _dataset_ids_referenced_by_jobs():
     会把 result_json 大字段（生产 1.4GB）一并拉进内存，快照导入/恢复必然超时。"""
     return dataset_ids_referenced_by_inference_jobs()
 
+def _is_local_snapshot(project_id, manifest):
+    backup_id = manifest.get("backup_id")
+    if manifest.get("project_id") != project_id or type(backup_id) is not int:
+        return False
+    try:
+        _, path = resolve_project_backup_manifest(project_id, backup_id)
+        return json.loads(path.read_text(encoding="utf-8")) == manifest
+    except (OSError, ValueError):
+        # 环境间项目和快照编号可能重复。找不到本地同内容清单时按迁移导入校验。
+        return False
+
+
+def _rebase_import_dataset_key(project_id, raw, storage_root):
+    text = str(raw or "").strip()
+    if not text:
+        raise ProjectStorageValidationError("导入的数据集缺少路径")
+    try:
+        candidate = Path(text).expanduser()
+        windows = PureWindowsPath(text)
+        if ".." in candidate.parts or ".." in windows.parts:
+            raise ProjectStorageValidationError("导入的数据集路径不合法")
+        if candidate.is_absolute():
+            candidate = candidate.resolve().relative_to(storage_root)
+        elif windows.is_absolute() or windows.drive:
+            raise ValueError("foreign absolute path")
+    except ProjectStorageValidationError:
+        raise
+    except (RuntimeError, ValueError):
+        raise ProjectStorageValidationError("导入的数据集路径不在本项目存储内，已拒绝") from None
+
+    project_key = Path("projects") / str(project_id)
+    parts = candidate.parts
+    if parts[:1] == ("incoming",) and len(parts) >= 2:
+        rebased = project_key / "inputs" / "imagery" / candidate.name
+    elif parts[:1] == ("projects",) and len(parts) >= 3:
+        rebased = project_key / Path(*parts[2:])
+    else:
+        raise ProjectStorageValidationError("导入的数据集路径不在本项目存储内，已拒绝")
+    try:
+        resolved = resolve_storage_path(storage_root, rebased)
+        resolved.relative_to(storage_root / project_key)
+    except ValueError:
+        raise ProjectStorageValidationError("导入的数据集路径不合法") from None
+    return rebased.as_posix()
+
+
+def _is_ready_imagery(kind, source_format, key, storage_root):
+    if not imagery_has_supported_format(kind, source_format, key):
+        return False
+    try:
+        return resolve_storage_path(storage_root, key).is_file()
+    except (OSError, ValueError):
+        return False
+
+
+def _dataset_import_plan(project_id, items, existing, referenced_ids, storage_root):
+    planned = [(item, _rebase_import_dataset_key(project_id, item["file_path"], storage_root)) for item in items]
+    replacement_keys = {
+        (key, item.get("mine_fid"), item.get("year_start"), item.get("year_end"))
+        for item, key in planned
+        if _is_ready_imagery(item["dataset_kind"], item.get("source_format"), key, storage_root)
+    }
+    for row in existing:
+        if row.id in referenced_ids or not _is_ready_imagery(
+            row.dataset_kind, row.source_format, row.file_path, storage_root
+        ):
+            continue
+        replacement_key = _rebase_import_dataset_key(project_id, row.file_path, storage_root)
+        if (replacement_key, row.mine_fid, row.year_start, row.year_end) not in replacement_keys:
+            raise ProjectStorageValidationError(
+                "导入会使现有就绪影像不可用。请先准备目标影像文件并核对清单关联的矿山和年份"
+            )
+    return planned
+
+
 def import_backup_manifest(project_id, manifest, actor="system"):
     """跨环境快照导入（M2 计划 §3）：上传 manifest JSON 应用到目标项目。
 
@@ -294,10 +370,16 @@ def import_backup_manifest(project_id, manifest, actor="system"):
     旧环境的引用不得视为新环境有效引用，映射随事件与导入存档可查），被任务引用
     的目标登记不随导入删除（引用保护）；exports 忽略（跨环境路径无意义）。
     """
-    from applications.project_hub.spatial_storage import get_storage_root, resolve_storage_path
-
     manifest = _validate_import_manifest(manifest)
     project = _get_project_or_404(project_id)
+    if _is_local_snapshot(project.id, manifest):
+        raise ProjectStorageValidationError("这是本项目的配置快照，请在快照列表选择「恢复配置」")
+    storage_root = get_storage_root()
+    existing = ProjectDataset.query.filter_by(project_id=project.id).all()
+    referenced_dataset_ids = _dataset_ids_referenced_by_jobs()
+    planned = _dataset_import_plan(
+        project.id, manifest["datasets"], existing, referenced_dataset_ids, storage_root
+    )
     try:
         summary = manifest["summary"]
         project.name = summary.get("name") or project.name
@@ -308,9 +390,8 @@ def import_backup_manifest(project_id, manifest, actor="system"):
         project.monitor_end_year = summary.get("monitor_end_year")
 
         # 引用保护（与数据集删除接口同口径）：目标项目被任务引用的登记不随导入删除
-        referenced_dataset_ids = _dataset_ids_referenced_by_jobs()
         retained_dataset_ids = []
-        for row in ProjectDataset.query.filter_by(project_id=project.id).all():
+        for row in existing:
             if row.id in referenced_dataset_ids:
                 retained_dataset_ids.append(row.id)
             else:
@@ -330,49 +411,13 @@ def import_backup_manifest(project_id, manifest, actor="system"):
                     sort_order=item.get("sort_order") or 0,
                 )
             )
-        # 导入数据集的 file_path 统一收敛为目标项目内相对键（2026-10-24 契约 B）：
-        # 跨环境导入时 incoming/ 是源环境全局暂存区、projects/<他项目id>/ 是源项目
-        # 沙箱，都不可原样落地——一律重定位到本项目 inputs/imagery/，物理文件由
-        # 运维另行搬运；绝对/穿越路径仍然拒绝（2026-09-22 收官审查 S1 的防线保留）
-
-        def _safe_dataset_path(raw):
-            text = str(raw or "").strip()
-            if not text:
-                raise ProjectStorageValidationError("导入的数据集缺少路径")
-            candidate = Path(text).expanduser()
-            if candidate.is_absolute():
-                # legacy 形态：仅接受源环境 storage 根内的绝对路径，先收敛为相对键
-                try:
-                    candidate = Path(candidate.resolve().relative_to(get_storage_root()).as_posix())
-                except ValueError:
-                    raise ProjectStorageValidationError(
-                        "导入的数据集路径不在本项目存储内，已拒绝"
-                    ) from None
-            if ".." in candidate.parts:
-                raise ProjectStorageValidationError("导入的数据集路径不合法")
-            parts = candidate.parts
-            if parts[:1] == ("incoming",):
-                rebased = Path("projects") / str(project.id) / "inputs" / "imagery" / candidate.name
-            elif parts[:1] == ("projects",) and len(parts) >= 2:
-                # 他项目或本项目旧键：剥掉源项目 id 段，落回目标项目根下
-                rebased = Path("projects") / str(project.id) / Path(*parts[2:])
-            else:
-                raise ProjectStorageValidationError(
-                    "导入的数据集路径不在本项目存储内，已拒绝"
-                )
-            try:
-                resolve_storage_path(get_storage_root(), rebased)
-            except ValueError:
-                raise ProjectStorageValidationError("导入的数据集路径不合法") from None
-            return rebased.as_posix()
-
         dataset_id_map = {}
-        for item in manifest["datasets"]:
+        for item, rebased_key in planned:
             row = ProjectDataset(
                 project_id=project.id,
                 dataset_kind=item["dataset_kind"],
                 display_name=item["display_name"],
-                file_path=_safe_dataset_path(item["file_path"]),
+                file_path=rebased_key,
                 source_format=item.get("source_format"),
                 mine_fid=item.get("mine_fid"),
                 year_start=item.get("year_start"),
@@ -386,7 +431,6 @@ def import_backup_manifest(project_id, manifest, actor="system"):
                 dataset_id_map[str(source_id)] = row.id
 
         # 导入的 manifest 原样存档（追溯导入来源），活动只记一条事件
-        storage_root = get_storage_root()
         import_dir = resolve_storage_path(
             storage_root, Path("projects") / str(project.id) / "imports"
         )

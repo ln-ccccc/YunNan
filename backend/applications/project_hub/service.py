@@ -1,4 +1,5 @@
 import logging
+import re
 import shutil
 import uuid
 from datetime import datetime
@@ -8,6 +9,7 @@ from applications.extensions import db
 from applications.models.inference_job import InferenceJob
 from applications.models.project import (
     Project,
+    ProjectActivityLog,
     ProjectDataset,
     ProjectMineBinding,
 )
@@ -52,6 +54,7 @@ from applications.project_hub.exports import (
     resolve_project_export_artifact,
 )
 from applications.project_hub._foundation import (
+    ProjectNotFoundError,
     _append_activity,
     _cleanup_storage_directory,
     _export_directory,
@@ -167,6 +170,17 @@ def list_projects(filters=None):
     return {"items": items, "count": len(items)}
 
 
+def _validate_monitor_years(start_year, end_year):
+    if start_year is None or end_year is None:
+        return
+    try:
+        start, end = int(start_year), int(end_year)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("监测年份必须为整数") from exc
+    if start > end:
+        raise ValueError("开始年份不能晚于结束年份")
+
+
 def create_project(payload, actor="system"):
     name = str(payload.get("name") or "").strip()
     if not name:
@@ -174,6 +188,7 @@ def create_project(payload, actor="system"):
     status = str(payload.get("status") or "draft").strip()
     if status not in ALLOWED_PROJECT_STATUSES:
         raise ValueError("项目状态不合法")
+    _validate_monitor_years(payload.get("monitor_start_year"), payload.get("monitor_end_year"))
     project = Project(
         name=name,
         region=str(payload.get("region") or "").strip() or None,
@@ -198,6 +213,10 @@ def create_project(payload, actor="system"):
 
 def update_project(project_id, payload, actor="system"):
     project = _get_project_or_404(project_id)
+    start = payload.get("monitor_start_year", project.monitor_start_year)
+    end = payload.get("monitor_end_year", project.monitor_end_year)
+    if (start, end) != (project.monitor_start_year, project.monitor_end_year):
+        _validate_monitor_years(start, end)
     for field in ("name", "region", "manager", "remark", "monitor_start_year", "monitor_end_year"):
         if field in payload:
             setattr(project, field, payload.get(field))
@@ -482,7 +501,9 @@ def delete_project(project_id, actor="system"):
       误删可人工移回恢复）；
     - 活动项目必须先归档，防止误删在建数据。
     """
-    project = _get_project_or_404(project_id)
+    project = Project.query.filter_by(id=project_id, deleted_at=None).populate_existing().with_for_update().first()
+    if project is None:
+        raise ProjectNotFoundError(f"项目不存在: {project_id}")
     if project.status != "archived":
         raise ProjectDeleteNotAllowed("仅已归档项目可以删除，请先归档项目")
 
@@ -498,15 +519,18 @@ def delete_project(project_id, actor="system"):
         trash_root.mkdir(parents=True, exist_ok=True)
         shutil.move(str(project_root), str(trash_target))
 
-    project.deleted_at = datetime.now()
-    _append_activity(
-        project.id,
-        "project_deleted",
-        {"trash_target": trash_target.name if trash_target else None},
-        actor=actor,
-        target={"type": "project", "id": str(project.id)},
-    )
     try:
+        project.deleted_at = datetime.now()
+        _append_activity(
+            project.id,
+            "project_deleted",
+            {
+                "had_storage_directory": trash_target is not None,
+                "trash_target": trash_target.name if trash_target else None,
+            },
+            actor=actor,
+            target={"type": "project", "id": str(project.id)},
+        )
         db.session.commit()
     except Exception:
         # 目录已先移入 trash，DB 软删提交失败必须把目录移回原位——否则项目
@@ -530,18 +554,51 @@ class ProjectUndeleteNotAllowed(ValueError):
     """已删项目不可恢复（未删除/目录冲突/回收站无目录）——携带 409 语义。"""
 
 
+def _deleted_storage_directory(project_id, storage_root):
+    event = (
+        ProjectActivityLog.query.filter_by(project_id=project_id, event_type="project_deleted")
+        .order_by(ProjectActivityLog.id.desc())
+        .first()
+    )
+    payload = _json_load(event.payload_json, None) if event else None
+    if not isinstance(payload, dict) or "trash_target" not in payload:
+        raise ProjectUndeleteNotAllowed("找不到删除记录，请核对回收站和项目审计")
+    target = payload.get("target")
+    if target != {"type": "project", "id": str(project_id)} or payload.get("result") != "success":
+        raise ProjectUndeleteNotAllowed("删除记录与当前项目不一致，请核对项目审计")
+
+    trash_name = payload["trash_target"]
+    originally_had_directory = payload.get("had_storage_directory", trash_name is not None)
+    if originally_had_directory is False and trash_name is None:
+        return None
+    if (
+        originally_had_directory is not True
+        or not isinstance(trash_name, str)
+        or not re.fullmatch(rf"{project_id}_\d{{8}}_\d{{6}}_[0-9a-f]{{8}}", trash_name)
+    ):
+        raise ProjectUndeleteNotAllowed("删除记录的回收目录不合法，请核对项目审计")
+    literal = storage_root / "trash" / trash_name
+    try:
+        resolved = resolve_storage_path(storage_root, Path("trash") / trash_name)
+    except ValueError:
+        raise ProjectUndeleteNotAllowed("回收站项目目录不合法，请人工核对") from None
+    if resolved != literal or not literal.is_dir():
+        raise ProjectUndeleteNotAllowed("回收站中未找到该项目目录，无法恢复")
+    return literal
+
+
 def undelete_project(project_id, actor="system"):
     """恢复已删除项目（delete_project 的受控逆操作，2026-11 验收遗留：
     此前 trash 恢复只能人工移目录+改库）。
 
     - 仅软删（deleted_at 置位）项目可恢复；
-    - 目录从 trash/<id>_<时间戳>_<hex>/ 最新一次移回 projects/<id>/；
+    - 有目录时按删除审计记录从回收站移回，原本无目录的项目仅恢复元数据；
     - 先移目录再提交 DB；提交失败把目录移回 trash，保持删除态一致
       （与 delete_project 的回滚方向对称）；
     - 恢复后生命周期仍为 archived（删除前置条件），需再归档恢复/激活由上层决定。
     - 与 restore_project（归档→active）是两条不同生命周期通道，勿混用。
     """
-    project = Project.query.filter_by(id=project_id).first()
+    project = Project.query.filter_by(id=project_id).populate_existing().with_for_update().first()
     if project is None:
         raise ValueError("项目不存在")
     if project.deleted_at is None:
@@ -555,32 +612,24 @@ def undelete_project(project_id, actor="system"):
         raise ProjectUndeleteNotAllowed(
             "项目目录已存在，请先排查同名残留目录后再恢复"
         )
-    trash_root = resolve_storage_path(storage_root, Path("trash"))
-    candidates = (
-        sorted(p for p in trash_root.glob(f"{project.id}_*") if p.is_dir())
-        if trash_root.exists()
-        else []
-    )
-    if not candidates:
-        raise ProjectUndeleteNotAllowed("回收站中未找到该项目目录，无法恢复")
-    trash_target = candidates[-1]
-
-    projects_root = resolve_storage_path(storage_root, Path("projects"))
-    projects_root.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(trash_target), str(project_root))
-    project.deleted_at = None
-    _append_activity(
-        project.id,
-        "project_undeleted",
-        {"trash_source": trash_target.name},
-        actor=actor,
-        target={"type": "project", "id": str(project.id)},
-    )
+    trash_target = _deleted_storage_directory(project.id, storage_root)
+    if trash_target:
+        project_root.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(trash_target), str(project_root))
     try:
+        project.deleted_at = None
+        _append_activity(
+            project.id,
+            "project_undeleted",
+            {"trash_source": trash_target.name if trash_target else None},
+            actor=actor,
+            target={"type": "project", "id": str(project.id)},
+        )
         db.session.commit()
     except Exception:
         db.session.rollback()
-        shutil.move(str(project_root), str(trash_target))
+        if trash_target:
+            shutil.move(str(project_root), str(trash_target))
         raise
     return {"id": project.id, "name": project.name, "restored": True}
 

@@ -1,3 +1,4 @@
+import csv
 import io
 import json
 import os
@@ -391,6 +392,35 @@ class TestProjectAPI(unittest.TestCase):
             self.assertIn("回收站", self._json(response)["msg"])
         finally:
             (self.storage_root / "trash_moved_aside").rename(self.storage_root / "trash" / trash_name2)
+
+    def test_project_monitor_years_validate_effective_interval(self):
+        self.login_as_admin()
+        create = self.client.post("/api/projects", json={
+            "name": "倒置年份", "monitor_start_year": 2024, "monitor_end_year": 2023,
+        })
+        self.assertEqual(create.status_code, 400, create.get_data(as_text=True))
+        self.assertIn("开始年份", create.get_json()["msg"])
+        self.assertIsNone(Project.query.filter_by(name="倒置年份").first())
+
+        valid = self.client.post("/api/projects", json={
+            "name": "同年项目", "monitor_start_year": 2024, "monitor_end_year": 2024,
+        })
+        self.assertEqual(valid.status_code, 200)
+        project_id = valid.get_json()["data"]["id"]
+        path = f"/api/projects/{project_id}"
+        failed = self.client.patch(path, json={"monitor_end_year": 2023, "remark": "不能部分写入"})
+        self.assertEqual(failed.status_code, 400)
+        project = db.session.get(Project, project_id)
+        self.assertEqual((project.monitor_end_year, project.remark), (2024, None))
+        self.assertFalse(any(a.event_type == "project_updated" for a in project.activities))
+        self.assertEqual(self.client.patch(path, json={"monitor_end_year": None}).status_code, 200)
+        self.assertEqual(self.client.patch(path, json={"monitor_start_year": None}).status_code, 200)
+
+        project.monitor_start_year, project.monitor_end_year = 2024, 2023
+        db.session.commit()
+        self.assertEqual(self.client.patch(path, json={"remark": "旧项目可维护"}).status_code, 200)
+        self.assertEqual(self.client.patch(path, json={"monitor_start_year": 2025}).status_code, 400)
+        self.assertEqual(self.client.patch(path, json={"monitor_start_year": 2023}).status_code, 200)
 
     def test_dataset_registration_requires_safe_incoming_tiff_storage_key(self):
         self.login_as_admin()
@@ -1405,6 +1435,40 @@ class TestProjectAPI(unittest.TestCase):
         workbook = load_workbook(self.storage_root / Path(record.file_path))
         statuses = [row[3] for row in workbook["推理成果台账"].iter_rows(min_row=2, values_only=True)]
         self.assertIn("矢量失败", statuses)
+
+    def test_csv_export_roundtrip_keeps_project_wide_and_unbound_datasets(self):
+        self.login_as_admin()
+        for with_mines in (False, True):
+            with self.subTest(with_mines=with_mines):
+                project_id = self._create_project("CSV 年度台账")
+                if with_mines:
+                    for fid in (101, 102):
+                        db.session.add(ProjectMineBinding(project_id=project_id, mine_fid=fid))
+                rows = [(None, 2024)] + ([(101, 2023), (999, 2022)] if with_mines else [])
+                datasets = [
+                    ProjectDataset(
+                        project_id=project_id, dataset_kind="imagery", display_name=f"影像 {year}",
+                        mine_fid=fid, year_start=year, year_end=year, file_path=f"incoming/{year}.tif",
+                    )
+                    for fid, year in rows
+                ]
+                db.session.add_all(datasets)
+                db.session.commit()
+                reply = self.client.post(f"/api/projects/{project_id}/exports", json={"format": "csv"})
+                self.assertEqual(reply.status_code, 200)
+                record = ProjectExportRecord.query.filter_by(project_id=project_id, format="csv").one()
+                content = (self.storage_root / record.file_path).read_bytes()
+                self.assertTrue(content.startswith(b"\xef\xbb\xbf"))
+                written = list(csv.DictReader(io.StringIO(content.decode("utf-8-sig"))))
+                data_rows = [row for row in written if row["dataset_id"]]
+                self.assertCountEqual(
+                    [(row["dataset_id"], row["mine_fid"], row["year_start"]) for row in data_rows],
+                    [(str(dataset.id), "" if fid is None else str(fid), str(year)) for dataset, (fid, year) in zip(datasets, rows)],
+                )
+                if with_mines:
+                    self.assertIn(("102", ""), [(row["mine_fid"], row["dataset_id"]) for row in written])
+                manifest = self._read_export_manifest(project_id, record.id)
+                self.assertCountEqual(manifest["source_asset_ids"], [f'imagery:{r["dataset_id"]}' for r in data_rows])
 
     def test_csv_export_never_contains_legacy_dataset_file_path(self):
         self.login_as_admin()

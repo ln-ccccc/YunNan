@@ -164,6 +164,14 @@ def _write_csv(path_obj, project):
     dataset_by_mine = {}
     for dataset in project.datasets:
         dataset_by_mine.setdefault(dataset.mine_fid, []).append(dataset)
+    def write_row(writer, dataset, mine_fid=None, mine_name=""):
+        writer.writerow([
+            project.id, project.name, mine_fid, mine_name,
+            getattr(dataset, "id", ""), getattr(dataset, "dataset_kind", ""),
+            getattr(dataset, "display_name", ""), getattr(dataset, "year_start", ""),
+            getattr(dataset, "year_end", ""),
+        ])
+
     with open(path_obj, "w", encoding="utf-8-sig", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow(headers)
@@ -171,21 +179,13 @@ def _write_csv(path_obj, project):
             writer.writerow([project.id, project.name, "", "", "", "", "", "", ""])
             return
         for binding in project.mines:
-            rows = dataset_by_mine.get(binding.mine_fid) or [None]
+            rows = dataset_by_mine.pop(binding.mine_fid, []) or [None]
             for dataset in rows:
-                writer.writerow(
-                    [
-                        project.id,
-                        project.name,
-                        binding.mine_fid,
-                        binding.mine_name_snapshot or "",
-                        getattr(dataset, "id", ""),
-                        getattr(dataset, "dataset_kind", ""),
-                        getattr(dataset, "display_name", ""),
-                        getattr(dataset, "year_start", ""),
-                        getattr(dataset, "year_end", ""),
-                    ]
-                )
+                write_row(writer, dataset, binding.mine_fid, binding.mine_name_snapshot or "")
+        # 台账也包含项目级数据集以及已失去矿山绑定的历史数据集。
+        for mine_fid, rows in dataset_by_mine.items():
+            for dataset in rows:
+                write_row(writer, dataset, mine_fid)
 
 def _write_shp_zip(path_obj, geojson_payload, stable_stem=None, project_id=None, record_id=None):
     try:

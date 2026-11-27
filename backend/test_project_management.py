@@ -78,6 +78,24 @@ class TestProjectDelete(ProjectManageBase):
         self.assertEqual(response.status_code, 200)
         self.assertIsNone(response.get_json()["data"]["trash_target"])
 
+    def test_archived_project_without_storage_dir_restores_as_archived(self):
+        self.login_as_admin()
+        project_id = self._create_project("空项目回收")
+        self._archive(project_id)
+        deleted = self.client.delete(f"/api/projects/{project_id}")
+        self.assertEqual(deleted.status_code, 200)
+        self.assertIsNone(deleted.get_json()["data"]["trash_target"])
+
+        recovery = self.client.post(f"/api/projects/{project_id}/undelete", json={})
+
+        self.assertEqual(recovery.status_code, 200, recovery.get_data(as_text=True))
+        project = db.session.get(Project, project_id)
+        self.assertEqual(project.status, "archived")
+        self.assertIsNone(project.deleted_at)
+        self.assertFalse((self.storage_root / "projects" / str(project_id)).exists())
+        self._timeline_item(project_id, "project_undeleted")
+        self.assertEqual(self.client.post(f"/api/projects/{project_id}/undelete", json={}).status_code, 409)
+
     def test_delete_requires_login(self):
         self.login_as_admin()
         project_id = self._create_project("鉴权项目")
@@ -182,6 +200,69 @@ class TestBackupImport(ProjectManageBase):
         events = [a.event_type for a in project.activities]
         self.assertIn("project_imported", events)
         self.assertEqual(events.count("project_created"), 1)
+
+    def test_own_downloaded_snapshot_requires_restore_without_changing_imagery(self):
+        self.login_as_admin()
+        target = self._create_project("原位恢复项目")
+        key = self._create_incoming_tif("snapshot-own.tif")
+        dataset_id = self.client.post(
+            f"/api/projects/{target}/datasets",
+            json={"display_name": "原影像", "dataset_kind": "imagery", "storage_key": key},
+        ).get_json()["data"]["id"]
+        snapshot = self.client.post(f"/api/projects/{target}/backups", json={})
+        backup_id = snapshot.get_json()["data"]["id"]
+        with self.client.get(f"/api/projects/{target}/backups/{backup_id}/manifest") as download:
+            manifest = download.get_json()
+        original_bytes = (self.storage_root / key).read_bytes()
+
+        response = self.client.post(
+            f"/api/projects/{target}/backups/import", json={"manifest": manifest}
+        )
+
+        self.assertEqual(response.status_code, 422, response.get_data(as_text=True))
+        self.assertIn("恢复配置", response.get_json()["msg"])
+        self.assertEqual(db.session.get(ProjectDataset, dataset_id).file_path, key)
+        self.assertEqual((self.storage_root / key).read_bytes(), original_bytes)
+        self.assertFalse(any(a.event_type == "project_imported" for a in db.session.get(Project, target).activities))
+        assets = self.client.get(f"/api/projects/{target}/assets?type=imagery&status=ready").get_json()["data"]["items"]
+        self.assertEqual([asset["source_id"] for asset in assets], [dataset_id])
+        restored = self.client.post(f"/api/projects/{target}/backups/{backup_id}/restore", json={})
+        self.assertEqual(restored.status_code, 200, restored.get_data(as_text=True))
+        self.assertEqual(db.session.get(ProjectDataset, dataset_id).file_path, key)
+
+    def test_import_cannot_replace_ready_imagery_with_missing_target_file(self):
+        self.login_as_admin()
+        target = self._create_project("已有就绪影像")
+        key = self._create_incoming_tif("migration-a.tif")
+        dataset_id = self.client.post(
+            f"/api/projects/{target}/datasets",
+            json={"display_name": "已有影像", "dataset_kind": "imagery", "storage_key": key},
+        ).get_json()["data"]["id"]
+        saved = self.client.post(f"/api/projects/{target}/backups", json={}).get_json()["data"]
+        manifest = self._build_manifest(target, name="外部迁移", dataset_path_prefix="incoming")
+        manifest["backup_id"] = saved["id"]
+        manifest["datasets"][0].update(file_path=key, source_format="tif")
+
+        response = self.client.post(
+            f"/api/projects/{target}/backups/import", json={"manifest": manifest}
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("就绪影像", response.get_json()["msg"])
+        project = db.session.get(Project, target)
+        self.assertEqual(project.name, "已有就绪影像")
+        self.assertEqual([(row.id, row.file_path) for row in project.datasets], [(dataset_id, key)])
+        self.assertFalse((self.storage_root / "projects" / str(target) / "imports").exists())
+        target_file = self.storage_root / "projects" / str(target) / "inputs" / "imagery" / "migration-a.tif"
+        target_file.parent.mkdir(parents=True, exist_ok=True)
+        target_file.write_bytes((self.storage_root / key).read_bytes())
+        migrated = self.client.post(
+            f"/api/projects/{target}/backups/import", json={"manifest": manifest}
+        )
+        self.assertEqual(migrated.status_code, 200, migrated.get_data(as_text=True))
+        self.assertEqual(db.session.get(Project, target).name, "外部迁移")
+        assets = self.client.get(f"/api/projects/{target}/assets?type=imagery&status=ready").get_json()["data"]["items"]
+        self.assertEqual([a["name"] for a in assets], ["影像A"])
 
     def test_import_rejects_dataset_path_outside_project_root(self):
         """收官审查 S1：manifest 直传任意路径曾被原样入库，间接读取服务器任意栅格。"""

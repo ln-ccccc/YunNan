@@ -269,19 +269,22 @@ def _dataset_matches_result(dataset, result_identities):
     return (dataset.mine_fid, _valid_year(dataset.year_start)) in result_identities
 
 
+def imagery_has_supported_format(kind, source_format, file_path):
+    return (
+        str(kind or "").strip().lower() == "imagery"
+        and Path(str(file_path or "")).suffix.lower().lstrip(".") in SUPPORTED_INCOMING_RASTER_FORMATS
+        and _public_format(source_format) in SUPPORTED_INCOMING_RASTER_FORMATS
+    )
+
+
 def _dataset_asset(dataset, path_probe, result_ids, result_identities):
     dataset_kind = str(dataset.dataset_kind or "").strip().lower()
     source_format = _public_format(dataset.source_format)
     is_file, is_dir = path_probe
-    suffix = Path(str(dataset.file_path or "")).suffix.lower().lstrip(".")
     temporal = _temporal_metadata(dataset.year_start, dataset.year_end)
 
     if dataset_kind == "imagery":
-        is_ready = (
-            is_file
-            and suffix in SUPPORTED_INCOMING_RASTER_FORMATS
-            and source_format in SUPPORTED_INCOMING_RASTER_FORMATS
-        )
+        is_ready = is_file and imagery_has_supported_format(dataset_kind, source_format, dataset.file_path)
         asset_status = "ready" if is_ready else "registered"
         return _asset(
             asset_id=f"imagery:{dataset.id}",
