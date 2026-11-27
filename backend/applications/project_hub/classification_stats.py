@@ -52,6 +52,7 @@ from rasterio.warp import transform_geom
 
 from applications.kml_roi.change_matrix import CLASS_NAMES
 from applications.project_hub._geometry import geometry_area_m2
+from applications.project_hub.change_matrix_grid import build_comparison_grid, coverage_summary
 from applications.project_hub.spatial_storage import get_storage_root, resolve_storage_path
 
 LOGGER = logging.getLogger(__name__)
@@ -339,6 +340,18 @@ def load_revision_stats_by_ref(project_id, ref):
 # 二、整矿变化矩阵：分块累积（内存有界）+ 快照复核 + 后台重算
 # ---------------------------------------------------------------------------
 
+def _result_roi_geometry(row):
+    """成果矢量化时冻结的矿山边界（EPSG:4326 GeoJSON）；缺失或不可解析返回 None。"""
+    raw = getattr(row, "roi_geometry_json", None)
+    if not raw:
+        return None
+    try:
+        geometry = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return geometry if isinstance(geometry, dict) and geometry.get("type") in {"Polygon", "MultiPolygon"} else None
+
+
 def _prepare_year_shapes(feature_collection, grid_crs):
     """审校矢量形状准备：类别码过滤 + 几何变换到网格 CRS（EPSG:4326 入）。
 
@@ -407,15 +420,23 @@ def _matrix_window_shape(grid_shape, block_rows=None):
     return max(1, min(rows, max(1, grid_h))), cols
 
 
-def _accumulate_review_matrix(old_shapes, new_shapes, grid_transform, grid_shape, class_count, block_rows=None):
+def _accumulate_review_matrix(
+    old_shapes, new_shapes, grid_transform, grid_shape, class_count, block_rows=None,
+    roi_shapes=None, coverage_counts=None,
+):
     """分块累积审校转移矩阵：行为旧年、列为新年，像素有效当且仅当两期类别码均在
     0..class_count-1（fill=255 无效区不计入）。任意网格单请求内存有界。
-    返回 (pixels, total_valid)。"""
+
+    roi_shapes 给出时只统计矿区内像元；coverage_counts（dict）给出时累计
+    roi / old / new / common 像元数，供覆盖率披露。返回 (pixels, total_valid)。"""
     grid_h, grid_w = int(grid_shape[0]), int(grid_shape[1])
     if block_rows is None:
         block_rows = _matrix_block_rows(grid_w)
     block_rows, block_cols = _matrix_window_shape(grid_shape, block_rows)
     pixels = np.zeros((class_count, class_count), dtype=np.int64)
+    if coverage_counts is not None:
+        for key in ("roi", "old", "new", "common"):
+            coverage_counts.setdefault(key, 0)
     for row_offset in range(0, grid_h, block_rows):
         rows = min(block_rows, grid_h - row_offset)
         for col_offset in range(0, grid_w, block_cols):
@@ -432,19 +453,37 @@ def _accumulate_review_matrix(old_shapes, new_shapes, grid_transform, grid_shape
                 new_shapes, out_shape=window_shape, transform=window_transform,
                 fill=255, dtype="uint8",
             )
+            roi_block = None
+            if roi_shapes:
+                roi_block = rasterize(
+                    [(geometry, 1) for geometry in roi_shapes], out_shape=window_shape,
+                    transform=window_transform, fill=0, dtype="uint8",
+                ).astype(bool)
             pair_sub_rows = max(1, _REVIEW_MATRIX_PAIR_SUBCHUNK_BYTES // (max(1, cols) * 16))
             for sub_offset in range(0, rows, pair_sub_rows):
                 sub_rows = min(pair_sub_rows, rows - sub_offset)
                 old_sub = old_block[sub_offset:sub_offset + sub_rows]
                 new_sub = new_block[sub_offset:sub_offset + sub_rows]
-                valid = (old_sub < class_count) & (new_sub < class_count)
+                old_ok = old_sub < class_count
+                new_ok = new_sub < class_count
+                if roi_block is not None:
+                    roi_sub = roi_block[sub_offset:sub_offset + sub_rows]
+                    old_ok &= roi_sub
+                    new_ok &= roi_sub
+                valid = old_ok & new_ok
+                if coverage_counts is not None:
+                    if roi_block is not None:
+                        coverage_counts["roi"] += int(roi_sub.sum())
+                    coverage_counts["old"] += int(old_ok.sum())
+                    coverage_counts["new"] += int(new_ok.sum())
+                    coverage_counts["common"] += int(valid.sum())
                 if valid.any():
                     np.add.at(
                         pixels,
                         (old_sub[valid].astype(np.int64), new_sub[valid].astype(np.int64)),
                         1,
                     )
-            del old_block, new_block
+            del old_block, new_block, roi_block
     return pixels, int(pixels.sum())
 
 
@@ -565,15 +604,27 @@ def _rebuild_change_matrix_once(project_id, mine_fid):
                 project_id, mine_fid, refs, (old_year, new_year), "skipped", f"{old_year} 年 label 缺失"
             )
             return "skipped"
-        with rasterio.open(label_path) as dataset:
-            target_grid = (dataset.transform, dataset.shape, dataset.crs)
+        new_label_path = _inference_fid_dir(project_id, mine_fid) / f"{mine_fid}+{new_year}_label.tif"
         prepared = []
         try:
+            rows = []
             for year in (old_year, new_year):
                 result_id, revision_no = refs[year]
                 row = ClassificationResult.query.filter_by(id=result_id).first()
                 if row is None or int(row.current_revision_no or 0) != int(revision_no or 0):
                     return "superseded"
+                rows.append((year, row, revision_no))
+            # 统一比较网格（矿区外包框上的 UTM 网格）：旧期 label 网格未必覆盖整个矿区，
+            # 两期 CRS/分辨率也常不同；分辨率取两期 label 中较粗者
+            roi_geometry = _result_roi_geometry(rows[-1][1]) or _result_roi_geometry(rows[0][1])
+            grid = build_comparison_grid(
+                [path for path in (label_path, new_label_path) if path.is_file()], roi_geometry
+            )
+            target_grid = (grid["transform"], grid["shape"], grid["crs"])
+            roi_shapes = (
+                [transform_geom("EPSG:4326", grid["crs"], roi_geometry)] if roi_geometry else None
+            )
+            for year, row, revision_no in rows:
                 shapes = _prepare_year_shapes(row.current_feature_collection_json, target_grid[2])
                 if shapes is None:
                     _invalidate_revised_matrix_if_stale(
@@ -592,8 +643,16 @@ def _rebuild_change_matrix_once(project_id, mine_fid):
         old_year, old_shapes, old_revision = prepared[-2]
         new_year, new_shapes, new_revision = prepared[-1]
         class_count = len(CLASS_NAMES)
+        coverage_counts = {}
         pixels, total_valid = _accumulate_review_matrix(
-            old_shapes, new_shapes, target_grid[0], target_grid[1], class_count
+            old_shapes, new_shapes, target_grid[0], target_grid[1], class_count,
+            roi_shapes=roi_shapes, coverage_counts=coverage_counts,
+        )
+        coverage = coverage_summary(
+            grid,
+            coverage_counts["roi"] if roi_shapes else None,
+            coverage_counts["old"], coverage_counts["new"], coverage_counts["common"],
+            old_year, new_year,
         )
         if total_valid <= 0:
             _invalidate_revised_matrix_if_stale(project_id, mine_fid, "no_valid_overlap", refs)
@@ -637,6 +696,11 @@ def _rebuild_change_matrix_once(project_id, mine_fid):
             "basis": "revised_vector",
             "area_source": _AREA_SOURCE_REVISED,
             "revised_revision_no": {str(old_year): old_revision, str(new_year): new_revision},
+            "coverage": coverage,
+            "area_m2": [
+                [round(float(value) * grid["pixel_area_m2"], 1) for value in row]
+                for row in pixels.tolist()
+            ],
         }
         _atomic_write_json(matrix_path.parent, matrix_path.name, payload)
         _write_rebuild_marker(project_id, mine_fid, refs, (old_year, new_year), "written", has_matrix=True)

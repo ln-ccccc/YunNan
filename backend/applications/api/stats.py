@@ -223,34 +223,30 @@ def _read_change_matrix_pixels(fid_dir: Path):
 
 
 def _pixel_area_m2(fid_dir: Path):
-    """像元面积（m²）：按最新 label.tif 的实际 CRS 换算。
+    """矩阵像元面积（m²）。
 
-    2026-10-31 数值审查修正：原公式恒按 EPSG:4326 度换算，而推理 label 保留
-    源影像 CRS——2024 期（EPSG:3857 网墨卡托，米）被重复乘 111320²，看板修复
-    面积出现 5.4e14 m² 的天文数字。按 CRS 三分支：
-    - 地理坐标系（度）：|a|·|e|·111320²·cos(中心纬度)
-    - Web Mercator（EPSG:3857，米）：Mercator 每轴失真 1/cos(lat)，真面积
-      = |a|·|e|·cos²(中心纬度)
-    - 其他投影（米制）：|a|·|e| 直接为 m²
+    2026-11-28：矩阵改在统一 UTM 比较网格上计算，像元面积以网格侧车文件为准。
+    没有侧车的旧矩阵是两期 label 按行列下标直接对比得到的，像元与面积均无可靠地理含义；
+    此时退回按最新 label 的真米尺寸估算（geometry_metric），仅为兼容旧数据，需重算矩阵。
+    原实现对 EPSG:3857 用米制坐标当纬度取 cos²，面积可低到真值的 22%（后端审查 BR-02）。
     """
+    from applications.project_hub.change_matrix_grid import read_grid_sidecar
+    from applications.project_hub.geometry_metric import pixel_size_metres
+
+    sidecar = read_grid_sidecar(fid_dir)
+    if sidecar and sidecar.get("pixel_area_m2"):
+        return float(sidecar["pixel_area_m2"])
     labels = sorted(fid_dir.glob("*_label.tif"))
     if not labels:
         return None
     try:
         with rasterio.open(labels[-1]) as src:
-            pixel_area = abs(src.transform.a) * abs(src.transform.e)
-            center_lat = (src.bounds.top + src.bounds.bottom) / 2.0
-            crs = src.crs
+            size = pixel_size_metres(src)
     except (OSError, ValueError):
         return None
-    if crs is None:
+    if size is None:
         return None
-    if crs.is_geographic:
-        return pixel_area * (111320.0 ** 2) * math.cos(math.radians(center_lat))
-    if crs.to_epsg() == 3857:
-        # Web Mercator：米制坐标每轴放大 1/cos(lat)，真面积乘 cos² 修正
-        return pixel_area * (math.cos(math.radians(center_lat)) ** 2)
-    return pixel_area
+    return size[0] * size[1]
 
 
 def _scan_change_dir(fid_dir: Path):

@@ -644,7 +644,26 @@ def get_project_change_matrix(project_id, fid):
             "data_source": "none",
             "message": "暂无项目数据",
         }
+    if payload.get("has_change_matrix") and not payload.get("coverage"):
+        # 2026-11-28 前的矩阵两期未做空间对齐（按行列下标逐像素比较），需重算
+        payload["alignment"] = "legacy_unaligned"
+    payload["coverage_warn_ratio"] = _coverage_warn_ratio()
     return payload
+
+
+def _coverage_warn_ratio():
+    """低覆盖率业务提醒阈值（0~1），由部署环境变量配置；未配置时不提醒。
+
+    这是业务提示门槛，不是科学有效性判据，故不在代码里预设数值。"""
+    raw = os.environ.get("CHANGE_MATRIX_COVERAGE_WARN_RATIO", "").strip()
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        LOGGER.warning("CHANGE_MATRIX_COVERAGE_WARN_RATIO 不是数字，已忽略: %r", raw)
+        return None
+    return value if 0 < value <= 1 else None
 
 
 def _payload_dict(raw):

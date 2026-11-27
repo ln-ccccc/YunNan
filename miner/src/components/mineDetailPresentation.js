@@ -140,6 +140,63 @@ export function changeMatrixStateNote(traceability, changeMatrixData) {
   return { state, note: showsStaleMatrix ? `${note}。下表是重算前的内容，仅供参考。` : note };
 }
 
+const finiteOrNull = (value) => {
+  if (value === null || value === undefined || value === '') return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
+};
+
+export function formatAreaM2(value) {
+  const num = finiteOrNull(value);
+  if (num === null) return '未知';
+  if (num >= 10000) return `${(num / 10000).toFixed(2)} 公顷`;
+  return `${num.toFixed(0)} m²`;
+}
+
+const formatRatio = (value) => {
+  const num = finiteOrNull(value);
+  return num === null ? '无法计算（缺矿区边界）' : `${(num * 100).toFixed(1)}%`;
+};
+
+/**
+ * 变化矩阵覆盖范围说明（2026-11-28）：矩阵只统计两期共同有效且在矿区内的区域。
+ * 返回 { lines, note, warn, legacy }；没有 coverage 的旧矩阵标记 legacy（两期未对齐）。
+ */
+export function buildMatrixCoverage(changeMatrixData) {
+  if (!changeMatrixData?.has_change_matrix) return null;
+  const coverage = changeMatrixData.coverage;
+  if (!coverage) {
+    return {
+      legacy: true,
+      lines: [],
+      note: '该矩阵为旧版结果：两期影像未做空间对齐，数值不可靠，请重新计算变化矩阵后再使用。',
+      warn: true,
+    };
+  }
+  const oldYear = coverage.old_year ?? changeMatrixData.old_year ?? '前期';
+  const newYear = coverage.new_year ?? changeMatrixData.new_year ?? '当前';
+  const lines = [
+    { label: '矿区面积', value: formatAreaM2(coverage.roi_area_m2) },
+    { label: `${oldYear} 年有效覆盖`, value: `${formatAreaM2(coverage.old_valid_area_m2)}（${formatRatio(coverage.old_valid_ratio)}）` },
+    { label: `${newYear} 年有效覆盖`, value: `${formatAreaM2(coverage.new_valid_area_m2)}（${formatRatio(coverage.new_valid_ratio)}）` },
+    { label: '两期共同有效', value: `${formatAreaM2(coverage.common_valid_area_m2)}（${formatRatio(coverage.common_valid_ratio)}）` },
+  ];
+  const threshold = finiteOrNull(changeMatrixData.coverage_warn_ratio);
+  const ratio = finiteOrNull(coverage.common_valid_ratio);
+  const warn = threshold !== null && ratio !== null && ratio < threshold;
+  const note = warn
+    ? `${coverage.note || ''} 两期共同有效区域仅占矿区 ${(ratio * 100).toFixed(1)}%，低于提醒值 ${(threshold * 100).toFixed(0)}%，请勿据此判断整个矿区的变化。`
+    : (coverage.note || '变化矩阵仅反映两期共同有效区域，不代表整个矿区。');
+  return { legacy: false, lines, note: note.trim(), warn };
+}
+
+/** 某一行（旧年类别）在共同有效区内是否有样本：无样本时显示"无样本"而不是 0%。 */
+export function matrixRowHasSamples(changeMatrixData, rowIndex) {
+  const areas = changeMatrixData?.area_m2;
+  if (!Array.isArray(areas) || !Array.isArray(areas[rowIndex])) return true;
+  return areas[rowIndex].some((value) => Number(value) > 0);
+}
+
 /** 占比序列 → 堆叠时序数据行（每类一行，按年取值），供简单条形/表格渲染 */
 export function buildRatioSeriesRows(traceability) {
   const series = traceability?.ratio_series;

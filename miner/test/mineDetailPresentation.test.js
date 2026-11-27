@@ -105,3 +105,62 @@ test('changeMatrixStateNote flags a stale matrix while the rebuild is pending', 
   assert.equal(bare.note, '正在按人工修订重算变化矩阵，稍后自动更新');
   assert.equal(bare.state, 'pending');
 });
+
+// 2026-11-28 变化矩阵覆盖率披露
+import { buildMatrixCoverage, matrixRowHasSamples, formatAreaM2 } from '../src/components/mineDetailPresentation.js';
+
+const coverageMatrix = (overrides = {}) => ({
+  has_change_matrix: true,
+  old_year: 2022,
+  new_year: 2025,
+  coverage: {
+    old_year: 2022, new_year: 2025, roi_area_m2: 152331, old_valid_area_m2: 152136,
+    new_valid_area_m2: 8732, common_valid_area_m2: 8726, old_valid_ratio: 0.9987,
+    new_valid_ratio: 0.0573, common_valid_ratio: 0.0573,
+    note: '变化矩阵仅统计两期均有有效分类、且位于矿区边界内的区域，不代表整个矿区。',
+  },
+  area_m2: [[10, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0]],
+  coverage_warn_ratio: null,
+  ...overrides,
+});
+
+test('matrix coverage lists each year, the common area and the ROI share', () => {
+  const view = buildMatrixCoverage(coverageMatrix());
+  assert.equal(view.legacy, false);
+  assert.equal(view.warn, false);
+  assert.match(view.note, /不代表整个矿区/);
+  const text = view.lines.map((line) => `${line.label}:${line.value}`).join('|');
+  assert.match(text, /矿区面积:15\.23 公顷/);
+  assert.match(text, /2025 年有效覆盖:8732 m²（5\.7%）/);
+  assert.match(text, /两期共同有效:8726 m²（5\.7%）/);
+});
+
+test('low-coverage reminder only fires when a threshold is configured', () => {
+  assert.equal(buildMatrixCoverage(coverageMatrix({ coverage_warn_ratio: null })).warn, false);
+  const warned = buildMatrixCoverage(coverageMatrix({ coverage_warn_ratio: 0.3 }));
+  assert.equal(warned.warn, true);
+  assert.match(warned.note, /仅占矿区 5\.7%，低于提醒值 30%/);
+});
+
+test('legacy matrix without coverage is flagged as unaligned', () => {
+  const view = buildMatrixCoverage({ has_change_matrix: true, matrix: [] });
+  assert.equal(view.legacy, true);
+  assert.equal(view.warn, true);
+  assert.match(view.note, /未做空间对齐/);
+});
+
+test('missing ROI ratio is shown as not computable, not 0%', () => {
+  const data = coverageMatrix();
+  data.coverage = { ...data.coverage, roi_area_m2: null, common_valid_ratio: null, old_valid_ratio: null, new_valid_ratio: null };
+  const text = buildMatrixCoverage(data).lines.map((line) => line.value).join('|');
+  assert.match(text, /无法计算/);
+  assert.doesNotMatch(text, /0\.0%/);
+  assert.equal(formatAreaM2(null), '未知');
+});
+
+test('rows without samples are distinguished from real zero change', () => {
+  const data = coverageMatrix();
+  assert.equal(matrixRowHasSamples(data, 0), true);
+  assert.equal(matrixRowHasSamples(data, 2), false);
+  assert.equal(matrixRowHasSamples({ has_change_matrix: true }, 2), true, 'legacy data without areas keeps old display');
+});

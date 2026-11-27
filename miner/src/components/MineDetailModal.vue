@@ -33,6 +33,15 @@
 
           <template v-if="selectedTab === 'Change Matrix'">
             <p v-if="matrixState.note" class="matrix-state-note" :data-state="matrixState.state">{{ matrixState.note }}</p>
+            <div v-if="matrixCoverage" class="matrix-coverage" :data-warn="matrixCoverage.warn ? 'true' : 'false'">
+              <p class="matrix-coverage-note">{{ matrixCoverage.note }}</p>
+              <dl v-if="matrixCoverage.lines.length" class="matrix-coverage-grid">
+                <template v-for="line in matrixCoverage.lines" :key="line.label">
+                  <dt>{{ line.label }}</dt>
+                  <dd>{{ line.value }}</dd>
+                </template>
+              </dl>
+            </div>
             <div v-if="changeMatrixData && changeMatrixData.has_change_matrix" class="matrix-container">
               <table class="confusion-matrix">
                 <thead>
@@ -45,12 +54,17 @@
                   </tr>
                 </thead>
                 <tbody>
-                  <tr v-for="row in changeMatrixData.matrix" :key="row.label">
+                  <tr v-for="(row, rowIndex) in changeMatrixData.matrix" :key="row.label">
                     <td class="row-label">{{ formatLabel(row.label) }}</td>
-                    <td v-for="(val, idx) in row.values" :key="idx"
-                        :style="{ backgroundColor: getHeatmapColor(val) }"
-                        class="matrix-cell">
-                      {{ val.toFixed(1) }}%
+                    <template v-if="matrixRowHasSamples(changeMatrixData, rowIndex)">
+                      <td v-for="(val, idx) in row.values" :key="idx"
+                          :style="{ backgroundColor: getHeatmapColor(val) }"
+                          class="matrix-cell">
+                        {{ val.toFixed(1) }}%
+                      </td>
+                    </template>
+                    <td v-else :colspan="row.values.length" class="matrix-cell matrix-no-sample">
+                      共同有效区内无该类样本
                     </td>
                   </tr>
                 </tbody>
@@ -209,7 +223,9 @@ import * as echarts from 'echarts';
 import { formatAreaKm2 } from '../utils/areaDisplay.js';
 import {
   buildClassificationItems,
+  buildMatrixCoverage,
   buildMatrixYearLabels,
+  matrixRowHasSamples,
   buildOriginalImageryItems,
   buildRatioSeriesRows,
   buildTraceabilityYears,
@@ -298,6 +314,7 @@ const ratioSeriesRows = computed(() => buildRatioSeriesRows(props.traceabilityDa
 // 变化矩阵相对当前有效成果的状态（2026-11-24）：重算中 / 有一期为空 / 无法计算时给出说明，
 // 不再"文件里是什么就显示什么"
 const matrixState = computed(() => changeMatrixStateNote(props.traceabilityData, props.changeMatrixData));
+const matrixCoverage = computed(() => buildMatrixCoverage(props.changeMatrixData));
 
 const formatLabel = (label) => {
   if (!label) return '';
@@ -429,6 +446,31 @@ watch(() => [props.visible, props.selectedTab, props.indicesData], () => {
   font-size: 12px;
   line-height: 1.6;
 }
+
+.matrix-coverage {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border: 1px solid rgba(120, 170, 230, 0.35);
+  border-radius: 8px;
+  background: rgba(120, 170, 230, 0.08);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.matrix-coverage[data-warn="true"] {
+  border-color: rgba(229, 162, 74, 0.5);
+  background: rgba(229, 162, 74, 0.12);
+}
+.matrix-coverage-note { margin: 0 0 6px; }
+.matrix-coverage[data-warn="true"] .matrix-coverage-note { color: #e5a24a; }
+.matrix-coverage-grid {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 12px;
+  margin: 0;
+}
+.matrix-coverage-grid dt { opacity: 0.75; }
+.matrix-coverage-grid dd { margin: 0; overflow-wrap: anywhere; }
+.matrix-no-sample { opacity: 0.6; font-style: italic; text-align: center; }
 
 .tabs { display: flex; gap: 10px; margin-bottom: 15px; }
 .tabs button {

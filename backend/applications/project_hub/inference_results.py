@@ -9,7 +9,13 @@ import uuid
 from pathlib import Path
 
 from applications.extensions import db
-from applications.kml_roi.change_matrix import write_change_matrix_csv, write_class_ratio_json
+from applications.kml_roi.change_matrix import CLASS_NAMES, write_class_ratio_json
+from applications.project_hub.change_matrix_grid import (
+    aligned_label_matrix,
+    read_grid_sidecar,
+    remove_matrix_files,
+    write_aligned_matrix_files,
+)
 from applications.kml_roi.tiles import scan_year_masks
 from applications.models.project import Project, ProjectDataset
 from applications.project_hub.classification_stats import (
@@ -145,7 +151,20 @@ def _link_inference_dataset_to_classification_result(dataset, classification_res
     db.session.commit()
 
 
-def _prepare_fid_publication(project_id, fid, stage_dir, target_dir):
+def _mine_roi_geometry(project, fid):
+    """矿山边界（EPSG:4326 GeoJSON）。取不到时返回 None：矩阵仍按两期共同有效区计算，
+    但无法给出占矿区比例（coverage 中比例为 null）。"""
+    try:
+        from applications.project_hub.imagery_processing import _mine_geometry
+
+        return _mine_geometry(project, fid)
+    except Exception as exc:  # noqa: BLE001 - 边界缺失不阻断发布，记录后降级
+        LOGGER.warning("读取矿山边界失败，变化矩阵不计算矿区占比: project_id=%s fid=%s reason=%s",
+                       project.id, fid, exc)
+        return None
+
+
+def _prepare_fid_publication(project_id, fid, stage_dir, target_dir, roi_geometry=None):
     publication_dir = target_dir.parent / f".{fid}.publish-{uuid.uuid4().hex}"
     if target_dir.is_dir():
         shutil.copytree(target_dir, publication_dir)
@@ -180,10 +199,24 @@ def _prepare_fid_publication(project_id, fid, stage_dir, target_dir):
         raise ValueError(f"FID {fid} 没有可发布的推理文件")
 
     year_masks = scan_year_masks(str(fid), publication_dir)
+    # 先清掉上一次发布遗留的矩阵：本次算不出对齐矩阵时宁可没有，也不能沿用旧的
+    remove_matrix_files(publication_dir)
     if len(year_masks) >= 2:
-        _, _, old_mask = year_masks[-2]
-        _, _, new_mask = year_masks[-1]
-        write_change_matrix_csv(old_mask, new_mask, publication_dir)
+        old_year = year_masks[-2][0]
+        new_year = year_masks[-1][0]
+        old_label = publication_dir / f"{fid}+{old_year}_label.tif"
+        new_label = publication_dir / f"{fid}+{new_year}_label.tif"
+        if old_label.is_file() and new_label.is_file():
+            # 两期 label 的 CRS/范围/分辨率各不相同，必须重投影到同一网格再逐像元比较
+            pixels, grid, coverage = aligned_label_matrix(
+                old_label, new_label, roi_geometry, old_year, new_year
+            )
+            write_aligned_matrix_files(publication_dir, CLASS_NAMES, pixels, grid, coverage)
+        else:
+            LOGGER.warning(
+                "缺少带地理参考的 label，跳过变化矩阵: project_id=%s fid=%s years=%s/%s",
+                project_id, fid, old_year, new_year,
+            )
     if year_masks:
         write_class_ratio_json(fid=str(fid), year_masks=year_masks, out_dir=publication_dir)
     return publication_dir, year_masks, copied
@@ -233,10 +266,12 @@ def publish_project_inference_result(project_id, request_payload, pipeline_summa
             fid,
             stage_dir,
             target_dir,
+            roi_geometry=_mine_roi_geometry(project, fid),
         )
         latest = year_masks[-1] if year_masks else None
         previous = year_masks[-2] if len(year_masks) >= 2 else None
         headers, matrix = _parse_matrix(publication_dir / "change_matrix_percent_rownorm.csv")
+        grid_sidecar = read_grid_sidecar(publication_dir) or {}
         old_image = previous[1] if previous and previous[1].is_file() else None
         new_image = latest[1] if latest and latest[1].is_file() else None
         summary_payload = {
@@ -251,6 +286,8 @@ def publish_project_inference_result(project_id, request_payload, pipeline_summa
             },
             "has_change_matrix": bool(previous and headers and matrix),
             "data_source": "project_inference",
+            "coverage": grid_sidecar.get("coverage") if previous else None,
+            "area_m2": grid_sidecar.get("area_m2") if previous else None,
         }
         summary_temp = _write_json_temporary(summary_root, summary_payload)
         summary_target = summary_root / f"{fid}.json"
