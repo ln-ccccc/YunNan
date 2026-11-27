@@ -1,3 +1,4 @@
+import json
 import logging
 import re
 import shutil
@@ -71,6 +72,9 @@ from applications.project_hub._foundation import (
     _storage_key,
     _utc_timestamp,
     _validate_incoming_tiff_storage_key,
+    validate_mine_bindings,
+    validate_monitor_year,
+    validate_project_name,
     dataset_ids_referenced_by_inference_jobs,
     _write_artifact_atomic,
     _write_xlsx,
@@ -171,32 +175,29 @@ def list_projects(filters=None):
 
 
 def _validate_monitor_years(start_year, end_year):
-    if start_year is None or end_year is None:
-        return
-    try:
-        start, end = int(start_year), int(end_year)
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise ValueError("监测年份必须为整数") from exc
-    if start > end:
+    start = validate_monitor_year("monitor_start_year", start_year)
+    end = validate_monitor_year("monitor_end_year", end_year)
+    if start is not None and end is not None and start > end:
         raise ValueError("开始年份不能晚于结束年份")
+    return start, end
 
 
 def create_project(payload, actor="system"):
-    name = str(payload.get("name") or "").strip()
-    if not name:
-        raise ValueError("项目名称不能为空")
+    name = validate_project_name(payload.get("name"))
     status = str(payload.get("status") or "draft").strip()
     if status not in ALLOWED_PROJECT_STATUSES:
         raise ValueError("项目状态不合法")
-    _validate_monitor_years(payload.get("monitor_start_year"), payload.get("monitor_end_year"))
+    start_year, end_year = _validate_monitor_years(
+        payload.get("monitor_start_year"), payload.get("monitor_end_year")
+    )
     project = Project(
         name=name,
         region=str(payload.get("region") or "").strip() or None,
         manager=str(payload.get("manager") or "").strip() or None,
         remark=str(payload.get("remark") or "").strip() or None,
         status=status,
-        monitor_start_year=payload.get("monitor_start_year"),
-        monitor_end_year=payload.get("monitor_end_year"),
+        monitor_start_year=start_year,
+        monitor_end_year=end_year,
     )
     db.session.add(project)
     db.session.flush()
@@ -213,18 +214,34 @@ def create_project(payload, actor="system"):
 
 def update_project(project_id, payload, actor="system"):
     project = _get_project_or_404(project_id)
-    start = payload.get("monitor_start_year", project.monitor_start_year)
-    end = payload.get("monitor_end_year", project.monitor_end_year)
-    if (start, end) != (project.monitor_start_year, project.monitor_end_year):
-        _validate_monitor_years(start, end)
-    for field in ("name", "region", "manager", "remark", "monitor_start_year", "monitor_end_year"):
-        if field in payload:
-            setattr(project, field, payload.get(field))
+    # R08 EM-05：归档项目只读，与数据集登记/空间入口同语义
+    if project.status == "archived":
+        raise ProjectStorageValidationError("归档项目不允许修改项目信息，请先恢复项目")
+    updates = {}
+    # R08 EM-16：归档/恢复只能经 /archive、/restore（有写入保护与审计）；编辑表单仍可在
+    # 草稿/进行中/已完成之间切换。原先 PATCH 带 status 可绕过归档服务、静默"反归档"
     if "status" in payload:
         status = str(payload.get("status") or "").strip()
+        if status == "archived":
+            raise ValueError("归档项目请使用工作台的归档操作")
         if status not in ALLOWED_PROJECT_STATUSES:
             raise ValueError("项目状态不合法")
-        project.status = status
+        updates["status"] = status
+    if "name" in payload:
+        updates["name"] = validate_project_name(payload.get("name"))
+    for field in ("region", "manager", "remark"):
+        if field in payload:
+            updates[field] = payload.get(field)
+    start = payload.get("monitor_start_year", project.monitor_start_year)
+    end = payload.get("monitor_end_year", project.monitor_end_year)
+    if "monitor_start_year" in payload or "monitor_end_year" in payload:
+        start, end = _validate_monitor_years(start, end)
+        if "monitor_start_year" in payload:
+            updates["monitor_start_year"] = start
+        if "monitor_end_year" in payload:
+            updates["monitor_end_year"] = end
+    for field, value in updates.items():
+        setattr(project, field, value)
     _append_activity(
         project.id,
         "project_updated",
@@ -238,7 +255,10 @@ def update_project(project_id, payload, actor="system"):
 
 def replace_project_mines(project_id, mines, actor="system"):
     project = _get_project_or_404(project_id)
+    if project.status == "archived":
+        raise ProjectStorageValidationError("归档项目不允许修改矿山绑定，请先恢复项目")
     mines = mines or []
+    validate_mine_bindings(mines)
     project.mines[:] = []
     db.session.flush()
     for item in mines:
@@ -634,8 +654,20 @@ def undelete_project(project_id, actor="system"):
     return {"id": project.id, "name": project.name, "restored": True}
 
 
+def _validate_batch_project_ids(project_ids):
+    """批量操作 ID 只接受真正的正整数（R08 EM-04）：bool/小数/字符串不得被 int() 静默转成其它项目 ID。
+    任一非法则整批拒绝，不产生部分写入。"""
+    invalid = [
+        raw for raw in project_ids or []
+        if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0
+    ]
+    if invalid:
+        raise ValueError(f"project_ids 必须是正整数，非法项: {json.dumps(invalid, ensure_ascii=False)}")
+
+
 def batch_archive_projects(project_ids, actor="system"):
     """批量归档：逐项复用单项目服务，部分失败不影响其余项（逐项报告结果）。"""
+    _validate_batch_project_ids(project_ids)
     results = []
     for raw_id in project_ids or []:
         try:
@@ -654,6 +686,7 @@ def batch_archive_projects(project_ids, actor="system"):
 
 def batch_delete_projects(project_ids, actor="system"):
     """批量删除：同批量归档（活动项目逐项报"须先归档"，其余照删）。"""
+    _validate_batch_project_ids(project_ids)
     results = []
     for raw_id in project_ids or []:
         try:

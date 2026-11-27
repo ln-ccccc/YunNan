@@ -149,6 +149,16 @@ def _write_geojson(path_obj, payload):
     with open(path_obj, "w", encoding="utf-8") as handle:
         json.dump(payload, handle, ensure_ascii=False)
 
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_safe_cell(value):
+    """R08 EM-07：文本单元格以公式触发字符开头时前置 '，防表格软件按公式执行；数字保持原样。"""
+    if isinstance(value, str) and value.startswith(_CSV_FORMULA_PREFIXES):
+        return "'" + value
+    return value
+
+
 def _write_csv(path_obj, project):
     headers = [
         "project_id",
@@ -165,18 +175,18 @@ def _write_csv(path_obj, project):
     for dataset in project.datasets:
         dataset_by_mine.setdefault(dataset.mine_fid, []).append(dataset)
     def write_row(writer, dataset, mine_fid=None, mine_name=""):
-        writer.writerow([
+        writer.writerow([_csv_safe_cell(cell) for cell in (
             project.id, project.name, mine_fid, mine_name,
             getattr(dataset, "id", ""), getattr(dataset, "dataset_kind", ""),
             getattr(dataset, "display_name", ""), getattr(dataset, "year_start", ""),
             getattr(dataset, "year_end", ""),
-        ])
+        )])
 
     with open(path_obj, "w", encoding="utf-8-sig", newline="") as handle:
         writer = csv.writer(handle)
         writer.writerow(headers)
         if not project.mines and not project.datasets:
-            writer.writerow([project.id, project.name, "", "", "", "", "", "", ""])
+            writer.writerow([project.id, _csv_safe_cell(project.name), "", "", "", "", "", "", ""])
             return
         for binding in project.mines:
             rows = dataset_by_mine.pop(binding.mine_fid, []) or [None]

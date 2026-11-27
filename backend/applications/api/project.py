@@ -1019,9 +1019,12 @@ def project_batch_archive_api():
         return fail_api("project_ids 必须是非空数组", status=422)
     if len(project_ids) > 100:
         return fail_api("单次批量操作最多 100 个项目", status=422)
-    return success_api(
-        data=batch_archive_projects(project_ids, actor=_request_actor())
-    )
+    try:
+        return success_api(
+            data=batch_archive_projects(project_ids, actor=_request_actor())
+        )
+    except ValueError as exc:
+        return fail_api(str(exc), status=400)
 
 
 @project_api.post("/batch/delete")
@@ -1033,9 +1036,12 @@ def project_batch_delete_api():
         return fail_api("project_ids 必须是非空数组", status=422)
     if len(project_ids) > 100:
         return fail_api("单次批量操作最多 100 个项目", status=422)
-    return success_api(
-        data=batch_delete_projects(project_ids, actor=_request_actor())
-    )
+    try:
+        return success_api(
+            data=batch_delete_projects(project_ids, actor=_request_actor())
+        )
+    except ValueError as exc:
+        return fail_api(str(exc), status=400)
 
 
 @project_api.post("/<int:project_id>/archive")

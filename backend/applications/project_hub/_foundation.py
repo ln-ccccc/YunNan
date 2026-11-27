@@ -296,3 +296,61 @@ def _file_checksum(path_obj):
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             checksum.update(chunk)
     return checksum.hexdigest()
+
+
+# ---- 项目字段校验（R08 EM-01/02/03/04/08）：创建、更新、快照导入共用，失败一律抛 ValueError（API 层映射 400）----
+PROJECT_TEXT_MAX_LENGTH = 255
+MONITOR_YEAR_MIN = 1970
+MONITOR_YEAR_MAX = 2100
+
+
+def validate_project_name(value):
+    name = str(value or "").strip()
+    if not name:
+        raise ValueError("项目名称不能为空")
+    if len(name) > PROJECT_TEXT_MAX_LENGTH:
+        raise ValueError(f"项目名称不能超过 {PROJECT_TEXT_MAX_LENGTH} 个字符")
+    return name
+
+
+def validate_monitor_year(field, value):
+    """年份只接受 None/空串（视为未填）、整数或纯数字字符串；bool/小数/非数字一律拒绝。"""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, bool):
+        raise ValueError(f"{field} 必须为整数年份")
+    if isinstance(value, int):
+        year = value
+    elif isinstance(value, str) and value.strip().isdigit():
+        year = int(value.strip())
+    else:
+        raise ValueError(f"{field} 必须为整数年份")
+    if not MONITOR_YEAR_MIN <= year <= MONITOR_YEAR_MAX:
+        raise ValueError(f"{field} 必须在 {MONITOR_YEAR_MIN}-{MONITOR_YEAR_MAX} 之间")
+    return year
+
+
+def validate_mine_bindings(items):
+    """矿山绑定入参校验：mine_fid 必须为正整数且不重复，快照文本不超过列长。"""
+    if not isinstance(items, list):
+        raise ValueError("mines 必须是数组")
+    seen = set()
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise ValueError(f"mines[{index}] 必须是对象")
+        fid = item.get("mine_fid")
+        if isinstance(fid, bool) or not isinstance(fid, int) or fid <= 0:
+            raise ValueError(f"mines[{index}].mine_fid 必须为正整数")
+        if fid in seen:
+            raise ValueError(f"mine_fid 重复: {fid}")
+        seen.add(fid)
+        for field in ("mine_name_snapshot", "city_snapshot", "status_snapshot"):
+            text = item.get(field)
+            if text is not None and len(str(text)) > PROJECT_TEXT_MAX_LENGTH:
+                raise ValueError(f"mines[{index}].{field} 不能超过 {PROJECT_TEXT_MAX_LENGTH} 个字符")
+        order = item.get("sort_order")
+        if order is not None and (isinstance(order, bool) or not isinstance(order, int)):
+            raise ValueError(f"mines[{index}].sort_order 必须为整数")
+        area = item.get("area_snapshot")
+        if area is not None and (isinstance(area, bool) or not isinstance(area, (int, float))):
+            raise ValueError(f"mines[{index}].area_snapshot 必须为数字")

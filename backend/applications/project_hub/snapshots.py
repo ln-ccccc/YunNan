@@ -35,6 +35,9 @@ from applications.project_hub._foundation import (
     _utc_timestamp,
     _write_artifact_atomic,
     dataset_ids_referenced_by_inference_jobs,
+    validate_mine_bindings,
+    validate_monitor_year,
+    validate_project_name,
 )
 from applications.project_hub.assets import imagery_has_supported_format
 from applications.project_hub.project_storage import (
@@ -277,6 +280,18 @@ def _validate_import_manifest(manifest):
         for item in items:
             if not isinstance(item, dict) or any(field not in item for field in fields):
                 raise ProjectStorageValidationError("导入的配置快照内容不合法")
+    # R08 EM-08：字段值校验（名称长度、mine_fid 类型/重复、年份），失败 400 且不写库
+    try:
+        summary = manifest["summary"]
+        if summary.get("name") is not None:
+            validate_project_name(summary.get("name"))
+        start = validate_monitor_year("monitor_start_year", summary.get("monitor_start_year"))
+        end = validate_monitor_year("monitor_end_year", summary.get("monitor_end_year"))
+        if start is not None and end is not None and start > end:
+            raise ValueError("开始年份不能晚于结束年份")
+        validate_mine_bindings(manifest["mines"])
+    except ValueError as exc:
+        raise ProjectStorageValidationError(f"导入的配置快照内容不合法: {exc}") from exc
     return manifest
 
 def _dataset_ids_referenced_by_jobs():

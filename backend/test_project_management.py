@@ -132,12 +132,17 @@ class TestProjectBatch(ProjectManageBase):
             "/api/projects/batch/delete",
             json={"project_ids": [active, archived, "not-int"]},
         )
+        # R08 EM-04 新契约：含非法 ID 整批 400，不产生任何写入
+        self.assertEqual(response.status_code, 400)
+        response = self.client.post(
+            "/api/projects/batch/delete",
+            json={"project_ids": [active, archived]},
+        )
         data = response.get_json()["data"]
         by_id = {r["project_id"]: r for r in data["results"]}
         self.assertFalse(by_id[active]["ok"])
         self.assertIn("归档", by_id[active]["msg"])
         self.assertTrue(by_id[archived]["ok"])
-        self.assertFalse(by_id["not-int"]["ok"])
         self.assertEqual(data["succeeded"], 1)
 
     def test_batch_rejects_invalid_payloads(self):
