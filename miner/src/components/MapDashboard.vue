@@ -25,10 +25,12 @@
         :cityOptions="cityOptions"
         :miningMethodOptions="miningMethodOptions"
         :dataLoadError="dataLoadError"
+        :can-start-inference="canStartInference && !inferenceRunning"
+        :inference-unavailable-reason="inferenceUnavailableReason"
         @apply-filters="applyFilters"
         @reset-filters="resetFilters"
         @search="performSearch"
-        @open-inference="showInferenceModal = true"
+        @open-inference="openInferenceModal"
         @open-trend-report="openTrendReport"
       />
 
@@ -123,7 +125,7 @@ import TrendReportModal from './TrendReportModal.vue';
 import { useClock } from '../composables/useClock';
 import { useMineData } from '../composables/useMineData';
 import { createWindowResizeListener } from '../composables/windowResizeListener.js';
-import { createProjectWorkspaceApi } from '../projectWorkspace/projectWorkspaceApi.js';
+import { useProjectInference } from '../composables/useProjectInference.js';
 
 const props = defineProps({
   projectId: {
@@ -141,10 +143,7 @@ const props = defineProps({
 });
 
 const emit = defineEmits(['back-to-projects', 'logout']);
-const rawMinerApiBase = import.meta.env.VITE_MINER_API_BASE_URL;
-const projectApi = createProjectWorkspaceApi({
-  baseUrl: rawMinerApiBase ? String(rawMinerApiBase).replace(/\/$/, '') : '',
-});
+
 
 const showMineDetail = ref(false);
 const showInferenceModal = ref(false);
@@ -165,9 +164,12 @@ const mapContainerRef = ref(null);
 const resizeListener = createWindowResizeListener(() => {
   mapContainerRef.value?.invalidateSize?.();
 });
-const imageryAssets = ref([]);
-const imageryAssetsLoading = ref(false);
-const imageryAssetsError = ref('');
+const {
+  imageryAssets, imageryAssetsLoading, imageryAssetsError,
+  inferenceRunning, inferenceResult, inferenceError, runProjectInference,
+  canStartInference, inferenceUnavailableReason, refreshInferenceAvailability,
+  loadImageryAssets: loadInferenceImagery,
+} = useProjectInference(() => props.projectId);
 
 const {
   currentDate, currentTime,
@@ -204,10 +206,6 @@ const {
   formatMaybeNumber,
   formatTrend,
   getTrendClass,
-  inferenceRunning,
-  inferenceResult,
-  inferenceError,
-  runProjectInference,
   trendReportLoading,
   trendReportError,
   trendReport,
@@ -216,20 +214,6 @@ const {
   mapManifest,
   stopMatrixStateRefresh,
 } = useMineData(() => props.projectId);
-
-const loadInferenceImagery = async () => {
-  imageryAssetsLoading.value = true;
-  imageryAssetsError.value = '';
-  try {
-    const response = await projectApi.loadAssets(props.projectId, { type: 'imagery', status: 'ready' });
-    imageryAssets.value = response?.items || [];
-  } catch (error) {
-    imageryAssets.value = [];
-    imageryAssetsError.value = error?.message || '推理影像加载失败';
-  } finally {
-    imageryAssetsLoading.value = false;
-  }
-};
 
 // 定位排队：geojson 未载时先存 fid，数据到位后由 focusByFid 重放
 // （收官审查 P1：工作台清单定位曾在数据未到时弹"未找到矿山"）
@@ -295,7 +279,7 @@ const handleSelectMine = async ({ feature, center }) => {
 // 旧名保留：排队版 focusByFid 已在上方定义（数据未载时暂存），此处删除重复定义
 
 const handleInferenceSubmit = async (formData) => {
-  if (!Number.isSafeInteger(formData?.datasetId) || formData.datasetId <= 0) return;
+  if (!canStartInference.value || !showInferenceModal.value || !Number.isSafeInteger(formData?.datasetId) || formData.datasetId <= 0) return;
   try {
     const result = await runProjectInference(formData);
     const writtenFids = Array.isArray(result?.result?.written_fid_list)
@@ -311,8 +295,10 @@ const handleInferenceSubmit = async (formData) => {
   }
 };
 
-const openInferenceModal = () => {
-  showInferenceModal.value = true;
+const openInferenceModal = async () => {
+  if (!inferenceRunning.value && (canStartInference.value || await refreshInferenceAvailability())) {
+    showInferenceModal.value = true;
+  }
 };
 
 const openTrendReport = async () => {
@@ -338,18 +324,22 @@ const handleExportTrendReport = async (filters = {}) => {
   }
 };
 
+let unmounted = false;
 onMounted(async () => {
+  resizeListener.attach();
+  void refreshInferenceAvailability();
   await loadData();
+  if (unmounted) return;
   // geojson 到位后消费排队的定位（focusByFid 在数据未载时曾只存不搜）
   if (pendingLocateFid !== null) {
     const fid = pendingLocateFid;
     pendingLocateFid = null;
     performSearchFor(fid);
   }
-  resizeListener.attach();
 });
 
 onUnmounted(() => {
+  unmounted = true;
   resizeListener.detach();
   // 清掉"变化矩阵待重算"的自动刷新定时器，卸载后不再发请求
   stopMatrixStateRefresh();

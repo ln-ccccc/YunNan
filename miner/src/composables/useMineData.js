@@ -1,6 +1,5 @@
 import { ref, unref } from 'vue';
 import axios from 'axios';
-import { useProjectInference } from './useProjectInference.js';
 import { saveBlobAsFile } from '../utils/blobDownload.js';
 
 const rawMinerApiBase = import.meta.env.VITE_MINER_API_BASE_URL;
@@ -328,14 +327,6 @@ export function useMineData(projectId) {
     saveBlobAsFile(blob, `trend_report_${Date.now()}.csv`);
   };
 
-  // 推理编排已抽至 useProjectInference（M5.3）：地图工作台与智能解译页共用同一实现
-  const {
-    inferenceRunning,
-    inferenceResult,
-    inferenceError,
-    runProjectInference,
-  } = useProjectInference(resolveProjectId);
-
   const formatMaybeNumber = (v, d = 2) => {
     const n = Number(v);
     return Number.isFinite(n) ? n.toFixed(d) : '--';
@@ -378,9 +369,6 @@ export function useMineData(projectId) {
     mineTraceability,
     downloadOriginalImagery,
     dataLoadError,
-    inferenceRunning,
-    inferenceResult,
-    inferenceError,
     trendReportLoading,
     trendReportError,
     trendReport,
@@ -390,7 +378,6 @@ export function useMineData(projectId) {
     resetFilters,
     fetchIndices,
     fetchChangeMatrix,
-    runProjectInference,
     fetchTrendReport,
     exportTrendReport,
     formatMaybeNumber,

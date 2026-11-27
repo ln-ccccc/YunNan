@@ -11,17 +11,24 @@
     <section class="view-body">
       <div class="toolbar-row">
         <label for="interpretation-project">项目</label>
-        <select id="interpretation-project" v-model="selectedProjectId" @change="resetAndLoad">
+        <select id="interpretation-project" v-model="selectedProjectId" :disabled="inferenceRunning" @change="resetAndLoad">
           <option :value="null" disabled>请选择项目</option>
           <option v-for="project in projects" :key="project.id" :value="project.id">
             {{ project.name }}（{{ formatLifecycleStatus(project.lifecycle_status || project.status) }}）
           </option>
         </select>
-        <button class="primary-btn" type="button" :disabled="!selectedProjectId" @click="showInferenceModal = true">
+        <button
+          class="primary-btn"
+          type="button"
+          :disabled="!canStartInference || inferenceRunning"
+          :title="inferenceUnavailableReason"
+          @click="openInferenceModal"
+        >
           发起新解译
         </button>
         <button class="link-btn" type="button" :disabled="!selectedProjectId" @click="$emit('go-map', selectedProjectId)">打开地图工作台</button>
       </div>
+      <p v-if="inferenceUnavailableReason" class="hint-text" role="status">{{ inferenceUnavailableReason }}</p>
       <p class="hint-text">
         发起前请在「影像管理」登记并就绪影像；推理按 KML ROI 逐矿山执行，完成后记录自动出现在下方。
         标有「已被取代」的记录指向旧的解译成果：编辑或复核它，不会体现在概览、台账与溯源中。
@@ -254,6 +261,9 @@ const {
   imageryAssets,
   imageryAssetsLoading,
   imageryAssetsError,
+  canStartInference,
+  inferenceUnavailableReason,
+  refreshInferenceAvailability,
   loadImageryAssets,
   runProjectInference,
 } = useProjectInference(() => selectedProjectId.value);
@@ -296,6 +306,9 @@ const loadHistory = async () => {
 };
 
 const resetAndLoad = () => {
+  showInferenceModal.value = false;
+  reviewTarget.value = null;
+  void refreshInferenceAvailability();
   setSelectedProjectId(Number(selectedProjectId.value) || null); // 用户手选同步共享上下文
   page.value = 1;
   loadHistory();
@@ -307,7 +320,12 @@ const changePage = (next) => {
   loadHistory();
 };
 
+const openInferenceModal = () => {
+  if (canStartInference.value && !inferenceRunning.value) showInferenceModal.value = true;
+};
+
 const handleInferenceSubmit = async (formData) => {
+  if (!showInferenceModal.value || !canStartInference.value) return;
   try {
     const terminal = await runProjectInference(formData);
     if (['succeeded', 'succeeded_with_fallback', 'partial_failed'].includes(terminal?.status)) {

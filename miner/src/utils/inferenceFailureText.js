@@ -12,6 +12,15 @@ const READINESS_REASON_TEXT = {
   ACTIVE_BASEMAP_TILES_MISSING: '激活底图的瓦片文件缺失，请重新切片或激活其他底图',
 };
 
+export function formatInferenceUnavailable(overview) {
+  if (overview?.lifecycle_status === 'archived') return '项目已归档，请恢复项目后再启动推理';
+  const reasons = (overview?.readiness?.checks || [])
+    .filter(({ code, status }) => code !== 'REVIEWABLE_RESULT' && status !== 'passed')
+    .map(({ code, reason_code }) => READINESS_REASON_TEXT[reason_code] || READINESS_CHECK_TEXT[code])
+    .filter(Boolean);
+  return reasons.length ? reasons.join('、') : '项目当前不满足启动推理条件';
+}
+
 export function formatInferenceFailure(error) {
   const base = error?.response?.data?.msg || error?.response?.data?.error || error?.message || '推理任务执行失败';
   const details = error?.response?.data?.data?.details;

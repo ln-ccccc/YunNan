@@ -39,6 +39,8 @@ function setupComponent(filename, axios, extras = {}) {
       inferenceRunning: Vue.ref(false), inferenceResult: Vue.ref(null), inferenceError: Vue.ref(''),
       imageryAssets: Vue.ref([]), imageryAssetsLoading: Vue.ref(false), imageryAssetsError: Vue.ref(''),
       loadImageryAssets: () => {}, runProjectInference: () => {},
+      canStartInference: Vue.ref(false), inferenceUnavailableReason: Vue.ref(''),
+      refreshInferenceAvailability: async () => false,
     }),
     onMounted: () => {},
     onUnmounted: () => {},
@@ -147,6 +149,42 @@ test('interpretation rows say when their own result has been superseded (2026-11
   assert.equal(editButtons.length, 2, '被取代的成果仍然可以编辑（契约允许保存任意 ready 成果）');
   assert.match(editButtons[1].props.title, /已被同矿山同年更新的成果取代/, '按钮提示要说清修订不会体现在哪里');
   assert.equal(editButtons[0].props.title, '在 GeoView 编辑器中打开');
+});
+
+test('interpretation disables the archived inference entry and guards submit', async () => {
+  let runCalls = 0;
+  const canStartInference = Vue.ref(false);
+  const inferenceUnavailableReason = Vue.ref('项目已归档，请恢复项目后再启动推理');
+  const harness = setupComponent('SmartInterpretationView.vue', {
+    get: async () => ({ data: { data: { items: [] } } }),
+  }, {
+    useProjectInference: () => ({
+      inferenceRunning: Vue.ref(false), inferenceResult: Vue.ref(null), inferenceError: Vue.ref(''),
+      imageryAssets: Vue.ref([]), imageryAssetsLoading: Vue.ref(false), imageryAssetsError: Vue.ref(''),
+      canStartInference, inferenceUnavailableReason, refreshInferenceAvailability: async () => canStartInference.value,
+      loadImageryAssets: () => {}, runProjectInference: () => { runCalls += 1; },
+    }),
+  });
+  const { bindings } = harness;
+  bindings.selectedProjectId.value = 1;
+  bindings.resetAndLoad();
+  await flushRequests();
+  const launchButton = () => findNode(harness.render(), (node) => node.type === 'button'
+    && typeof node.children === 'string' && node.children.trim() === '发起新解译');
+  assert.equal(launchButton().props.disabled, true);
+  assert.match(launchButton().props.title, /已归档/);
+  await launchButton().props.onClick();
+  assert.equal(bindings.showInferenceModal.value, false);
+  await bindings.handleInferenceSubmit({ datasetId: 3 });
+  assert.equal(runCalls, 0);
+
+  canStartInference.value = true;
+  assert.equal(launchButton().props.disabled, false);
+  await launchButton().props.onClick();
+  assert.equal(bindings.showInferenceModal.value, true);
+  bindings.selectedProjectId.value = 2;
+  bindings.resetAndLoad();
+  assert.equal(bindings.showInferenceModal.value, false);
 });
 
 test('interpretation map button emits the selected project id', () => {

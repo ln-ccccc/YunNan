@@ -29,9 +29,10 @@
               @change="handleImportFile"
             >
             <button class="secondary-btn" type="button" :disabled="importing || busy" @click="importInputRef?.click()">
-              {{ importing || busy ? '导入中…' : '导入快照（manifest.json）' }}
+              {{ importing || busy ? '导入中…' : '导入迁移清单（manifest.json）' }}
             </button>
           </div>
+          <p class="muted-text">本项目快照请在导出区选择「恢复配置」。迁移影像文件需另行准备。</p>
           <ul class="backup-list">
             <li v-for="backup in backups.slice(0, 5)" :key="backup.id">
               <span>#{{ backup.id }} · {{ backup.scope }}</span>

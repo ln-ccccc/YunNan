@@ -35,11 +35,21 @@
       </label>
       <label>
         开始年份
-        <input v-model.number="draft.monitor_start_year" type="number" min="1900" max="9999" placeholder="开始年份" />
+        <input v-model.number="draft.monitor_start_year" type="number" min="1900" max="9999" placeholder="开始年份" @input="yearError = ''" />
       </label>
       <label>
         结束年份
-        <input v-model.number="draft.monitor_end_year" type="number" min="1900" max="9999" placeholder="结束年份" />
+        <input
+          v-model.number="draft.monitor_end_year"
+          type="number"
+          min="1900"
+          max="9999"
+          placeholder="结束年份"
+          @input="yearError = ''"
+          :aria-invalid="Boolean(yearError)"
+          :aria-describedby="yearError ? 'project-year-error' : undefined"
+        />
+        <span v-if="yearError" id="project-year-error" class="field-error" role="alert">{{ yearError }}</span>
       </label>
       <label class="full-width">
         备注
@@ -83,11 +93,13 @@ const lifecycleStatuses = ['draft', 'active', 'completed', 'archived'];
 const draft = reactive(createEmptyModel());
 // 原生 required 的气泡提示在截图/无障碍树里不可见，改为同登录页风格的行内红字
 const nameError = ref('');
+const yearError = ref('');
 
 watch(
   () => props.model,
   (model) => {
     Object.assign(draft, createEmptyModel(), model || {});
+    yearError.value = '';
     if (!lifecycleStatuses.includes(draft.status)) draft.status = 'draft';
   },
   { deep: true, immediate: true },
@@ -106,14 +118,23 @@ function createEmptyModel() {
 }
 
 function submit() {
+  const start = normalizeYear(draft.monitor_start_year);
+  const end = normalizeYear(draft.monitor_end_year);
+  const yearsChanged = !props.editing || start !== normalizeYear(props.model.monitor_start_year)
+    || end !== normalizeYear(props.model.monitor_end_year);
+  if (yearsChanged && start !== null && end !== null && start > end) {
+    yearError.value = '开始年份不能晚于结束年份';
+    return;
+  }
+  yearError.value = '';
   emit('submit', {
     name: String(draft.name || '').trim(),
     region: String(draft.region || '').trim(),
     manager: String(draft.manager || '').trim(),
     remark: String(draft.remark || '').trim(),
     status: draft.status,
-    monitor_start_year: normalizeYear(draft.monitor_start_year),
-    monitor_end_year: normalizeYear(draft.monitor_end_year),
+    monitor_start_year: start,
+    monitor_end_year: end,
   });
 }
 

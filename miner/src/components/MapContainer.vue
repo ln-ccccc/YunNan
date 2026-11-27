@@ -12,7 +12,7 @@
 </template>
 
 <script setup>
-import { onMounted, onUnmounted, ref, watch, defineProps, defineEmits, defineExpose } from 'vue';
+import { onBeforeUnmount, onMounted, ref, shallowRef, watch, defineProps, defineEmits, defineExpose } from 'vue';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { createTileFallbackState, noteTileError, noteTileLoad } from '../map/tileFallbackPolicy.js';
@@ -30,8 +30,9 @@ const props = defineProps({
 
 const emit = defineEmits(['select-mine']);
 
-const map = ref(null);
-const mineLayer = ref(null);
+// Leaflet 按对象身份关联地图、图层与监听器。
+const map = shallowRef(null);
+const mineLayer = shallowRef(null);
 let mineRenderer = null; // 见 renderMapMarkers：与图斑图层同生命周期重建，不跨渲染复用
 const currentLayer = ref('satellite');
 const mapContainer = ref(null);
@@ -419,12 +420,17 @@ onMounted(() => {
   }
 });
 
-onUnmounted(() => {
+onBeforeUnmount(() => {
   resizeObserver?.disconnect();
-  // Leaflet 实例持有 DOM 事件绑定与图层：App.vue 按 selectedProjectId 用 :key
-  // 重建组件，不 remove() 会整实例泄漏（2026-09-20 审查 P2）
-  map.value?.remove();
+  const activeMap = map.value;
   map.value = null;
+  if (!activeMap) return;
+  // Leaflet 1.9 的缩放结束计时器可能在 DOM 动画中断后触发。
+  // 在窗格和渲染器仍有效时先完成缩放。
+  if (activeMap._animatingZoom) activeMap._onZoomTransitionEnd();
+  activeMap.remove();
+  mineLayer.value = null;
+  mineRenderer = null;
 });
 </script>
 

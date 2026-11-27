@@ -12,6 +12,15 @@ test('renders already-loaded mine features when the map container mounts', () =>
   );
 });
 
+test('Leaflet objects retain library identity and finish zoom before map removal', () => {
+  assert.match(mapContainerSource, /const map = shallowRef\(null\)/);
+  assert.match(mapContainerSource, /const mineLayer = shallowRef\(null\)/);
+  assert.match(
+    mapContainerSource,
+    /onBeforeUnmount\(\(\) => \{[^]*?resizeObserver\?\.disconnect\(\)[^]*?\._onZoomTransitionEnd\(\)[^]*?\.remove\(\)/,
+  );
+});
+
 test('mine layer uses canvas renderer with hit tolerance for tiny polygons', () => {
   // 矿山多边形省级视野下仅 ~2px（gui-audit #3），必须带命中容差，否则点击不可达
   assert.match(
