@@ -328,7 +328,14 @@ class TestClassificationDerivedStats(unittest.TestCase):
         self._save(project_id, results[2024].id, 0, _left_right_fc(2))
         self.assertEqual(self._matrix(fid_dir)["basis"], "revised_vector")
 
-        response = self._save(project_id, results[2024].id, 1, {"type": "FeatureCollection", "features": []})
+        response = self.client.post(
+            f"/api/projects/{project_id}/classification-results/{results[2024].id}/revisions",
+            json={
+                "base_revision_no": 1,
+                "feature_collection": {"type": "FeatureCollection", "features": []},
+                "confirm_empty": True,
+            },
+        )
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
 
         payload = self._traceability(project_id, 713)
