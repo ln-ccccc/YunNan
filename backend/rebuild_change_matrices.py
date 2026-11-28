@@ -21,14 +21,20 @@ import os
 import uuid
 from pathlib import Path
 
-from applications import create_app
+from flask import Flask
+
+from applications import models
+from applications.configs import config
+from applications.extensions import db
 from applications.kml_roi.change_matrix import CLASS_NAMES
 from applications.models.project import Project
 from applications.project_hub.change_matrix_grid import aligned_label_matrix, write_aligned_matrix_files
 from applications.project_hub.classification_stats import (
+    MATRIX_STATE_REVISED_EMPTY,
     _effective_result_refs_by_year,
     _has_manual_revision_in_matrix_years,
     compute_revised_change_matrix,
+    evaluate_change_matrix_state,
 )
 from applications.project_hub.inference_results import _mine_roi_geometry, _parse_matrix
 from applications.project_hub.spatial_storage import get_storage_root, resolve_storage_path
@@ -56,23 +62,24 @@ def _rebuild_fid(project, fid_dir, dry_run):
     if dry_run:
         return "would_rebuild"
     roi = _mine_roi_geometry(project, int(fid))
-    pixels, grid, coverage = aligned_label_matrix(old_label, new_label, roi, old_year, new_year)
-    sidecar = write_aligned_matrix_files(fid_dir, CLASS_NAMES, pixels, grid, coverage)
 
     summary_dir = resolve_storage_path(
         get_storage_root(), Path("projects") / str(project.id) / "outputs" / "change_matrix"
     )
     summary_path = summary_dir / f"{fid}.json"
-    previous = {}
-    if summary_path.is_file():
-        try:
-            previous = json.loads(summary_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            previous = {}
+    previous = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.is_file() else {}
+    refs = _effective_result_refs_by_year(project.id, int(fid))
+    has_manual = _has_manual_revision_in_matrix_years(refs)
+    pixels, grid, coverage = aligned_label_matrix(old_label, new_label, roi, old_year, new_year)
+    sidecar = write_aligned_matrix_files(fid_dir, CLASS_NAMES, pixels, grid, coverage)
     headers, matrix = _parse_matrix(fid_dir / "change_matrix_percent_rownorm.csv")
-    if previous.get("basis") != "revised_vector":
+    if not has_manual or previous.get("basis") not in ("revised_vector", "revised_vector_invalid"):
+        # 旧审校结果转回推理口径时清除修订标记，保留既有扩展字段。
+        for key in ("basis", "area_source", "invalid_reason", "revised_revision_no"):
+            previous.pop(key, None)
         payload = {
             **previous,
+            "images": previous.get("images") or {"old": None, "new": None},
             "fid": int(fid),
             "old_year": old_year,
             "new_year": new_year,
@@ -87,10 +94,13 @@ def _rebuild_fid(project, fid_dir, dry_run):
         temporary = summary_dir / f".{uuid.uuid4().hex}.json.tmp"
         temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         os.replace(temporary, summary_path)
-    refs = _effective_result_refs_by_year(project.id, int(fid))
-    if _has_manual_revision_in_matrix_years(refs):
-        compute_revised_change_matrix(project.id, int(fid))
-        return "rebuilt_with_revision"
+    if has_manual:
+        if compute_revised_change_matrix(project.id, int(fid)):
+            return "rebuilt_with_revision"
+        state, reason = evaluate_change_matrix_state(project.id, int(fid), refs)
+        if state == MATRIX_STATE_REVISED_EMPTY:
+            return "rebuilt_review_empty"
+        raise RuntimeError(f"推理矩阵已重算，审校矩阵未完成：{reason or state}")
     return "rebuilt"
 
 
@@ -100,7 +110,11 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="只列出将重算的矿山，不写文件")
     args = parser.parse_args()
 
-    app = create_app("production")
+    # 命令只读取现有表，避免 Web 应用启动时建表、迁移或初始化业务记录。
+    app = Flask(__name__)
+    app.config.from_object(config["production"])
+    models.load_all_models()
+    db.init_app(app)
     with app.app_context():
         query = Project.query.filter_by(deleted_at=None)
         if args.project_id:

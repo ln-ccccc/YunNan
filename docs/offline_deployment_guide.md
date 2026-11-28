@@ -276,3 +276,7 @@ http://127.0.0.1:8000/tiles/projects/{projectId}/{resourceId}/{z}/{x}/{y}.png
 首次升级会自动把 `yunnan.kml`、现有指数表和大理 GeoTIFF 注册到云南种子项目，并在后台生成项目专属瓦片。10 GB 级 GeoTIFF 的复制和 8–15 级切片可能耗时较长；任务失败或取消不会替换已激活底图。每类资源仅保留当前版和上一版。
 
 离线验收时断开外网，浏览器网络面板不得出现高德、天地图、OpenStreetMap、ArcGIS 或 OpenTopoMap 请求。大理与昆明应分别请求自己的 `/tiles/projects/...` 路径。
+
+### 变化矩阵的覆盖率提醒
+
+生产 Compose 的 `CHANGE_MATRIX_COVERAGE_WARN_RATIO` 默认为 `0.8`。两期共同有效面积占矿区面积的比例低于该值时，矿山详情显示提醒。阈值只影响展示。显式设置为空字符串可关闭提醒。

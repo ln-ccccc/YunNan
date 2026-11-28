@@ -24,8 +24,8 @@ x-app-env: &app-env
   # 填写用户实际打开的地址（逗号分隔，含端口），例如 http://10.0.0.5:3000,http://10.0.0.5:4000
   CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-}"
   # 变化矩阵低覆盖业务提醒阈值（0~1，可选）：两期共同有效区占矿区比例低于该值时提示
-  # "不代表整个矿区"。业务门槛，不配置则只显示覆盖率、不提醒
-  CHANGE_MATRIX_COVERAGE_WARN_RATIO: "${CHANGE_MATRIX_COVERAGE_WARN_RATIO:-}"
+  # "不代表整个矿区"。业务门槛，暂定 0.8（2026-11-28 用户确认），设为空串可关闭；只影响提示，不影响计算
+  CHANGE_MATRIX_COVERAGE_WARN_RATIO: "${CHANGE_MATRIX_COVERAGE_WARN_RATIO-0.8}"
   FLASK_CONFIG: production
   # 运行版本自描述（2026-11-05 生产化检查）：宿主 up 前可
   # export YUNNAN_GIT_SHA=$(git rev-parse --short HEAD) 注入，/api/system/version 对账
