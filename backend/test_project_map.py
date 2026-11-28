@@ -540,7 +540,7 @@ class TestProjectStatsAreaAggregation(unittest.TestCase):
                     db.session.add(ProjectMineBinding(project_id=pid, mine_fid=fid, sort_order=fid))
                 db.session.commit()
 
-                def write_ratio(fid, years, percents):
+                def write_ratio(fid, years, percents, totals=None):
                     target = os.path.join(temp_dir, "projects", str(pid), "outputs", "inference", str(fid))
                     os.makedirs(target, exist_ok=True)
                     with open(os.path.join(target, "class_ratio_percent.json"), "w", encoding="utf-8") as stream:
@@ -549,7 +549,7 @@ class TestProjectStatsAreaAggregation(unittest.TestCase):
                                 "fid": str(fid),
                                 "class_names": ["grassland", "bareground"],
                                 "years": years,
-                                "totals": [100, 100],
+                                "totals": totals if totals is not None else [100, 100],
                                 "series_percent": {"grassland": percents, "bareground": percents},
                             },
                             stream,
@@ -577,6 +577,23 @@ class TestProjectStatsAreaAggregation(unittest.TestCase):
 
                 up_only = get_project_trend_report(pid, None, class_name="bareground", direction="up")
                 self.assertEqual([row["fid"] for row in up_only["tables"]["selected_class_rows"]], [801])
+
+                for direction, ids in (("upward", [801]), ("downward", [802]), ("down", [802]), ("stable", [])):
+                    with self.subTest(direction=direction):
+                        filtered = get_project_trend_report(pid, None, class_name="bareground", direction=direction)
+                        self.assertEqual([row["fid"] for row in filtered["tables"]["selected_class_rows"]], ids)
+                self.assertEqual(first["mine_area_m2"], 1_000_000.0)
+                write_ratio(803, [2020, 2024], [40, 40.5])
+                stable = get_project_trend_report(pid, None, class_name="bareground", direction="stable")
+                self.assertEqual([row["fid"] for row in stable["tables"]["selected_class_rows"]], [803])
+                write_ratio(803, [2020, 2024], [40, None])
+                missing = get_project_trend_report(pid, None, class_name="bareground")
+                self.assertEqual(missing["coverage"]["matrix_ready_count"], 2)
+
+                write_ratio(803, [2020, 2024], [0, 0], totals=[0, 100])
+                no_pixels = get_project_trend_report(pid, None, class_name="bareground", direction="stable")
+                self.assertEqual(no_pixels["tables"]["selected_class_rows"], [])
+                self.assertEqual(no_pixels["coverage"]["matrix_ready_count"], 2)
 
                 empty = create_project({"name": "无成果趋势"})
                 empty_report = get_project_trend_report(empty["id"], None, class_name="bareground", direction="all")

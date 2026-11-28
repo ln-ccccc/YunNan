@@ -513,7 +513,8 @@ def _build_trend_report_summary(project_id, class_name, direction):
     rows = []
     ready = 0
     available_classes = set()
-    upward = downward = stable = 0
+    counts = {"upward": 0, "downward": 0, "stable": 0}
+    selected_direction = {"up": "upward", "down": "downward"}.get(direction, direction)
     # 各矿山"同年有效成果"引用：一次轻量查询（五列），逐矿山判断端点年份是否修订过
     refs_by_fid = effective_result_refs_by_project(project_id)
     for binding in project.mines:
@@ -553,8 +554,16 @@ def _build_trend_report_summary(project_id, class_name, direction):
             ref = mine_refs.get(year)
             index = years.index(year)
             if ref is None or int(ref[1] or 0) <= 0:
+                totals = doc.get("totals")
+                if totals is not None and (index >= len(totals) or not totals[index]):
+                    break
                 raw_series = (doc.get("series_percent") or {}).get(class_name) or []
-                percent = float(raw_series[index]) if index < len(raw_series) else None
+                try:
+                    percent = float(raw_series[index])
+                except (IndexError, ValueError, TypeError):
+                    break
+                if not math.isfinite(percent) or not 0 <= percent <= 100:
+                    break
                 endpoints.append((percent, estimated_area_km2(percent)))
                 continue
             stats = load_revision_stats_by_ref(project_id, ref)
@@ -565,29 +574,27 @@ def _build_trend_report_summary(project_id, class_name, direction):
                 float((stats.get("percent") or {}).get(class_name, 0.0)),
                 round(float((stats.get("area_m2") or {}).get(class_name, 0.0)) / 1e6, 6),
             ))
+        available_classes.update(doc.get("class_names") or [])
         if len(endpoints) < 2:
             continue
         ready += 1
-        available_classes.update(doc.get("class_names") or [])
         start_percent, start_area = endpoints[0]
         end_percent, end_area = endpoints[1]
-        if start_percent is None or end_percent is None:
-            continue
         delta_percent = end_percent - start_percent
         if delta_percent > 0.5:
-            upward += 1
+            trend = "upward"
         elif delta_percent < -0.5:
-            downward += 1
+            trend = "downward"
         else:
-            stable += 1
-        if direction == "up" and delta_percent <= 0.5:
-            continue
-        if direction == "down" and delta_percent >= -0.5:
+            trend = "stable"
+        counts[trend] += 1
+        if selected_direction in counts and trend != selected_direction:
             continue
         rows.append(
             {
                 "fid": fid,
                 "mine_name": meta["name"],
+                "mine_area_m2": mine_area_m2,
                 "start_year": start_year,
                 "end_year": end_year,
                 "start_percent": round(start_percent, 4),
@@ -606,18 +613,14 @@ def _build_trend_report_summary(project_id, class_name, direction):
     rows.sort(key=lambda row: row["delta_percent"], reverse=True)
     return {
         "available": ready > 0,
-        "message": None if ready > 0 else "暂无两期以上推理成果，无法统计趋势",
+        "message": None if ready > 0 else "暂无首末两期均有有效分类占比的矿山，无法统计该地类趋势",
         "mine_total": fid_count,
         "coverage": {
             "matrix_ready_count": ready,
             "matrix_missing_count": fid_count - ready,
         },
         "class_trends": {
-            "selected_class": {
-                "upward_count": upward,
-                "downward_count": downward,
-                "stable_count": stable,
-            }
+            "selected_class": {f"{trend}_count": count for trend, count in counts.items()}
         },
         "available_classes": sorted(available_classes),
         "filters": {"class_name": class_name, "direction": direction},

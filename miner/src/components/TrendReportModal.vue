@@ -8,12 +8,12 @@
         </div>
 
         <div class="toolbar">
-          <select v-model="selectedClassName" class="select">
+          <select v-model="selectedClassName" :disabled="loading" class="select">
             <option v-for="opt in classOptions" :key="opt.key" :value="opt.key">
               {{ opt.label }}
             </option>
           </select>
-          <select v-model="selectedDirection" class="select">
+          <select v-model="selectedDirection" :disabled="loading" class="select">
             <option value="upward">上升</option>
             <option value="downward">下降</option>
             <option value="stable">稳定</option>
@@ -22,11 +22,12 @@
           <button type="button" class="btn" :disabled="loading" @click="emitRefresh">
             {{ loading ? '加载中...' : '刷新统计' }}
           </button>
-          <button type="button" class="btn primary" :disabled="loading || !report" @click="emitExport">
+          <button type="button" class="btn primary" :disabled="loading || !report || filtersChanged || Boolean(error)" @click="emitExport">
             导出 CSV
           </button>
         </div>
 
+        <p v-if="filtersChanged">筛选条件已更改，请刷新统计后导出。</p>
         <div v-if="error" class="error-msg">{{ error }}</div>
 
         <div v-if="report" class="summary-grid">
@@ -39,7 +40,7 @@
             <div class="value">{{ report.coverage?.matrix_ready_count || 0 }}</div>
           </div>
           <div class="summary-item">
-            <div class="label">矩阵缺失数</div>
+            <div class="label">缺少两期分类占比</div>
             <div class="value">{{ report.coverage?.matrix_missing_count || 0 }}</div>
           </div>
           <div class="summary-item">
@@ -67,7 +68,7 @@
                 <th>结束年份</th>
                 <th>起始占比(%)</th>
                 <th>结束占比(%)</th>
-                <th>变化量(%)</th>
+                <th>占比变化(百分点)</th>
                 <th>矿山面积(km²)</th>
                 <th>起始面积(km²)</th>
                 <th>结束面积(km²)</th>
@@ -101,6 +102,7 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue';
+import { formatRatioClass } from './mineDetailPresentation.js';
 import { toFiniteOrNull } from '../utils/displayHelpers.js';
 
 const props = defineProps({
@@ -113,19 +115,13 @@ const props = defineProps({
 const emit = defineEmits(['close', 'refresh', 'export']);
 
 const selectedClassName = ref('bareground');
-const selectedDirection = ref('downward');
+const selectedDirection = ref('all');
 
 const classOptions = computed(() => {
   const fromApi = props.report?.available_classes;
-  if (Array.isArray(fromApi) && fromApi.length) return fromApi;
-  return [
-    { key: 'grassland', label: '草地' },
-    { key: 'forest', label: '林地' },
-    { key: 'building', label: '建筑' },
-    { key: 'road', label: '道路' },
-    { key: 'bareground', label: '裸土' },
-    { key: 'water', label: '水体' }
-  ];
+  const classes = Array.isArray(fromApi) && fromApi.length
+    ? fromApi : ['grassland', 'forest', 'building', 'road', 'bareground', 'water'];
+  return classes.map(item => typeof item === 'string' ? { key: item, label: formatRatioClass(item) } : item);
 });
 
 watch(
@@ -138,8 +134,13 @@ watch(
   { deep: true, immediate: true }
 );
 
+const filtersChanged = computed(() => {
+  const filters = props.report?.filters;
+  return Boolean(filters && (filters.class_name !== selectedClassName.value || filters.direction !== selectedDirection.value));
+});
+
 const currentClassLabel = computed(() => {
-  const key = selectedClassName.value;
+  const key = props.report?.filters?.class_name || selectedClassName.value;
   const hit = classOptions.value.find(i => i.key === key);
   return hit?.label || key;
 });
@@ -147,9 +148,10 @@ const currentClassLabel = computed(() => {
 const selectedRows = computed(() => props.report?.tables?.selected_class_rows || []);
 
 const directionLabel = computed(() => {
-  if (selectedDirection.value === 'upward') return '上升';
-  if (selectedDirection.value === 'downward') return '下降';
-  if (selectedDirection.value === 'stable') return '稳定';
+  const direction = props.report?.filters?.direction || selectedDirection.value;
+  if (direction === 'upward') return '上升';
+  if (direction === 'downward') return '下降';
+  if (direction === 'stable') return '稳定';
   return '全部';
 });
 
