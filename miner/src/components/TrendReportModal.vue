@@ -58,6 +58,10 @@
         </div>
 
         <div class="table-title">{{ tableTitle }}</div>
+        <p v-if="selectedRows.length" class="area-note">
+          未修订年份的地类面积按当期分类占比乘矿山面积估算，已修订年份取图斑面积。
+          两期影像覆盖范围不同时，请结合矿山详情中变化矩阵的共同有效面积解读。
+        </p>
         <div class="table-wrap">
           <table class="data-table">
             <thead>
@@ -346,6 +350,12 @@ const formatAreaKm2 = (v) => {
   font-size: 18px;
   color: #4ecdc4;
   font-weight: 600;
+}
+
+.area-note {
+  margin: 4px 0 8px;
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 .table-title {
