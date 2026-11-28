@@ -1,5 +1,6 @@
 """R08 第一轮验收缺陷回归：批量 ID、PATCH 生命周期、归档只读、字段校验、快照导入、CSV 公式注入。"""
 import csv
+import json
 import os
 import sys
 import unittest
@@ -41,6 +42,32 @@ class TestR08ProjectValidation(test_project_api.TestProjectAPI):
         ok = self.client.post("/api/projects/batch/archive", json={"project_ids": [pid]})
         self.assertEqual(ok.status_code, 200)
         self.assertEqual(self._status(pid), "archived")
+
+    # EM-06
+    def test_boundary_with_projected_coordinates_is_rejected(self):
+        from applications.project_hub.spatial_service import _extract_vector
+
+        def geojson(x, y, d=0.004):
+            ring = [[x, y], [x + d, y], [x + d, y + d], [x, y + d], [x, y]]
+            return json.dumps({"type": "FeatureCollection", "features": [{
+                "type": "Feature", "properties": {"FID": 1},
+                "geometry": {"type": "Polygon", "coordinates": [ring]}}]}).encode("utf-8")
+
+        for x, y in ((537000.0, 2836000.0), (100.0, 95.0), (999.0, 25.0)):
+            with self.assertRaises(ValueError, msg=(x, y)) as caught:
+                _extract_vector("mine.geojson", geojson(x, y))
+            self.assertIn("经纬度范围", str(caught.exception))
+        ok = _extract_vector("mine.geojson", geojson(100.34, 25.64))
+        self.assertEqual(len(ok["features"]), 1)
+        invalid = json.loads(geojson(100.34, 25.64))
+        invalid["features"][0]["geometry"]["coordinates"][0][2][0] = float("nan")
+        with self.assertRaises(ValueError):
+            _extract_vector("mine.geojson", json.dumps(invalid))
+        projected = json.loads(geojson(537000.0, 2836000.0, 100.0))
+        projected["crs"] = {"type": "name", "properties": {"name": "EPSG:32647"}}
+        normalized = _extract_vector("mine.geojson", json.dumps(projected))
+        west, south, east, north = normalized["bounds"]
+        self.assertTrue(99 < west < east < 100 and 25 < south < north < 26)
 
     # EM-16
     def test_patch_status_cannot_change_lifecycle(self):

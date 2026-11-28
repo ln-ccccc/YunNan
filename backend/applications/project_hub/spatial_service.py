@@ -124,10 +124,15 @@ def _extract_vector(filename, content):
             geometry_type = ogr.GT_Flatten(geometry.GetGeometryType())
             if geometry_type not in (ogr.wkbPolygon, ogr.wkbMultiPolygon):
                 raise ValueError("矿山要素必须是 Polygon 或 MultiPolygon")
-            if transform is not None:
-                geometry.Transform(transform)
+            if transform is not None and geometry.Transform(transform) != 0:
+                raise ValueError("矿山边界坐标转换失败，请检查文件声明的坐标系")
             envelope = geometry.GetEnvelope()
             item_bounds = [envelope[0], envelope[2], envelope[1], envelope[3]]
+            if not (-180 <= envelope[0] <= envelope[1] <= 180 and -90 <= envelope[2] <= envelope[3] <= 90):
+                raise ValueError(
+                    "矿山边界坐标超出经纬度范围，请导出为 WGS84 经纬度（EPSG:4326），"
+                    "或在文件中正确声明坐标系后重新导入"
+                )
             if bounds is None:
                 bounds = item_bounds
             else:
@@ -140,11 +145,14 @@ def _extract_vector(filename, content):
             properties = sanitize_public_geojson_properties(
                 {name: source_feature.GetField(name) for name in raw_field_names}
             )
+            geometry_json = geometry.ExportToJson()
+            if not geometry_json:
+                raise ValueError("矿山边界包含无法转换为 GeoJSON 的坐标，请检查非有限数值")
             features.append(
                 {
                     "type": "Feature",
                     "properties": properties,
-                    "geometry": json.loads(geometry.ExportToJson()),
+                    "geometry": json.loads(geometry_json),
                 }
             )
         if not features:
