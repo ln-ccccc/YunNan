@@ -341,8 +341,14 @@ def _new_manual_feature_id(result_id, historic_ids):
 def _validate_save_payload(result, payload, *, body_size):
     if body_size is not None and body_size > MAX_SAVE_BODY_BYTES:
         _validation_error("body", "请求 JSON 超过 10 MiB")
-    if not isinstance(payload, dict) or set(payload) != {"base_revision_no", "feature_collection"}:
-        _validation_error("body", "保存请求只能包含 base_revision_no 和 feature_collection")
+    if not isinstance(payload, dict) or not (
+        {"base_revision_no", "feature_collection"} <= set(payload)
+        <= {"base_revision_no", "feature_collection", "confirm_empty"}
+    ):
+        _validation_error("body", "保存请求只能包含 base_revision_no、feature_collection 和 confirm_empty")
+    confirm_empty = payload.get("confirm_empty", False)
+    if not isinstance(confirm_empty, bool):
+        _validation_error("confirm_empty", "必须是布尔值")
     base_revision_no = payload.get("base_revision_no")
     if isinstance(base_revision_no, bool) or not isinstance(base_revision_no, int):
         _validation_error("base_revision_no", "必须是非负安全整数")
@@ -368,6 +374,9 @@ def _validate_save_payload(result, payload, *, body_size):
                 "current_revision_no": result.current_revision_no,
             },
         )
+    # R08 EG-03：把有图斑的成果存成空集合会清空成果，必须显式确认（编辑器弹窗确认后带 confirm_empty）
+    if not features and base_ids and not confirm_empty:
+        _validation_error("feature_collection.features", "保存后将清空全部图斑，请确认后再保存")
     historic_ids = _all_historic_feature_ids(result.id)
     context = roi_context(result)
     normalized_features = []

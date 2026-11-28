@@ -113,8 +113,8 @@ test('saveDrawing guards UI updates against stale context', () => {
   assert.ok(capture > 0 && capture < awaitSave, '必须在 await 保存前捕获 reloadSeq');
   assert.ok(resultIdCapture > 0 && resultIdCapture < awaitSave, '必须在 await 保存前捕获 resultId');
 
-  const guard = body.indexOf('if (!stillOwnsState()) return;');
-  const resultUpdate = body.indexOf('this.result.current_feature_collection');
+  const guard = body.indexOf('if (!stillOwnsState()) return;', awaitSave);
+  const resultUpdate = body.indexOf('this.result.current_feature_collection =');
   assert.ok(
     guard > awaitSave && guard < resultUpdate,
     'await 之后的 UI 更新前必须先过 stillOwnsState 守卫',
@@ -142,7 +142,7 @@ test('saveDrawing detects edits made while the save request is in flight', () =>
   assert.ok(snapshotCapture > 0 && snapshotCapture < awaitSave, '必须在 await 保存前捕获提交快照');
   assert.ok(seqCapture > 0 && seqCapture < awaitSave, '必须在 await 保存前捕获编辑代次');
 
-  const raceCheck = body.indexOf('this.editGeneration !== editSeq');
+  const raceCheck = body.indexOf('this.editGeneration !== editSeq', awaitSave);
   const drawSet = body.indexOf('this.draw.set(');
   assert.ok(raceCheck > awaitSave && raceCheck < drawSet, '响应覆盖画布前必须先做代次+快照竞态比对');
 
@@ -354,8 +354,14 @@ test('saveDrawing releases the save lock before refreshing revisions and never a
   const refreshes = [...body.matchAll(/this\.loadRevisions\(\)\.catch\(\(\) => \{/g)];
   assert.equal(refreshes.length, 2, '两条成功分支各刷新一次版本列表');
   assert.doesNotMatch(body, /await\s+this\.loadRevisions/, '版本刷新不得阻塞保存流程');
-  // 整个 saveDrawing 只 await 保存请求这一次：保存成功之后的所有分支都不再挂起
-  assert.equal((body.match(/\bawait\b/g) || []).length, 1, '只应 await saveClassificationRevision');
+  const confirm = body.indexOf('await this.$confirm');
+  const submit = body.indexOf('await saveClassificationRevision');
+  assert.ok(confirm > 0 && submit > confirm);
+  const afterConfirm = body.slice(confirm, submit);
+  assert.match(afterConfirm, /!confirmed \|\| !stillOwnsState\(\) \|\| this.result.current_revision_no !== baseRevision/);
+  assert.match(afterConfirm, /this.editGeneration !== editSeq \|\| this.currentDrawJson\(\) !== submittedDrawJson\) return/);
+  // 确认在发送之前，发送之后直到返回不得再挂起
+  assert.equal((body.slice(submit).match(/\bawait\b/g) || []).length, 1, '发送后只应等待保存请求');
 
   // 每条成功分支都先把 saving 置回 false，再发出刷新
   let previousEnd = 0;
@@ -599,7 +605,7 @@ test('a sketch in progress never meets whole-canvas operations (2026-11-24)', ()
   // 保存与导出草稿：读整幅画布之前先拦截
   const save = withoutComments(sliceBetween('async saveDrawing() {', 'async loadRevisions'));
   assert.ok(
-    /if \(!this\.context \|\| !this\.result \|\| !this\.draw\) return;\s*if \(this\.isSketching\(\)\) \{\s*this\.warnSketchInProgress\(\);\s*return;\s*\}\s*let featureCollection;\s*try \{\s*featureCollection = buildEditableFeatureCollection\(this\.draw\.getAll\(\)\)/.test(save),
+    /if \(!this\.context \|\| !this\.result \|\| !this\.draw \|\| this\.saving\) return;\s*if \(this\.isSketching\(\)\) \{\s*this\.warnSketchInProgress\(\);\s*return;\s*\}\s*let featureCollection;\s*try \{\s*featureCollection = buildEditableFeatureCollection\(this\.draw\.getAll\(\)\)/.test(save),
     '保存必须在读画布之前拦截未完成的绘制',
   );
   const draft = withoutComments(sliceBetween('exportDraft(resultId) {', 'classColor(definition) {'));

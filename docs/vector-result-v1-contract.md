@@ -182,6 +182,8 @@ v1 不定义面向客户端的处理中状态；若后续需要暴露处理中�
 }
 ```
 
+当基准修订含有图斑而提交集合为空时，调用方须先确认清空操作，再提交布尔字段 `confirm_empty: true`。缺少确认或字段类型错误返回 HTTP 422，当前版本和历史均保持原值。其他保存可省略该字段。
+
 示例中的 `coordinates` 仅省略具体合法环以突出字段白名单；实际保存必须满足第 7 节的几何校验。`base_revision_no` 必须是非负安全整数。一个请求内所有非空 `feature_id` 必须统一唯一；既有 ID 仅可指向同一 `{result_id}` 的 `base_revision_no` 中既有逻辑要素，正式人工 ID 由服务端生成、在该成果所有历史和当前修订中唯一且永不复用；临时 `client-` ID 只用于本次请求且不得持久化。服务端不得自动修补自交、未闭合环、ROI 外或其他无效几何，而是全量拒绝。该 body 只能代表 URL 已绑定的单一 `{result_id}`；不得上传通用 GeoJSON 文件、`multipart/form-data` 文件、外部 URL、对象存储 URL 或服务器路径。保存成功的 `data` 至少返回 `result_id`、新 `revision_no`、新的 `current_revision_no` 和服务器规范化后的当前 `feature_collection`。导出请求没有 `features` 业务输入，返回的下载内容只能是服务器当前修订生成的 GeoJSON。
 
 ### 6.2 编辑期几何接口（2026-11-24；简化容差 2026-11-25 改为自适应）

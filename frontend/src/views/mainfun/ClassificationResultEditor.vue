@@ -1228,7 +1228,7 @@ export default {
       }
     },
     async saveDrawing() {
-      if (!this.context || !this.result || !this.draw) return;
+      if (!this.context || !this.result || !this.draw || this.saving) return;
       if (this.isSketching()) {
         this.warnSketchInProgress();
         return;
@@ -1257,14 +1257,27 @@ export default {
       // 保存提交边界（2026-10-31 复审 P2）：提交后的首个 vertex 手势不得被
       // coalesce 窗口合并进提交前手势，否则历史栈中没有保存边界快照，
       // markSaved 只能退化清栈，保存期间的修改无法撤销
-      this.history.markSubmitBoundary();
+      const baseRevision = this.result.current_revision_no;
       this.saving = true;
       const stillOwnsState = () =>
         this.reloadSeq === seq && this.context?.resultId === savedResultId;
       try {
+        const confirmEmpty = !featureCollection.features.length &&
+          Boolean(this.result.current_feature_collection?.features.length);
+        if (confirmEmpty) {
+          const confirmed = await this.$confirm(
+            '保存后将清空该成果的全部图斑，历史版本仍可查看。确定清空吗？',
+            '清空成果',
+            { confirmButtonText: '确定清空', cancelButtonText: '取消', type: 'warning' },
+          ).then(() => true, () => false);
+          if (!confirmed || !stillOwnsState() || this.result.current_revision_no !== baseRevision ||
+              this.editGeneration !== editSeq || this.currentDrawJson() !== submittedDrawJson) return;
+        }
+        this.history.markSubmitBoundary();
         const saved = await saveClassificationRevision(this.context.projectId, savedResultId, {
-          base_revision_no: this.result.current_revision_no,
+          base_revision_no: baseRevision,
           feature_collection: featureCollection,
+          ...(confirmEmpty ? { confirm_empty: true } : {}),
         });
         if (!stillOwnsState()) return;
         this.result.current_feature_collection = saved.feature_collection;

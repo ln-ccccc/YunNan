@@ -369,6 +369,23 @@ class TestClassificationResultAPI(unittest.TestCase):
         self.assertEqual(self.result.current_revision_no, 0)
         self.assertEqual(ClassificationRevision.query.filter_by(result_id=self.result.id).count(), 1)
 
+    def test_saving_empty_collection_requires_explicit_confirmation(self):
+        """R08 EG-03：把有图斑的成果存成空集合须显式确认，确认后仍允许（用户主动清空）。"""
+        empty = {"type": "FeatureCollection", "features": []}
+        body = {"base_revision_no": 0, "feature_collection": empty}
+        for flag in ({}, {"confirm_empty": False}, {"confirm_empty": "yes"}):
+            with self.subTest(flag=flag):
+                self._assert_rejected_without_writes({**body, **flag})
+        confirmed = self.client.post(
+            self._result_url("/revisions"),
+            json={"base_revision_no": 0, "feature_collection": empty, "confirm_empty": True},
+        )
+        self.assertEqual(confirmed.status_code, 200)
+        self.assertEqual(confirmed.get_json()["data"]["feature_collection"]["features"], [])
+
+        stale = self.client.post(self._result_url("/revisions"), json=body)
+        self.assertEqual(stale.status_code, 409)
+
     def test_save_rejects_empty_feature_id_instead_of_treating_it_as_omitted(self):
         collection = self._editable_feature_collection()
         collection["features"].append(
@@ -633,7 +650,8 @@ class TestClassificationResultAPI(unittest.TestCase):
         baseline_id = self._editable_feature_collection()["features"][0]["properties"]["feature_id"]
         saved = self.client.post(
             self._result_url("/revisions"),
-            json={"base_revision_no": 0, "feature_collection": {"type": "FeatureCollection", "features": []}},
+            json={"base_revision_no": 0, "feature_collection": {"type": "FeatureCollection", "features": []},
+                  "confirm_empty": True},
         )
         self.assertEqual(saved.status_code, 200)
         self._assert_rejected_without_writes(
