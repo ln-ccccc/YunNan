@@ -300,6 +300,7 @@ def _file_checksum(path_obj):
 
 # ---- 项目字段校验（R08 EM-01/02/03/04/08）：创建、更新、快照导入共用，失败一律抛 ValueError（API 层映射 400）----
 PROJECT_TEXT_MAX_LENGTH = 255
+PROJECT_REMARK_MAX_BYTES = 65_535
 MONITOR_YEAR_MIN = 1970
 MONITOR_YEAR_MAX = 2100
 
@@ -311,6 +312,16 @@ def validate_project_name(value):
     if len(name) > PROJECT_TEXT_MAX_LENGTH:
         raise ValueError(f"项目名称不能超过 {PROJECT_TEXT_MAX_LENGTH} 个字符")
     return name
+
+
+def validate_project_text_lengths(fields):
+    for field, label in (("region", "区域"), ("manager", "负责人")):
+        value = fields.get(field)
+        if value is not None and len(str(value)) > PROJECT_TEXT_MAX_LENGTH:
+            raise ValueError(f"{label}不能超过 {PROJECT_TEXT_MAX_LENGTH} 个字符")
+    remark = fields.get("remark")
+    if remark is not None and len(str(remark).encode("utf-8")) > PROJECT_REMARK_MAX_BYTES:
+        raise ValueError(f"备注不能超过 {PROJECT_REMARK_MAX_BYTES} 个 UTF-8 字节")
 
 
 def validate_monitor_year(field, value):

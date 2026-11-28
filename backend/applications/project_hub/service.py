@@ -75,6 +75,7 @@ from applications.project_hub._foundation import (
     validate_mine_bindings,
     validate_monitor_year,
     validate_project_name,
+    validate_project_text_lengths,
     dataset_ids_referenced_by_inference_jobs,
     _write_artifact_atomic,
     _write_xlsx,
@@ -190,11 +191,11 @@ def create_project(payload, actor="system"):
     start_year, end_year = _validate_monitor_years(
         payload.get("monitor_start_year"), payload.get("monitor_end_year")
     )
+    details = {field: str(payload.get(field) or "").strip() or None for field in ("region", "manager", "remark")}
+    validate_project_text_lengths(details)
     project = Project(
         name=name,
-        region=str(payload.get("region") or "").strip() or None,
-        manager=str(payload.get("manager") or "").strip() or None,
-        remark=str(payload.get("remark") or "").strip() or None,
+        **details,
         status=status,
         monitor_start_year=start_year,
         monitor_end_year=end_year,
@@ -232,6 +233,7 @@ def update_project(project_id, payload, actor="system"):
     for field in ("region", "manager", "remark"):
         if field in payload:
             updates[field] = payload.get(field)
+    validate_project_text_lengths(updates)
     start = payload.get("monitor_start_year", project.monitor_start_year)
     end = payload.get("monitor_end_year", project.monitor_end_year)
     if "monitor_start_year" in payload or "monitor_end_year" in payload:

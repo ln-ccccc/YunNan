@@ -38,6 +38,7 @@ from applications.project_hub._foundation import (
     validate_mine_bindings,
     validate_monitor_year,
     validate_project_name,
+    validate_project_text_lengths,
 )
 from applications.project_hub.assets import imagery_has_supported_format
 from applications.project_hub.project_storage import (
@@ -256,6 +257,10 @@ def _validate_backup_manifest(manifest, project_id, backup_id):
         for item in items:
             if not isinstance(item, dict) or any(field not in item for field in fields):
                 raise ProjectStorageValidationError("配置快照内容不合法")
+    try:
+        validate_project_text_lengths(manifest["summary"])
+    except ValueError as exc:
+        raise ProjectStorageValidationError(f"配置快照内容不合法: {exc}") from exc
     return manifest
 
 def _validate_import_manifest(manifest):
@@ -283,6 +288,7 @@ def _validate_import_manifest(manifest):
     # R08 EM-08：字段值校验（名称长度、mine_fid 类型/重复、年份），失败 400 且不写库
     try:
         summary = manifest["summary"]
+        validate_project_text_lengths(summary)
         if summary.get("name") is not None:
             validate_project_name(summary.get("name"))
         start = validate_monitor_year("monitor_start_year", summary.get("monitor_start_year"))

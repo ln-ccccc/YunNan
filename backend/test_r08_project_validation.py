@@ -9,7 +9,7 @@ sys.path.append(os.path.join(os.path.dirname(__file__), "."))
 
 import test_project_api
 from applications.extensions import db
-from applications.models.project import Project, ProjectMineBinding
+from applications.models.project import Project, ProjectActivityLog, ProjectBackupRecord, ProjectMineBinding
 
 
 class TestR08ProjectValidation(test_project_api.TestProjectAPI):
@@ -139,6 +139,35 @@ class TestR08ProjectValidation(test_project_api.TestProjectAPI):
         bad_order = self.client.patch(f"/api/projects/{pid}", json={"monitor_start_year": 2030})
         self.assertEqual(bad_order.status_code, 400)
 
+    def test_project_detail_text_limits_apply_before_any_write(self):
+        region = "滇" * 255
+        manager = "𠮷" * 255
+        remark = "云" * 21845  # 65,535 个 UTF-8 字节
+        pid = self._make(region=region, manager=manager, remark=remark)
+        url = f"/api/projects/{pid}"
+        baseline = (Project.query.count(), ProjectActivityLog.query.count())
+        for field, value, message in (
+            ("region", region + "市", "区域"),
+            ("manager", manager + "人", "负责人"),
+            ("remark", remark + "a", "备注"),
+        ):
+            with self.subTest(field=field):
+                for response in (
+                    self.client.post("/api/projects", json={"name": "超长", field: value}),
+                    self.client.patch(url, json={"name": "不得部分写入", field: value}),
+                ):
+                    self.assertEqual(response.status_code, 400)
+                    self.assertIn(message, response.get_json()["msg"])
+                self.assertEqual((Project.query.count(), ProjectActivityLog.query.count()), baseline)
+                db.session.expire_all()
+                row = db.session.get(Project, pid)
+                self.assertEqual((row.name, row.region, row.manager, row.remark), ("R08项目", region, manager, remark))
+        cleared = self.client.patch(url, json={"manager": None, "region": "", "remark": None})
+        self.assertEqual(cleared.status_code, 200)
+        self.assertEqual(cleared.get_json()["data"]["region"], "")
+        self.assertIsNone(cleared.get_json()["data"]["manager"])
+        self.assertIsNone(cleared.get_json()["data"]["remark"])
+
     def test_mines_put_validates_fids(self):
         pid = self._make()
         for mines in (
@@ -163,6 +192,9 @@ class TestR08ProjectValidation(test_project_api.TestProjectAPI):
         pid = self._make()
         bad = [
             self._manifest(name="n" * 1000),
+            self._manifest(region="区" * 256),
+            self._manifest(manager="人" * 256),
+            self._manifest(remark="云" * 21846),
             self._manifest(mines=[{"mine_fid": "x"}]),
             self._manifest(mines=[{"mine_fid": 1}, {"mine_fid": 1}]),
             self._manifest(monitor_start_year="abc"),
@@ -181,6 +213,24 @@ class TestR08ProjectValidation(test_project_api.TestProjectAPI):
             f"/api/projects/{pid}/backups/import", json={"manifest": self._manifest()}
         )
         self.assertEqual(ok.status_code, 200, ok.get_data(as_text=True))
+
+    def test_restore_rejects_oversized_project_details_before_applying_snapshot(self):
+        pid = self._make(region="原区域")
+        response = self.client.post(f"/api/projects/{pid}/backups", json={"scope": "metadata_index"})
+        self.assertEqual(response.status_code, 200)
+        backup_id = response.get_json()["data"]["id"]
+        backup = db.session.get(ProjectBackupRecord, backup_id)
+        path = self.storage_root / backup.manifest_path
+        manifest = json.loads(path.read_text(encoding="utf-8"))
+        manifest["summary"]["region"] = "区" * 256
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        before = ProjectActivityLog.query.count()
+        response = self.client.post(f"/api/projects/{pid}/backups/{backup_id}/restore", json={})
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("区域", response.get_json()["msg"])
+        db.session.expire_all()
+        self.assertEqual(db.session.get(Project, pid).region, "原区域")
+        self.assertEqual(ProjectActivityLog.query.count(), before)
 
     # EM-07
     def test_csv_export_neutralizes_formulas(self):
