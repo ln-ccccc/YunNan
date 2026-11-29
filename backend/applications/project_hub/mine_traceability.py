@@ -61,7 +61,7 @@ def _read_json_file(path: Path):
 def _inference_percent(ratio_doc, ratio_index):
     """未修订年份的占比：推理占比序列在该年份位置的值。"""
     return {
-        name: round(float(values[ratio_index]), 2)
+        name: float(values[ratio_index])
         for name, values in ((ratio_doc or {}).get("series_percent") or {}).items()
         if isinstance(values, list) and ratio_index < len(values)
     }

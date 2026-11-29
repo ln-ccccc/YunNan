@@ -94,6 +94,17 @@ class TestMineTraceability(TraceabilityBase):
         self.assertIsNone(data["change_matrix"])
         self.assertIsNone(data["indices"])
 
+    def test_baseline_year_preserves_same_ratio_precision_as_series(self):
+        self._make_result(2025, revision_no=0)
+        self._write_ratio([2025], {"water": [9.951237752205365]})
+        db.session.commit()
+
+        data = self._get().get_json()["data"]
+        annual = data["years"][0]["class_ratio_percent"]["water"]
+        series = data["ratio_series"]["series_percent"]["water"][0]
+        self.assertEqual(series, 9.951237752205365)
+        self.assertEqual(annual, series)
+
     def test_same_year_multi_job_takes_latest_result(self):
         older = self._make_result(2024, feature_count=1, job_suffix="o")
         db.session.flush()
