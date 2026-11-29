@@ -75,6 +75,7 @@
           <input type="text" :value="searchMineId" @input="$emit('update:searchMineId', $event.target.value)" placeholder="输入矿山名称或ID..." @keyup.enter="emitSearch">
           <button type="button" @click="emitSearch">查</button>
         </div>
+        <small v-if="searchPending" role="status">地图加载中，完成后将自动定位</small>
       </div>
 
       <!-- 统计列表：与右栏同款横向条形（statBarOption 共享构建器） -->
@@ -127,6 +128,7 @@ const props = defineProps({
   filterStatus: String,
   filterMethod: String,
   searchMineId: String,
+  searchPending: Boolean,
   dataLoadError: String,
   canStartInference: Boolean,
   inferenceUnavailableReason: String

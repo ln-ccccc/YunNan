@@ -16,6 +16,7 @@
         v-model:filterStatus="filterStatus"
         v-model:filterMethod="filterMethod"
         v-model:searchMineId="searchMineId"
+        :search-pending="Boolean(pendingSearch)"
         :mineTotal="mineTotal"
         :overviewArea="overviewArea"
         :treatedCount="treatedCount"
@@ -28,8 +29,8 @@
         :can-start-inference="canStartInference && !inferenceRunning"
         :inference-unavailable-reason="inferenceUnavailableReason"
         @apply-filters="applyFilters"
-        @reset-filters="resetFilters"
-        @search="performSearch"
+        @reset-filters="pendingSearch = ''; resetFilters()"
+        @search="locateMine(searchMineId)"
         @open-inference="openInferenceModal"
         @open-trend-report="openTrendReport"
       />
@@ -112,7 +113,7 @@
 </template>
 
 <script setup>
-import { defineEmits, defineExpose, defineProps, nextTick, onMounted, onUnmounted, ref } from 'vue';
+import { defineEmits, defineExpose, defineProps, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import 'leaflet/dist/leaflet.css';
 
 import TheHeader from './TheHeader.vue';
@@ -217,27 +218,22 @@ const {
   stopMatrixStateRefresh,
 } = useMineData(() => props.projectId);
 
-// 定位排队：geojson 未载时先存 fid，数据到位后由 focusByFid 重放
-// （收官审查 P1：工作台清单定位曾在数据未到时弹"未找到矿山"）
-const focusByFid = (fid) => {
-  if (!allMinesData.value || !allMinesData.value.length) {
-    pendingLocateFid = fid;
+let mapLoading = true;
+const pendingSearch = ref('');
+watch(searchMineId, () => { pendingSearch.value = ''; }, { flush: 'sync' });
+
+const locateMine = (query) => {
+  const term = String(query ?? '');
+  if (!term) return;
+  if (mapLoading) {
+    // 从工作台定位只移动地图；加载过程填入搜索框会把初始图层过滤成一座。
+    pendingSearch.value = term;
     return;
   }
-  performSearchFor(fid);
-};
+  if (dataLoadError.value) return;
+  searchMineId.value = term;
 
-const performSearchFor = (fid) => {
-  searchMineId.value = String(fid);
-  performSearch();
-};
-
-let pendingLocateFid = null;
-
-const performSearch = () => {
-  if (!searchMineId.value) return;
-
-  const keyword = searchMineId.value.toLowerCase();
+  const keyword = term.toLowerCase();
   const target = allMinesData.value.find((feature) => {
     const properties = feature.properties || {};
     return (
@@ -278,7 +274,15 @@ const handleSelectMine = async ({ feature, center }) => {
   await fetchIndices(properties.FID_1);
 };
 
-// 旧名保留：排队版 focusByFid 已在上方定义（数据未载时暂存），此处删除重复定义
+const loadSearchableMap = async () => {
+  mapLoading = true;
+  await loadData();
+  if (unmounted) return;
+  mapLoading = false;
+  const submitted = pendingSearch.value;
+  pendingSearch.value = '';
+  if (submitted) locateMine(submitted);
+};
 
 const handleInferenceSubmit = async (formData) => {
   if (!canStartInference.value || !showInferenceModal.value || !Number.isSafeInteger(formData?.datasetId) || formData.datasetId <= 0) return;
@@ -288,9 +292,9 @@ const handleInferenceSubmit = async (formData) => {
       ? result.result.written_fid_list
       : [];
     if (['succeeded', 'succeeded_with_fallback', 'partial_failed'].includes(result?.status)) {
-      await loadData();
+      await loadSearchableMap();
       showInferenceModal.value = false;
-      if (writtenFids.length > 0) focusByFid(writtenFids[0]);
+      if (writtenFids.length > 0) locateMine(writtenFids[0]);
     }
   } catch (_) {
     // 错误文案通过 useMineData 暴露给弹窗
@@ -330,14 +334,7 @@ let unmounted = false;
 onMounted(async () => {
   resizeListener.attach();
   void refreshInferenceAvailability();
-  await loadData();
-  if (unmounted) return;
-  // geojson 到位后消费排队的定位（focusByFid 在数据未载时曾只存不搜）
-  if (pendingLocateFid !== null) {
-    const fid = pendingLocateFid;
-    pendingLocateFid = null;
-    performSearchFor(fid);
-  }
+  await loadSearchableMap();
 });
 
 onUnmounted(() => {
@@ -348,7 +345,7 @@ onUnmounted(() => {
 });
 
 defineExpose({
-  focusByFid,
+  focusByFid: locateMine,
   openInferenceModal,
 });
 </script>
