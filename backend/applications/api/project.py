@@ -4,7 +4,7 @@ from io import BytesIO
 from pathlib import Path
 
 from flask import Blueprint, current_app, jsonify, request, send_file, send_from_directory, session
-from werkzeug.exceptions import HTTPException
+from werkzeug.exceptions import BadRequest, HTTPException, UnsupportedMediaType
 
 from applications.api.error_responses import business_or_server_failure
 from applications.auth.guard import login_required
@@ -95,15 +95,28 @@ def _request_actor():
     return str(session.get("admin_username") or "system")
 
 
+def _http_exception_response(error):
+    """HTTPException 按原状态码收口：服务层写明的原因原样回显，其余用统一文案。
+
+    2026-12-01 界面验收：底图同名重传时服务层抛 Conflict("incoming/ 已存在同名底图，请重命名后重试")，
+    这里原先把所有 HTTPException 都换成“请求数据不合法，请提交正确的 JSON”，用户看不到真实原因。
+    只有带自定义描述的异常才回显；请求体解析问题（BadRequest 400 / UnsupportedMediaType 415）
+    与框架默认描述（英文技术信息）仍用统一文案，也不吞成 500 + 服务端堆栈日志。
+    """
+    description = str(error.description or "").strip()
+    default = str(getattr(type(error), "description", "") or "").strip()
+    if isinstance(error, (BadRequest, UnsupportedMediaType)) or not description or description == default:
+        description = "请求数据不合法，请提交正确的 JSON"
+    return fail_api(msg=description, status=error.code or 400)
+
+
 def _spatial_failure_response(error, message, project_id):
     if isinstance(error, ProjectNotFoundError):
         return fail_api(str(error), status=404)
     if isinstance(error, ValueError):
         return fail_api(str(error), status=400)
     if isinstance(error, HTTPException):
-        # 客户端请求体问题（非法 JSON 400 / Content-Type 415）按原状态码收口，
-        # 不吞成 500 + 服务端堆栈日志
-        return fail_api(msg="请求数据不合法，请提交正确的 JSON", status=error.code or 400)
+        return _http_exception_response(error)
     LOGGER.exception("%s project_id=%s", message, project_id)
     return fail_api(f"{message}，请检查服务日志", status=500)
 
@@ -114,7 +127,7 @@ def _project_hub_failure_response(error, message, project_id=None):
     if isinstance(error, ValueError):
         return fail_api(str(error), status=400)
     if isinstance(error, HTTPException):
-        return fail_api(msg="请求数据不合法，请提交正确的 JSON", status=error.code or 400)
+        return _http_exception_response(error)
     if project_id is None:
         LOGGER.exception(message)
     else:

@@ -763,7 +763,9 @@ class TestProjectAPI(unittest.TestCase):
 
         response = upload("my-basemap_2024.tif")
         self.assertEqual(response.status_code, 409, "重名应返回 409 Conflict")
-        # 项目 API 惯例：ValueError 走 fail_api 信封（HTTP 200 + success:false）
+        # 2026-12-01 界面验收：409 的原因要回显给用户，不能换成“请求数据不合法，请提交正确的 JSON”
+        self.assertIn("已存在同名底图", self._json(response)["msg"])
+        # 项目 API 惯例：ValueError 走 fail_api 信封
         response = upload("map.exe")
         body = self._json(response)
         self.assertFalse(body["success"])
@@ -779,6 +781,31 @@ class TestProjectAPI(unittest.TestCase):
             data=b"x", headers={"Content-Type": "application/octet-stream"},
         )
         self.assertIn(logged_out.status_code, (301, 302, 401), "未登录不得上传")
+
+    def test_http_exception_reasons_are_passed_through(self):
+        """空间/项目接口的 HTTPException 收口：服务层写明的原因回显，其余用统一文案。"""
+        from werkzeug.exceptions import BadRequest, Conflict, NotFound, RequestEntityTooLarge, UnsupportedMediaType
+
+        from applications.api.project import _project_hub_failure_response, _spatial_failure_response
+
+        generic = "请求数据不合法，请提交正确的 JSON"
+        specific = [
+            (Conflict("incoming/ 已存在同名底图，请重命名后重试"), 409, "已存在同名底图"),
+            (RequestEntityTooLarge("底图文件超过 15GB 上限"), 413, "底图文件超过 15GB 上限"),
+        ]
+        for error, status, text in specific:
+            for failure_response in (_spatial_failure_response, _project_hub_failure_response):
+                with self.subTest(mapper=failure_response.__name__, status=status):
+                    response, code = failure_response(error, "底图上传失败", 1)
+                    self.assertEqual(code, status)
+                    self.assertEqual(self._json(response)["msg"], error.description)
+                    self.assertIn(text, error.description)
+        # 请求体解析问题与框架默认描述不回显
+        for error, status in ((BadRequest(), 400), (UnsupportedMediaType(), 415), (NotFound(), 404)):
+            with self.subTest(mapper="spatial", status=status):
+                response, code = _spatial_failure_response(error, "x", 1)
+                self.assertEqual(code, status)
+                self.assertEqual(self._json(response)["msg"], generic)
 
     def test_project_workflow_crud_binding_dataset_timeline_and_status(self):
         self.login_as_admin()
