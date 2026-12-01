@@ -8,6 +8,7 @@ import {
   extractErrorMessage,
   formatFixedOrDash,
   isPieEmpty,
+  requestFailureReason,
   toFiniteOrNull,
 } from '../src/utils/displayHelpers.js';
 import { makeStatBarOption } from '../src/components/statBarOption.js';
@@ -66,6 +67,16 @@ test('extractErrorMessage 优先 msg，再 error，最后中文兜底', () => {
   assert.equal(extractErrorMessage({ response: { data: { error: '乙' } } }, '兜底'), '乙');
   assert.equal(extractErrorMessage({ message: 'Request failed with status code 404' }, '兜底'), '兜底');
   assert.equal(extractErrorMessage(undefined, '兜底'), '兜底');
+});
+
+test('请求层错误给中文原因，不外露英文 axios 提示', () => {
+  const network = { isAxiosError: true, code: 'ERR_NETWORK', message: 'Network Error' };
+  assert.equal(requestFailureReason(network), '网络连接中断');
+  assert.equal(requestFailureReason({ code: 'ECONNABORTED', message: 'timeout of 15000ms exceeded' }), '请求超时');
+  // 有响应的 HTTP 错误与发请求之前就抛出的普通 Error 都不算请求层错误
+  assert.equal(requestFailureReason({ response: { status: 500 }, message: 'Request failed with status code 500' }), '');
+  assert.equal(requestFailureReason(new Error('boom')), '');
+  assert.equal(extractErrorMessage(network, '底图上传失败'), '底图上传失败');
 });
 
 test('isPieEmpty 合计为 0 或缺失时为空', () => {

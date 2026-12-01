@@ -10,6 +10,7 @@ import {
   exportOutcomePendingMessage,
   isExportOutcomeUncertain,
 } from '../src/projectWorkspace/exportRequestFeedback.js';
+import { workspaceErrorMessage } from '../src/projectWorkspace/requestErrorMessage.js';
 import * as viewModel from '../src/projectWorkspace/projectWorkspaceViewModel.js';
 import { shouldUseChunkedUpload } from '../src/utils/basemapChunking.js';
 
@@ -88,6 +89,7 @@ function mountWorkspace(axiosMock) {
     shouldUseChunkedUpload,
     isExportOutcomeUncertain,
     exportOutcomePendingMessage,
+    workspaceErrorMessage,
     setSelectedProjectId: () => {},
     onMounted: () => {},
     onUnmounted: () => {},
@@ -108,6 +110,7 @@ function mountDataManager(axiosMock) {
     formatLifecycleStatus: (status) => status,
     isExportOutcomeUncertain,
     exportOutcomePendingMessage,
+    workspaceErrorMessage,
     auditEnv: {},
   });
   const bindings = component.setup({}, { expose: () => {}, emit: () => {} });

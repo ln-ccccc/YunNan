@@ -9,6 +9,7 @@ import {
   exportOutcomePendingMessage,
   isExportOutcomeUncertain,
 } from '../src/projectWorkspace/exportRequestFeedback.js';
+import { workspaceErrorMessage } from '../src/projectWorkspace/requestErrorMessage.js';
 import { shouldUseChunkedUpload } from '../src/utils/basemapChunking.js';
 import { sortInterpretationRecords } from '../src/utils/interpretationOrdering.js';
 
@@ -58,6 +59,7 @@ function mountWorkspace({ axiosMock, alerts }) {
     // 组件 import 的绑定都要在这里注入：下方 script 会剥掉 import、靠 with (dependencies) 解析
     isExportOutcomeUncertain,
     exportOutcomePendingMessage,
+    workspaceErrorMessage,
     sortInterpretationRecords,
     getSelectedProjectId: () => null,
     setSelectedProjectId: () => {},

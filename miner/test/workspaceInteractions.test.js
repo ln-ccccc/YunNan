@@ -15,6 +15,8 @@ import { shouldUseChunkedUpload } from '../src/utils/basemapChunking.js';
 import { formatAreaKm2 } from '../src/utils/areaDisplay.js';
 import { saveBlobAsFile } from '../src/utils/blobDownload.js';
 import { sortInterpretationRecords } from '../src/utils/interpretationOrdering.js';
+import { workspaceErrorMessage } from '../src/projectWorkspace/requestErrorMessage.js';
+import { basemapUploadFailureMessage } from '../src/projectWorkspace/spatialUploadFeedback.js';
 
 function setupComponent(filename, axios, extras = {}) {
   const source = fs.readFileSync(new URL(`../src/components/${filename}`, import.meta.url), 'utf8');
@@ -27,6 +29,8 @@ function setupComponent(filename, axios, extras = {}) {
     shouldUseChunkedUpload,
     saveBlobAsFile,
     formatAreaKm2,
+    workspaceErrorMessage,
+    basemapUploadFailureMessage,
     // 组件 import 的绑定都要在这里注入：下方 script 会剥掉 import、靠 with (dependencies) 解析
     isExportOutcomeUncertain,
     exportOutcomePendingMessage,

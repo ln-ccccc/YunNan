@@ -36,6 +36,16 @@ export function buildCsv(header, rows) {
   return CSV_BOM + [header, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n');
 }
 
+// 没有响应的请求层错误的中文原因（网络中断 / 超时）；有响应或不是请求层错误时返回空串。
+// axios 的原始提示是英文（Network Error / timeout of 15000ms exceeded），不直接给用户看。
+export function requestFailureReason(error) {
+  if (!error || error.response) return '';
+  const message = String(error.message || '');
+  if (error.code === 'ECONNABORTED' || error.code === 'ETIMEDOUT' || /timeout/i.test(message)) return '请求超时';
+  if (error.isAxiosError === true || error.code === 'ERR_NETWORK' || message === 'Network Error') return '网络连接中断';
+  return '';
+}
+
 // 后端错误字段为 msg（旧代码读 error），都没有时回退中文文案，避免用户看到英文 axios 提示
 export function extractErrorMessage(error, fallback) {
   const data = error?.response?.data;

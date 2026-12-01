@@ -188,6 +188,8 @@ import ProjectSelector from './projectWorkspace/ProjectSelector.vue';
 import ProjectSpatialResources from './projectWorkspace/ProjectSpatialResources.vue';
 import { createProjectWorkspaceApi } from '../projectWorkspace/projectWorkspaceApi.js';
 import { exportOutcomePendingMessage, isExportOutcomeUncertain } from '../projectWorkspace/exportRequestFeedback.js';
+import { workspaceErrorMessage } from '../projectWorkspace/requestErrorMessage.js';
+import { basemapUploadFailureMessage } from '../projectWorkspace/spatialUploadFeedback.js';
 import { shouldUseChunkedUpload } from '../utils/basemapChunking.js';
 import { saveBlobAsFile } from '../utils/blobDownload.js';
 import { actionTarget, createSelectionGate, createSlice, INVALIDATION } from '../projectWorkspace/projectWorkspaceViewModel.js';
@@ -265,8 +267,10 @@ function defaultProjectForm() {
   };
 }
 
+// 后端 msg → 请求层错误的中文原因 → 本地抛出的说明 → 回退文案（见 requestErrorMessage.js）。
+// 2026-12-01 验收：原先把 axios 的 error.message 排在回退文案前，断网时用户看到英文 “Network Error”。
 function messageFrom(error, fallback) {
-  return error?.response?.data?.msg || error?.message || fallback;
+  return workspaceErrorMessage(error, fallback);
 }
 
 function resetSelectedSlices() {
@@ -931,7 +935,7 @@ async function uploadBasemap({ file, onProgress, onDone }) {
     }
   } catch (error) {
     if (isCurrentSpatialMutation(mutation)) {
-      spatialUi.error = messageFrom(error, '底图上传失败');
+      spatialUi.error = basemapUploadFailureMessage(error, file.size);
     }
   } finally {
     if (typeof onDone === 'function') onDone();
