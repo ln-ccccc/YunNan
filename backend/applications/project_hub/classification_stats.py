@@ -192,6 +192,12 @@ def _union_inside_roi_area_m2(geometries, roi_geometry):
         return None
 
 
+# 图斑不超过这个数时做精确叠加（合并后与矿界求交）；再多就退回面积合计估算。实测（r02 宿主）：
+# 72 个图斑 0.14 秒、720 个 0.5 秒、7200 个 4.7 秒、36000 个 30 秒——溯源是按需读取的接口，
+# 不能让图斑多的大矿山把请求拖到超时
+_EXACT_COVERAGE_MAX_FEATURES = 600
+
+
 def vector_coverage(feature_collection, roi_geometry):
     """这一年图斑盖住了矿区的多少：{interpreted_area_m2, mine_area_m2, interpreted_ratio}。
 
@@ -214,7 +220,7 @@ def vector_coverage(feature_collection, roi_geometry):
             geometries.append(geometry)
     if not geometries:
         return {"interpreted_area_m2": 0.0, "mine_area_m2": round(mine_area, 2), "interpreted_ratio": 0.0}
-    exact = _union_inside_roi_area_m2(geometries, roi_geometry)
+    exact = _union_inside_roi_area_m2(geometries, roi_geometry) if len(geometries) <= _EXACT_COVERAGE_MAX_FEATURES else None
     if exact is not None:
         # 交集与矿区在同一个投影平面上量，比例不受投影比例尺影响；面积按球面口径折回
         covered = exact[0] * mine_area / exact[1]

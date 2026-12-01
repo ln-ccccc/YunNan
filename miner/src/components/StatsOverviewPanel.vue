@@ -7,7 +7,7 @@
         <div class="stat-card">
           <span class="stat-label">项目总数</span>
           <span class="stat-value">{{ overview.project_total }}</span>
-          <span class="stat-sub">在建 {{ overview.project_counts?.active || 0 }} · 草稿 {{ overview.project_counts?.draft || 0 }} · 完成 {{ overview.project_counts?.completed || 0 }}</span>
+          <span class="stat-sub">在建 {{ overview.project_counts?.active || 0 }} · 草稿 {{ overview.project_counts?.draft || 0 }} · 完成 {{ overview.project_counts?.completed || 0 }}<template v-if="overview.project_counts?.archived"> · 已归档 {{ overview.project_counts.archived }}</template></span>
         </div>
         <div class="stat-card">
           <span class="stat-label">矿山总数</span>
@@ -17,14 +17,15 @@
           <span class="stat-label">图斑总数</span>
           <span class="stat-value">{{ overview.feature_total }}</span>
         </div>
-        <div class="stat-card" :class="{ alert: (overview.suspect_mine_count || 0) > 0 }">
-          <span class="stat-label">新增修复面积</span>
+        <div class="stat-card">
+          <span class="stat-label">净增修复面积</span>
           <span class="stat-value">{{ formatAreaKm2(overview.restored_area_m2) }}</span>
         </div>
+        <!-- 接口给的是矿山数（不是图斑数）：两期对比里草地、林地转为裸地或建筑的比例达到 10% 的矿山 -->
         <div class="stat-card" :class="{ alert: (overview.suspect_mine_count || 0) > 0 }">
-          <span class="stat-label">疑似异常图斑</span>
+          <span class="stat-label">疑似异常矿山</span>
           <span class="stat-value">{{ overview.suspect_mine_count || 0 }}</span>
-          <span v-if="(overview.suspect_mine_count || 0) > 0" class="stat-sub">草林净流向裸建 ≥ 10%</span>
+          <span class="stat-sub">两期对比中草地、林地转为裸地或建筑达 10% 以上的矿山</span>
         </div>
       </div>
       <div v-if="hasClassArea" class="class-share">

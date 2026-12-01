@@ -651,6 +651,14 @@ class TestClassificationDerivedStats(unittest.TestCase):
             ROI,
         )
         self.assertAlmostEqual(half_outside["interpreted_ratio"], 0.25, places=4)
+        # 图斑太多时不做叠加（实测 7200 个要 4.7 秒），退回面积合计估算：仍然给出比例，只是不去重、不裁越界部分
+        with patch.object(classification_stats, "_EXACT_COVERAGE_MAX_FEATURES", 1), patch.object(
+            classification_stats, "_union_inside_roi_area_m2", side_effect=AssertionError("不应做叠加")
+        ):
+            estimated = classification_stats.vector_coverage(
+                fc({"type": "Polygon", "coordinates": [square]}, {"type": "Polygon", "coordinates": [square]}), ROI
+            )
+        self.assertAlmostEqual(estimated["interpreted_ratio"], 0.005, places=6)  # 两个重叠的面被算了两次
         # 缺矿区边界：不猜；图斑为空：0
         self.assertIsNone(classification_stats.vector_coverage(fc({"type": "Polygon", "coordinates": [square]}), None))
         self.assertEqual(classification_stats.vector_coverage(fc(), ROI)["interpreted_ratio"], 0.0)

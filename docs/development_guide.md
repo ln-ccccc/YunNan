@@ -163,7 +163,7 @@ Response 至少包含：
 - `GET /api/projects/{project_id}/mines/{fid}/traceability`：
   - `years[].class_ratio_percent`：修订年份取自修订统计（`class_ratio_area_source=vector_shoelace`），未修订年份取推理占比（`inference_mask`）；人工清空的年份为全 0。
   - `ratio_series.area_source`：序列里两种口径混有时为 `mixed`。
-  - `years[].coverage`（2026-12-01）：这一年图斑盖住矿区的比例 `interpreted_ratio`（0~1）、`interpreted_area_m2`、`mine_area_m2`。图斑合并后与成果冻结的矿界求交，在矿界所在 UTM 平面上量（`classification_stats.vector_coverage`）；修订年份量当前图斑，未修订年份量自动矢量化的图斑；缺矿界为 `null`，图斑为空为 0。叠加失败退回图斑面积合计估算（略偏大，封顶 1）。
+  - `years[].coverage`（2026-12-01）：这一年图斑盖住矿区的比例 `interpreted_ratio`（0~1）、`interpreted_area_m2`、`mine_area_m2`。图斑合并后与成果冻结的矿界求交，在矿界所在 UTM 平面上量（`classification_stats.vector_coverage`）；修订年份量当前图斑，未修订年份量自动矢量化的图斑；缺矿界为 `null`，图斑为空为 0。图斑不超过 600 个或叠加失败时退回图斑面积合计估算（不去重、不裁越界部分，略偏大，封顶 1；实测 7200 个图斑做叠加要 4.7 秒，不能放在按需读取的接口里）。
   - `change_matrix_state`：`revised`（已按人工修订重算）/ `inference`（矩阵涉及的年份没有人工修订，推理矩阵即正确口径）/ `revised_empty`（有一期图斑为空，无转移数据）/ `unavailable`（不足两期、缺 label 等）/ `pending`（待重算；本次读取会补一次重算请求，稍后刷新即可）。`change_matrix_note` 是给用户看的说明。
 - 保存一条已被更新成果取代的历史成果，只改变该成果自己的修订与统计，不影响任何按矿山聚合的视图（溯源、矩阵、趋势只认有效成果）。
 - 历史数据补齐：`python backfill_class_ratio_revised.py`（幂等；只补 sidecar 与重算矩阵，不改业务数据）。新保存会自动完成这两件事，平时不需要跑。
