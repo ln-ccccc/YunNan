@@ -24,6 +24,7 @@
 
     <p v-if="error" class="error-text">{{ error }}</p>
 
+    <!-- 下载在项目操作进行中会被工作台直接忽略（不排队的保护），按钮同步置灰，避免点了没反应（2026-12-01 验收） -->
     <section class="sub-panel">
       <div class="section-title-row">
         <h3>导出记录</h3>
@@ -39,6 +40,7 @@
             v-if="item.status === 'completed'"
             class="link-btn"
             type="button"
+            :disabled="busy"
             @click="$emit('download-export', item)"
           >下载</button>
         </article>
@@ -60,6 +62,7 @@
             <button
               class="link-btn"
               type="button"
+              :disabled="busy"
               @click="$emit('download-snapshot', item)"
             >下载清单</button>
             <button
