@@ -52,7 +52,7 @@ from rasterio.warp import transform_geom
 
 from applications.kml_roi.change_matrix import CLASS_NAMES
 from applications.project_hub._geometry import geometry_area_m2
-from applications.project_hub.change_matrix_grid import build_comparison_grid, coverage_summary
+from applications.project_hub.change_matrix_grid import build_comparison_grid, coverage_summary, utm_crs_for
 from applications.project_hub.spatial_storage import get_storage_root, resolve_storage_path
 
 LOGGER = logging.getLogger(__name__)
@@ -164,6 +164,68 @@ def compute_revision_stats(feature_collection):
         ),
         "area_m2": {name: round(value, 2) for name, value in areas.items()},
         "feature_count": len(features),
+    }
+
+
+def _union_inside_roi_area_m2(geometries, roi_geometry):
+    """图斑合并后与矿区边界的交集面积、矿区面积（m²，同一个矿区所在 UTM 平面上量）。
+
+    合并是为了去掉图斑之间的重叠，求交是为了去掉越出矿界的部分——两者都会让
+    「图斑面积合计」大于真正盖住的矿区面积。叠加失败（自相交等）返回 None。
+    """
+    try:
+        from shapely.geometry import shape
+        from shapely.ops import transform as shapely_transform, unary_union
+
+        west, south, east, north = shape(roi_geometry).bounds
+        crs = utm_crs_for((west + east) / 2.0, (south + north) / 2.0)
+
+        def flat(geometry):
+            projected = shape(transform_geom("EPSG:4326", crs, geometry))
+            return shapely_transform(lambda x, y, z=None: (x, y), projected)
+
+        mine = flat(roi_geometry)
+        covered = unary_union([flat(geometry) for geometry in geometries]).intersection(mine).area
+        return float(covered), float(mine.area)
+    except Exception:  # noqa: BLE001 - 叠加不是统计主链路：失败就退回面积合计估算
+        LOGGER.debug("解译范围叠加计算失败，改用面积合计估算", exc_info=True)
+        return None
+
+
+def vector_coverage(feature_collection, roi_geometry):
+    """这一年图斑盖住了矿区的多少：{interpreted_area_m2, mine_area_m2, interpreted_ratio}。
+
+    地类占比的分母是图斑自身——影像只盖住矿区一角时，图斑也只落在这一角，占比看着
+    完全正常，描述的却只是矿区的一小块（2026-12-01 真实数据：某矿 2025 年影像只盖住
+    矿区 5.7%，页面上却写着「草地 83%」）。这里量「解译范围占矿区的比例」，供矿山详情
+    与趋势表标明。矿区边界缺失返回 None；图斑为空返回 0。
+    """
+    if not isinstance(roi_geometry, dict):
+        return None
+    mine_area = geometry_area_m2(roi_geometry)
+    if mine_area <= 0:
+        return None
+    collection = _parse_feature_collection(feature_collection) or {}
+    geometries = []
+    for feature in collection.get("features") or []:
+        properties = (feature.get("properties") or {}) if isinstance(feature, dict) else {}
+        geometry = feature.get("geometry") if isinstance(feature, dict) else None
+        if isinstance(geometry, dict) and isinstance(properties.get("class_code"), int):
+            geometries.append(geometry)
+    if not geometries:
+        return {"interpreted_area_m2": 0.0, "mine_area_m2": round(mine_area, 2), "interpreted_ratio": 0.0}
+    exact = _union_inside_roi_area_m2(geometries, roi_geometry)
+    if exact is not None:
+        # 交集与矿区在同一个投影平面上量，比例不受投影比例尺影响；面积按球面口径折回
+        covered = exact[0] * mine_area / exact[1]
+        ratio = exact[0] / exact[1]
+    else:
+        covered = min(sum(compute_vector_class_areas(collection).values()), mine_area)
+        ratio = covered / mine_area
+    return {
+        "interpreted_area_m2": round(min(covered, mine_area), 2),
+        "mine_area_m2": round(mine_area, 2),
+        "interpreted_ratio": round(min(ratio, 1.0), 4),
     }
 
 

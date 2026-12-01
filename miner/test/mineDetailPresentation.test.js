@@ -5,6 +5,8 @@ import {
   buildClassificationItems,
   buildMatrixYearLabels,
   buildOriginalImageryItems,
+  buildRatioCoverageRow,
+  buildTraceabilityYears,
   changeMatrixStateNote,
   formatImagerySize,
 } from '../src/components/mineDetailPresentation.js';
@@ -163,4 +165,57 @@ test('rows without samples are distinguished from real zero change', () => {
   assert.equal(matrixRowHasSamples(data, 0), true);
   assert.equal(matrixRowHasSamples(data, 2), false);
   assert.equal(matrixRowHasSamples({ has_change_matrix: true }, 2), true, 'legacy data without areas keeps old display');
+});
+
+// 2026-12-01 真实数据：某矿 2025 年影像只盖住矿区 5.7%，页面上却写着「草地 83%」——
+// 地类占比的分母是图斑自身，必须让使用人看得到每一年到底解译了多大范围
+test('year rows say how much of the mine each year covers and only count manual revisions', () => {
+  const traceability = {
+    years: [
+      {
+        year: 2022, result_id: 11, vector_status: 'ready', feature_count: 56,
+        revisions: [
+          { revision_no: 1, action: 'manual_save', actor: 'qa' },
+          { revision_no: 0, action: 'baseline_created', actor: 'system' },
+        ],
+        coverage: { interpreted_ratio: 0.9972, mine_area_m2: 64682 },
+      },
+      {
+        year: 2025, result_id: 12, vector_status: 'ready', feature_count: 72,
+        revisions: [{ revision_no: 0, action: 'baseline_created', actor: 'system' }],
+        coverage: { interpreted_ratio: 0.0571, mine_area_m2: 64682 },
+      },
+      { year: 2020, result_id: 9, vector_status: 'vector_failed', revisions: [], coverage: null },
+    ],
+  };
+  const years = buildTraceabilityYears(traceability, 0.8);
+  assert.deepEqual(years.map((year) => year.year), [2025, 2022, 2020]);
+  assert.equal(years[0].coverage.text, '解译范围占矿区 5.7%');
+  assert.equal(years[0].coverage.warn, true);
+  assert.equal(years[0].revisionCount, 0, '自动生成的基线不算修订');
+  assert.equal(years[0].vectorStatusText, '已生成图斑');
+  assert.equal(years[1].coverage.text, '解译范围占矿区 99.7%');
+  assert.equal(years[1].coverage.warn, false);
+  assert.equal(years[1].revisionCount, 1);
+  assert.deepEqual(years[1].revisions.map((revision) => revision.action), ['人工保存', '自动生成']);
+  assert.equal(years[2].coverage, null);
+  assert.equal(years[2].vectorStatusText, '图斑生成失败');
+
+  // 历年占比表最上面的一行，年份顺序与表头一致（正序）
+  const row = buildRatioCoverageRow(traceability, 0.8);
+  assert.equal(row.label, '解译范围占矿区（%）');
+  assert.deepEqual(row.cells, ['—', '99.7', '5.7']);
+  assert.deepEqual(row.warns, [false, false, true]);
+});
+
+test('coverage reminder uses the documented default when the backend sends no threshold', () => {
+  const traceability = { years: [{ year: 2024, result_id: 1, revisions: [], coverage: { interpreted_ratio: 0.6 } }] };
+  assert.equal(buildTraceabilityYears(traceability, undefined)[0].coverage.warn, true);
+  assert.equal(buildTraceabilityYears(traceability, 0.5)[0].coverage.warn, false, '接口显式给了提醒值就按接口的算');
+  const wholeMine = { years: [{ year: 2024, revisions: [], coverage: { interpreted_ratio: 0.9999 } }] };
+  assert.equal(buildTraceabilityYears(wholeMine, 0.8)[0].coverage.text, '解译范围覆盖整个矿区');
+  assert.equal(buildRatioCoverageRow(wholeMine, 0.8).cells[0], '100');
+  // 没有任何一年算得出比例：不出这一行
+  assert.equal(buildRatioCoverageRow({ years: [{ year: 2024, revisions: [], coverage: null }] }, 0.8), null);
+  assert.deepEqual(buildTraceabilityYears(null), []);
 });

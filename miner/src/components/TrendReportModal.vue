@@ -43,6 +43,10 @@
             <div class="label">缺少两期分类占比</div>
             <div class="value">{{ report.coverage?.matrix_missing_count || 0 }}</div>
           </div>
+          <div class="summary-item" data-testid="low-coverage-card">
+            <div class="label">解译范围不足、不可比</div>
+            <div class="value warn">{{ report.coverage?.low_coverage_count || 0 }}</div>
+          </div>
           <div class="summary-item">
             <div class="label">{{ currentClassLabel }}上升数</div>
             <div class="value">{{ report.class_trends?.selected_class?.upward_count || 0 }}</div>
@@ -59,8 +63,9 @@
 
         <div class="table-title">{{ tableTitle }}</div>
         <p v-if="selectedRows.length" class="area-note">
-          未修订年份的地类面积按当期分类占比乘矿山面积估算，已修订年份取图斑面积。
-          两期影像覆盖范围不同时，请结合矿山详情中变化矩阵的共同有效面积解读。
+          地类占比以当年的解译范围（图斑覆盖的区域）为分母。某一期影像只盖住矿区一部分时，
+          两期占比不能直接比较：「解译范围占矿区」低于提醒值的行标为「不可比」，仍计入上面的上升 / 下降数，
+          请到矿山详情里核对。未修订年份的地类面积按当期分类占比乘矿山面积估算，已修订年份取图斑面积。
         </p>
         <div class="table-wrap">
           <table class="data-table">
@@ -70,6 +75,7 @@
                 <th>矿山名称</th>
                 <th>起始年份</th>
                 <th>结束年份</th>
+                <th>解译范围占矿区（起 → 止）</th>
                 <th>起始占比(%)</th>
                 <th>结束占比(%)</th>
                 <th>占比变化(百分点)</th>
@@ -80,21 +86,25 @@
               </tr>
             </thead>
             <tbody>
-              <tr v-for="row in selectedRows" :key="row.fid">
+              <tr v-for="row in selectedRows" :key="row.fid" :data-incomparable="isIncomparable(row, coverageThresholdValue) ? 'true' : 'false'">
                 <td>{{ row.fid }}</td>
                 <td>{{ row.mine_name || '-' }}</td>
                 <td>{{ row.start_year }}</td>
                 <td>{{ row.end_year }}</td>
-                <td>{{ formatNum(row.start_percent, 4) }}</td>
-                <td>{{ formatNum(row.end_percent, 4) }}</td>
-                <td :class="deltaClass(row.delta_percent)">{{ formatNum(row.delta_percent, 4) }}</td>
+                <td class="coverage-cell" :class="{ 'coverage-warn': isIncomparable(row, coverageThresholdValue) }">{{ formatCoverageCell(row) }}</td>
+                <td>{{ formatNum(row.start_percent, 2) }}</td>
+                <td>{{ formatNum(row.end_percent, 2) }}</td>
+                <td :class="deltaClass(row.delta_percent)">
+                  {{ formatNum(row.delta_percent, 2) }}
+                  <span v-if="isIncomparable(row, coverageThresholdValue)" class="tag-incomparable" data-testid="incomparable-tag">不可比</span>
+                </td>
                 <td>{{ formatAreaKm2(deriveMineAreaKm2(row)) }}</td>
                 <td>{{ formatAreaKm2(getStartAreaKm2(row)) }}</td>
                 <td>{{ formatAreaKm2(getEndAreaKm2(row)) }}</td>
                 <td :class="deltaClass(getDeltaAreaKm2(row))">{{ formatAreaKm2(getDeltaAreaKm2(row)) }}</td>
               </tr>
               <tr v-if="!selectedRows.length">
-                <td colspan="11" class="empty">{{ emptyText }}</td>
+                <td colspan="12" class="empty">{{ emptyText }}</td>
               </tr>
             </tbody>
           </table>
@@ -107,6 +117,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
 import { formatRatioClass } from './mineDetailPresentation.js';
+import { formatCoverageCell, isIncomparable, trendCoverageThreshold } from './trendCoverage.js';
 import { toFiniteOrNull } from '../utils/displayHelpers.js';
 
 const props = defineProps({
@@ -150,6 +161,8 @@ const currentClassLabel = computed(() => {
 });
 
 const selectedRows = computed(() => props.report?.tables?.selected_class_rows || []);
+// 解译范围提醒值：后端按配置下发，没给时用默认值
+const coverageThresholdValue = computed(() => trendCoverageThreshold(props.report));
 
 const directionLabel = computed(() => {
   const direction = props.report?.filters?.direction || selectedDirection.value;
@@ -159,7 +172,7 @@ const directionLabel = computed(() => {
   return '全部';
 });
 
-const tableTitle = computed(() => `${currentClassLabel.value}占比${directionLabel.value} FID 明细`);
+const tableTitle = computed(() => `${currentClassLabel.value}占比${directionLabel.value}的矿山明细`);
 
 const emptyText = computed(() => {
   if (!props.report) return '暂无统计结果';
@@ -185,15 +198,15 @@ const emitExport = () => {
 // null/undefined/'' 表示缺失，Number(null) 会变成 0，须先排除
 const toFinite = toFiniteOrNull;
 
-const formatNum = (v, digits = 2) => {
-  const n = toFinite(v);
-  return n !== null ? n.toFixed(digits) : '-';
-};
-
 const deltaClass = (v) => {
   const n = toFinite(v);
   if (n === null) return '';
   return n > 0 ? 'upward' : (n < 0 ? 'downward' : '');
+};
+
+const formatNum = (v, digits = 2) => {
+  const n = toFinite(v);
+  return n !== null ? n.toFixed(digits) : '-';
 };
 
 const deriveMineAreaKm2 = (row) => {
@@ -340,6 +353,10 @@ const formatAreaKm2 = (v) => {
   font-size: 16px;
 }
 
+.summary-item .value.warn {
+  color: #e5a24a;
+}
+
 .label {
   color: #8da3b6;
   font-size: 12px;
@@ -373,7 +390,26 @@ const formatAreaKm2 = (v) => {
 .data-table {
   width: 100%;
   border-collapse: collapse;
-  min-width: 1120px;
+  min-width: 1240px;
+}
+
+/* 某一期影像只盖住矿区一部分：这一行的升降不可比 */
+.data-table .coverage-cell {
+  white-space: nowrap;
+}
+
+.data-table .coverage-warn,
+.tag-incomparable {
+  color: #e5a24a;
+  font-weight: 600;
+}
+
+.tag-incomparable {
+  margin-left: 6px;
+  padding: 1px 6px;
+  border: 1px solid rgba(229, 162, 74, 0.6);
+  border-radius: 4px;
+  font-size: 11px;
 }
 
 .data-table th,

@@ -19,7 +19,7 @@
           </div>
 
           <div class="source-badge" v-if="selectedTab === 'Change Matrix' || selectedTab === 'Classification'">
-            Source: {{ getMatrixSourceText() }}
+            数据来源：{{ getMatrixSourceText() }}
           </div>
 
           <div class="tabs">
@@ -86,8 +86,9 @@
                 <div v-for="row in traceabilityYears" :key="row.key" class="trace-year-card">
                   <div class="trace-year-head">
                     <strong>{{ row.year ?? '未知年份' }}</strong>
-                    <span class="trace-meta">图斑 {{ row.featureCount }} 个 · {{ row.vectorStatus === 'ready' ? '矢量就绪' : (row.vectorStatus || '状态未知') }} · 修订 {{ row.revisionCount }} 次</span>
+                    <span class="trace-meta">图斑 {{ row.featureCount }} 个 · {{ row.vectorStatusText }}<template v-if="row.revisionCount"> · 修订 {{ row.revisionCount }} 次</template></span>
                   </div>
+                  <div v-if="row.coverage" class="trace-coverage" :data-warn="row.coverage.warn ? 'true' : 'false'">{{ row.coverage.text }}</div>
                   <div class="trace-images">
                     <div class="trace-img-box">
                       <img v-if="row.resultImage" :src="row.resultImage" class="trace-img" :alt="`${row.year} 成果`" />
@@ -111,7 +112,7 @@
                 </div>
               </div>
               <div v-if="ratioSeriesRows.length" class="ratio-series">
-                <div class="ratio-series-title">历年地类占比（%）</div>
+                <div class="ratio-series-title">历年地类占比（占当年解译范围，%）</div>
                 <table class="ratio-table">
                   <thead>
                     <tr>
@@ -120,6 +121,10 @@
                     </tr>
                   </thead>
                   <tbody>
+                    <tr v-if="ratioCoverageRow" class="ratio-coverage-row">
+                      <td class="row-label">{{ ratioCoverageRow.label }}</td>
+                      <td v-for="(cell, i) in ratioCoverageRow.cells" :key="i" class="coverage-cell" :data-warn="ratioCoverageRow.warns[i] ? 'true' : 'false'">{{ cell }}</td>
+                    </tr>
                     <tr v-for="row in ratioSeriesRows" :key="row.name">
                       <td class="row-label">{{ row.label }}</td>
                       <td v-for="(val, i) in row.values" :key="i">{{ formatFixedOrDash(val, 1) }}</td>
@@ -228,6 +233,7 @@ import {
   buildClassificationItems,
   buildMatrixCoverage,
   buildMatrixYearLabels,
+  buildRatioCoverageRow,
   matrixRowHasSamples,
   buildOriginalImageryItems,
   buildRatioSeriesRows,
@@ -313,8 +319,11 @@ const trendDirectionLabel = (value) => TREND_DIRECTION_LABELS[value] || value ||
 const classificationItems = computed(() => buildClassificationItems(props.changeMatrixData));
 const matrixYearLabels = computed(() => buildMatrixYearLabels(props.changeMatrixData));
 const originalImageryItems = computed(() => buildOriginalImageryItems(props.originalImageryData));
-const traceabilityYears = computed(() => buildTraceabilityYears(props.traceabilityData));
+// 提醒阈值随变化矩阵数据一起下发（同一份配置）；各年的解译范围按它标出盖不住矿区的年份
+const coverageWarnRatio = computed(() => props.changeMatrixData?.coverage_warn_ratio);
+const traceabilityYears = computed(() => buildTraceabilityYears(props.traceabilityData, coverageWarnRatio.value));
 const ratioSeriesRows = computed(() => buildRatioSeriesRows(props.traceabilityData));
+const ratioCoverageRow = computed(() => buildRatioCoverageRow(props.traceabilityData, coverageWarnRatio.value));
 // 变化矩阵相对当前有效成果的状态（2026-11-24）：重算中 / 有一期为空 / 无法计算时给出说明，
 // 不再"文件里是什么就显示什么"
 const matrixState = computed(() => changeMatrixStateNote(props.traceabilityData, props.changeMatrixData));
@@ -663,6 +672,17 @@ watch(() => [props.visible, props.loading, props.selectedTab, props.indicesData]
 .trace-year-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px; }
 .trace-meta { font-size: 12px; color: #8da3b6; }
 
+/* 这一年图斑盖住矿区的比例；盖不住时提醒——地类占比只描述盖住的那一部分 */
+.trace-coverage {
+  margin: -2px 0 8px;
+  font-size: 12px;
+  color: #8da3b6;
+}
+.trace-coverage[data-warn="true"] {
+  color: #e5a24a;
+  font-weight: 600;
+}
+
 .trace-images { display: flex; gap: 10px; }
 .trace-img-box { flex: 1; min-width: 0; position: relative; }
 .trace-img { width: 100%; border-radius: 6px; display: block; }
@@ -686,7 +706,9 @@ watch(() => [props.visible, props.loading, props.selectedTab, props.indicesData]
 .ratio-series-title { font-size: 13px; color: #4ecdc4; margin-bottom: 6px; }
 .ratio-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .ratio-table th, .ratio-table td { border: 1px solid rgba(255, 255, 255, 0.06); padding: 4px 8px; text-align: center; color: #cfe3de; }
-.ratio-table .row-label { color: #8da3b6; text-align: left; }
+.ratio-table .row-label { color: #8da3b6; text-align: left; white-space: nowrap; }
+.ratio-table .ratio-coverage-row td { background: rgba(255, 255, 255, 0.04); }
+.ratio-table .coverage-cell[data-warn="true"] { color: #e5a24a; font-weight: 600; }
 
 .original-imagery-container {
   margin-top: 10px;

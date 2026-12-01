@@ -4,18 +4,19 @@ import math
 import os
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from sqlalchemy.orm import load_only
 
 from applications.models.inference_job import InferenceJob
-from applications.models.project import Project
+from applications.models.project import Project, ProjectMineBinding
 from applications.models.project_spatial import ProjectSpatialResource
 from applications.project_hub.classification_stats import (
     effective_result_refs_by_project,
     load_revision_stats_by_ref,
 )
-from applications.project_hub.spatial_service import sanitize_public_geojson_value
+from applications.project_hub.spatial_service import resolve_mine_name, sanitize_public_geojson_value
 from applications.project_hub.spatial_state import serialize_project_spatial_state
 from applications.project_hub.spatial_storage import get_storage_root, resolve_storage_path
 from applications.common.utils.utc_time import to_utc_z
@@ -123,7 +124,57 @@ def get_project_geojson_with_source(project_id):
     if payload.get("type") != "FeatureCollection" or not isinstance(payload.get("features"), list):
         raise ValueError("项目矿山数据格式错误")
     source = {"resource_id": resource.id, "version": resource.version}
-    return sanitize_public_geojson_value(payload), source
+    payload = sanitize_public_geojson_value(payload)
+    _attach_mine_names(project_id, payload)
+    return payload, source
+
+
+def _feature_fid(properties):
+    try:
+        return int(properties.get("FID_1", properties.get("FID", properties.get("id"))))
+    except (TypeError, ValueError):
+        return None
+
+
+def _attach_mine_names(project_id, payload):
+    """给每个矿山要素补上 mine_name：登记时的名称快照优先，其次按属性里的名称字段解析。
+
+    界面、搜索、趋势表、导出都从 mine_name 取名。UI 导入的矿山文件 Name 列为空时，
+    快照与 mine_name 都是空的，全项目的矿山只剩「矿山 424」这样的编号——这里在
+    读出矿山要素时统一补齐，存量项目不必重新导入。"""
+    snapshots = {
+        fid: name
+        for fid, name in ProjectMineBinding.query.filter_by(project_id=project_id)
+        .with_entities(ProjectMineBinding.mine_fid, ProjectMineBinding.mine_name_snapshot)
+        .all()
+        if name
+    }
+    for feature in payload.get("features") or []:
+        properties = feature.get("properties")
+        if not isinstance(properties, dict):
+            continue
+        name = resolve_mine_name(properties, snapshots.get(_feature_fid(properties)))
+        if name:
+            properties["mine_name"] = name
+
+
+def unresolved_mine_names(project_id, fids):
+    """给名称快照为空的矿山补名称（{mine_fid: 名称}）：从矿山要素属性里解析。"""
+    wanted = set(fids)
+    if not wanted:
+        return {}
+    try:
+        features = get_project_geojson(project_id).get("features") or []
+    except ValueError:
+        return {}
+    names = {}
+    for feature in features:
+        properties = feature.get("properties") or {}
+        if _feature_fid(properties) in wanted:
+            name = resolve_mine_name(properties)
+            if name:
+                names[_feature_fid(properties)] = name
+    return names
 
 
 def get_project_geojson(project_id):
@@ -500,7 +551,7 @@ def _build_trend_report_summary(project_id, class_name, direction):
             except (TypeError, ValueError):
                 area = None
         mine_meta[fid] = {
-            "name": str(properties.get("Name") or properties.get("mine_name") or f"FID {fid}"),
+            "name": str(properties.get("mine_name") or properties.get("Name") or f"FID {fid}"),
             "area_m2": area,
         }
 
@@ -512,11 +563,22 @@ def _build_trend_report_summary(project_id, class_name, direction):
 
     rows = []
     ready = 0
+    low_coverage = 0
     available_classes = set()
     counts = {"upward": 0, "downward": 0, "stable": 0}
     selected_direction = {"up": "upward", "down": "downward"}.get(direction, direction)
+    coverage_warn_ratio = _coverage_warn_ratio()
     # 各矿山"同年有效成果"引用：一次轻量查询（五列），逐矿山判断端点年份是否修订过
     refs_by_fid = effective_result_refs_by_project(project_id)
+    # 有两期以上有效成果的矿山都可能要读矩阵里的覆盖统计（端点年份的解译范围优先取它）
+    matrix_paths = {}
+    if output_root is not None:
+        matrix_paths = {
+            fid: output_root / "change_matrix" / f"{fid}.json"
+            for fid, by_year in refs_by_fid.items()
+            if len(by_year) >= 2
+        }
+    matrix_coverage = _read_matrix_coverage(matrix_paths)
     for binding in project.mines:
         fid = binding.mine_fid
         doc = None
@@ -548,6 +610,7 @@ def _build_trend_report_summary(project_id, class_name, direction):
         # （删到只剩一个小水体面 → 整矿皆水）。
         # - 未修订年份：推理占比，面积 = 占比 × 矿山面积（有效像元近似铺满矿界）；
         # - 修订年份：该修订自己的派生统计——审校占比 + 图斑绝对面积。
+        # 第三个元素是该端点的修订统计（未修订年份为 None），用来给出解译范围
         endpoints = []
         mine_refs = refs_by_fid.get(fid) or {}
         for year in (start_year, end_year):
@@ -564,7 +627,7 @@ def _build_trend_report_summary(project_id, class_name, direction):
                     break
                 if not math.isfinite(percent) or not 0 <= percent <= 100:
                     break
-                endpoints.append((percent, estimated_area_km2(percent)))
+                endpoints.append((percent, estimated_area_km2(percent), None))
                 continue
             stats = load_revision_stats_by_ref(project_id, ref)
             if stats is None:
@@ -573,13 +636,23 @@ def _build_trend_report_summary(project_id, class_name, direction):
             endpoints.append((
                 float((stats.get("percent") or {}).get(class_name, 0.0)),
                 round(float((stats.get("area_m2") or {}).get(class_name, 0.0)) / 1e6, 6),
+                stats,
             ))
         available_classes.update(doc.get("class_names") or [])
         if len(endpoints) < 2:
             continue
         ready += 1
-        start_percent, start_area = endpoints[0]
-        end_percent, end_area = endpoints[1]
+        start_percent, start_area, start_stats = endpoints[0]
+        end_percent, end_area, end_stats = endpoints[1]
+        # 解译范围：某一期影像只盖住矿区一角时，两期占比各自描述的是不同范围的
+        # 地物，升降没有意义——把两端盖住矿区的比例给出来，让表里看得见
+        coverage = matrix_coverage.get(fid)
+        start_coverage = _endpoint_coverage_ratio(start_year, start_stats, mine_area_m2, coverage)
+        end_coverage = _endpoint_coverage_ratio(end_year, end_stats, mine_area_m2, coverage)
+        # 有一个端点已知盖不住矿区，这行的升降就不可靠；另一端无从得知不影响这个判断
+        known_coverage = [value for value in (start_coverage, end_coverage) if value is not None]
+        if coverage_warn_ratio is not None and known_coverage and min(known_coverage) < coverage_warn_ratio:
+            low_coverage += 1
         delta_percent = end_percent - start_percent
         if delta_percent > 0.5:
             trend = "upward"
@@ -607,6 +680,8 @@ def _build_trend_report_summary(project_id, class_name, direction):
                     if start_area is not None and end_area is not None
                     else None
                 ),
+                "start_coverage_ratio": start_coverage,
+                "end_coverage_ratio": end_coverage,
             }
         )
 
@@ -618,7 +693,9 @@ def _build_trend_report_summary(project_id, class_name, direction):
         "coverage": {
             "matrix_ready_count": ready,
             "matrix_missing_count": fid_count - ready,
+            "low_coverage_count": low_coverage,
         },
+        "coverage_warn_ratio": coverage_warn_ratio,
         "class_trends": {
             "selected_class": {f"{trend}_count": count for trend, count in counts.items()}
         },
@@ -626,6 +703,45 @@ def _build_trend_report_summary(project_id, class_name, direction):
         "filters": {"class_name": class_name, "direction": direction},
         "tables": {"selected_class_rows": rows},
     }
+
+
+def _read_matrix_coverage(paths_by_fid):
+    """并发读取各矿变化矩阵文件里的覆盖统计（{fid: coverage 或 None}）。
+
+    每个文件只有一两 KB，但生产后端跑在 Docker Desktop 的宿主目录挂载上，串行打开一个
+    约 11 毫秒，565 座矿要 6 秒；读文件不占 GIL，放进线程池并发即可。
+    """
+    if not paths_by_fid:
+        return {}
+
+    def load(item):
+        fid, path = item
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return fid, None
+        coverage = payload.get("coverage") if isinstance(payload, dict) else None
+        return fid, coverage if isinstance(coverage, dict) else None
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        return dict(pool.map(load, paths_by_fid.items()))
+
+
+def _endpoint_coverage_ratio(year, stats, mine_area_m2, coverage):
+    """趋势表端点年份的解译范围（图斑盖住矿区的比例）；给不出时为 None。
+
+    有该矿变化矩阵的覆盖统计就用它——与矿山详情「变化矩阵」页签的「某年有效覆盖」
+    是同一个数；矩阵不涉及的修订年份按图斑面积合计估算（图斑之间的重叠与越界
+    会让它略偏大，封顶 1）；未修订年份又没有矩阵时无从得知，不猜。
+    """
+    coverage = coverage or {}
+    for prefix in ("old", "new"):
+        if coverage.get(f"{prefix}_year") == year and coverage.get(f"{prefix}_valid_ratio") is not None:
+            return coverage[f"{prefix}_valid_ratio"]
+    if stats is None or not mine_area_m2:
+        return None
+    interpreted = sum((stats.get("area_m2") or {}).values())
+    return round(min(interpreted / mine_area_m2, 1.0), 4)
 
 
 def get_project_change_matrix(project_id, fid):

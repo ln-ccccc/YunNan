@@ -322,6 +322,61 @@ class TestProjectSpatialState(unittest.TestCase):
             self.assertEqual(project.mines[0].mine_name_snapshot, "Mine A")
             self.assertTrue(os.path.isfile(os.path.join(temp_dir, resource.normalized_path)))
 
+    def test_mine_name_comes_from_the_first_field_that_has_a_value(self):
+        """2026-12-01 真实数据：UI 导入的矿山文件 Name 列为空、名称在 GGKSMC——登记快照
+        与页面上的 mine_name 都是空的，全项目的矿山都叫「矿山 424」，按名称也搜不到。"""
+        from applications.project_hub.parcel_summary import build_parcel_summary
+        from applications.project_hub.project_map import get_project_geojson, search_project_mines
+        from applications.project_hub.spatial_service import (
+            import_mine_vector,
+            preview_mine_vector,
+            resolve_mine_name,
+        )
+
+        payload = {
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "properties": {"FID_1": 424, "Name": None, "GGKSMC": "大理市某石灰岩矿", "SBKSMC": "某公司"},
+                "geometry": {
+                    "type": "Polygon",
+                    "coordinates": [[[102.0, 25.0], [102.1, 25.0], [102.1, 25.1], [102.0, 25.0]]],
+                },
+            }],
+        }
+        preview = preview_mine_vector("dali.geojson", json.dumps(payload))
+        self.assertEqual(preview["suggested_mapping"]["name"], "GGKSMC")
+        # 给定的值（字段映射或登记快照）优先，其次按候选字段顺序取第一个非空值；不区分大小写
+        self.assertEqual(resolve_mine_name({"Name": None, "GGKSMC": "甲矿", "mine_name": "乙矿"}), "乙矿")
+        self.assertEqual(resolve_mine_name({"Name": None, "GGKSMC": "甲矿"}, "快照名"), "快照名")
+        self.assertEqual(resolve_mine_name({"name": None, "NAME": "丙矿"}), "丙矿")
+        self.assertIsNone(resolve_mine_name({"Name": None, "GGKSMC": ""}))
+
+        created = create_project({"name": "Dali", "region": "大理州"})
+        previous_root = os.environ.get("PROJECT_STORAGE_ROOT")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            os.environ["PROJECT_STORAGE_ROOT"] = temp_dir
+            try:
+                import_mine_vector(created["id"], "dali.geojson", json.dumps(payload))
+                project = Project.query.get(created["id"])
+                self.assertEqual(project.mines[0].mine_name_snapshot, "大理市某石灰岩矿")
+
+                # 存量项目：登记时的快照就是空的，读矿山要素时补齐，不必重新导入
+                project.mines[0].mine_name_snapshot = None
+                db.session.commit()
+                feature = get_project_geojson(created["id"])["features"][0]
+                self.assertEqual(feature["properties"]["mine_name"], "大理市某石灰岩矿")
+                found = search_project_mines(created["id"], "石灰岩")
+                self.assertEqual(found["properties"]["FID_1"], 424)
+                self.assertEqual(
+                    build_parcel_summary(created["id"])["items"][0]["mine_name"], "大理市某石灰岩矿"
+                )
+            finally:
+                if previous_root is None:
+                    os.environ.pop("PROJECT_STORAGE_ROOT", None)
+                else:
+                    os.environ["PROJECT_STORAGE_ROOT"] = previous_root
+
     def test_custom_mine_fid_mapping_is_available_to_automatic_export(self):
         from applications.project_hub.service import create_export
         from applications.project_hub.spatial_service import import_mine_vector

@@ -562,7 +562,10 @@ class TestProjectStatsAreaAggregation(unittest.TestCase):
                 report = get_project_trend_report(pid, None, class_name="bareground", direction="all")
                 self.assertTrue(report["available"])
                 self.assertEqual(report["mine_total"], 3)
-                self.assertEqual(report["coverage"], {"matrix_ready_count": 2, "matrix_missing_count": 1})
+                self.assertEqual(
+                    report["coverage"],
+                    {"matrix_ready_count": 2, "matrix_missing_count": 1, "low_coverage_count": 0},
+                )
                 self.assertEqual(
                     report["class_trends"]["selected_class"],
                     {"upward_count": 1, "downward_count": 1, "stable_count": 0},

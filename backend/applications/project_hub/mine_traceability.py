@@ -31,11 +31,13 @@ from applications.project_hub.classification_stats import (
     MATRIX_STATE_PENDING,
     _AREA_SOURCE_INFERENCE,
     _AREA_SOURCE_REVISED,
+    _result_roi_geometry,
     effective_result_refs_by_project,
     evaluate_change_matrix_state,
     request_change_matrix_rebuild,
     resolve_result_stats,
     select_effective_result_refs,
+    vector_coverage,
 )
 from applications.project_hub.project_map import (
     list_project_original_imagery,
@@ -124,6 +126,13 @@ def _years_payload(project, fid_value):
             "class_ratio_percent": class_ratio,
             # 逐年份标注口径：修订年份 vector_shoelace，其余 inference_mask
             "class_ratio_area_source": area_source,
+            # 解译范围盖住矿区的比例：占比的分母是图斑自身，影像只盖住矿区一角时
+            # 占比描述的只是那一角，必须让使用人看得到这一年到底解译了多大范围
+            "coverage": vector_coverage(
+                result.current_feature_collection_json if manual
+                else (result.auto_feature_collection_json or result.current_feature_collection_json),
+                _result_roi_geometry(result),
+            ),
             "revisions": [
                 {
                     "revision_no": audit.revision_no,

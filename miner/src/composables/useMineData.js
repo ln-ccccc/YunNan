@@ -1,7 +1,8 @@
 import { ref, unref } from 'vue';
 import axios from 'axios';
 import { saveBlobAsFile } from '../utils/blobDownload.js';
-import { buildCsv, extractErrorMessage } from '../utils/displayHelpers.js';
+import { buildCsv, extractErrorMessage, toFiniteOrNull } from '../utils/displayHelpers.js';
+import { isIncomparable, trendCoverageThreshold } from '../components/trendCoverage.js';
 
 const rawMinerApiBase = import.meta.env?.VITE_MINER_API_BASE_URL;
 const MINER_API_BASE_URL = rawMinerApiBase ? String(rawMinerApiBase).replace(/\/$/, '') : '';
@@ -377,9 +378,18 @@ export function useMineData(projectId) {
 
   const exportTrendReport = async () => {
     const rows = trendReport.value?.tables?.selected_class_rows || [];
-    const header = ['FID', 'MineName', 'StartYear', 'EndYear', 'StartPercent', 'EndPercent', 'DeltaPercent', 'StartAreaKm2', 'EndAreaKm2', 'DeltaAreaKm2'];
+    const report = trendReport.value || {};
+    const threshold = trendCoverageThreshold(report);
+    const coveragePercent = (value) => {
+      const ratio = toFiniteOrNull(value);
+      return ratio === null ? '' : (ratio * 100).toFixed(1);
+    };
+    // 解译范围两列 + 是否可比：某一期只盖住矿区一部分时，导出的升降与页面上一样要带着这个标记
+    const header = ['FID', 'MineName', 'StartYear', 'EndYear', 'StartCoveragePercent', 'EndCoveragePercent', 'Comparable', 'StartPercent', 'EndPercent', 'DeltaPercent', 'StartAreaKm2', 'EndAreaKm2', 'DeltaAreaKm2'];
     const lines = rows.map((r) => [
       r.fid, r.mine_name, r.start_year, r.end_year,
+      coveragePercent(r.start_coverage_ratio), coveragePercent(r.end_coverage_ratio),
+      isIncomparable(r, threshold) ? '否' : '是',
       r.start_percent, r.end_percent, r.delta_percent,
       r.start_area_km2, r.end_area_km2, r.delta_area_km2,
     ]);

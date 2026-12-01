@@ -83,11 +83,37 @@ export function buildOriginalImageryItems(originalImageryData) {
   }));
 }
 
+const RATIO_CLASS_LABELS = {
+  grassland: '草地', forest: '林地', building: '建筑', road: '道路', bareground: '裸地', water: '水体',
+};
+
+// 解译范围低于矿区面积的多少时提示「这一年的占比不能代表整个矿区」。后端可用
+// CHANGE_MATRIX_COVERAGE_WARN_RATIO 配置（生产编排默认 0.8）；接口没给时按同一个默认值
+export const DEFAULT_COVERAGE_WARN_RATIO = 0.8;
+
+const REVISION_ACTION_LABELS = {
+  manual_save: '人工保存',
+  baseline_created: '自动生成',
+};
+
+// 图斑状态给使用人看的说法（接口值是内部状态名）
+const VECTOR_STATUS_LABELS = {
+  ready: '已生成图斑',
+  ready_empty: '没有图斑',
+  vector_failed: '图斑生成失败',
+};
+
+export function formatRatioClass(name) {
+  return RATIO_CLASS_LABELS[name] || name || '';
+}
+
 /**
  * 溯源面板构建（M3）：traceability 聚合 → 渲染行。
  * 历年成果行（图 URL + 占比 + 图斑数）按年倒序；占比序列与修订行随年份挂接。
+ * 每年带 coverage（这一年图斑盖住矿区的比例）：地类占比的分母是图斑自身，影像只盖住
+ * 矿区一角时占比看着正常、描述的却只是那一角（2026-12-01）。
  */
-export function buildTraceabilityYears(traceability) {
+export function buildTraceabilityYears(traceability, coverageWarnRatio) {
   const years = traceability?.years;
   if (!Array.isArray(years)) return [];
   return [...years]
@@ -97,6 +123,7 @@ export function buildTraceabilityYears(traceability) {
       year: entry.year ?? null,
       resultId: entry.result_id ?? null,
       vectorStatus: entry.vector_status ?? null,
+      vectorStatusText: VECTOR_STATUS_LABELS[entry.vector_status] || '状态未知',
       featureCount: entry.feature_count ?? 0,
       resultImage: entry.result_image_url || null,
       sourceImage: entry.source_image_url || null,
@@ -104,23 +131,55 @@ export function buildTraceabilityYears(traceability) {
       topClass: entry.class_ratio_percent
         ? Object.entries(entry.class_ratio_percent).sort((a, b) => b[1] - a[1])[0]?.[0] || null
         : null,
-      revisionCount: Array.isArray(entry.revisions) ? entry.revisions.length : 0,
+      // 修订次数只数人工保存的版本；基线那条是系统自动生成的，不算修订
+      revisionCount: (entry.revisions || []).filter((r) => Number(r.revision_no) > 0).length,
       revisions: (entry.revisions || []).map((r) => ({
         key: `${entry.year}-${r.revision_no}-${r.created_at || ''}`,
         label: `v${r.revision_no}`,
-        action: r.action || '',
+        action: REVISION_ACTION_LABELS[r.action] || r.action || '',
         actor: r.actor || '',
         time: r.created_at || '',
       })),
+      coverage: describeYearCoverage(entry.coverage, coverageWarnRatio),
     }));
 }
 
-const RATIO_CLASS_LABELS = {
-  grassland: '草地', forest: '林地', building: '建筑', road: '道路', bareground: '裸地', water: '水体',
+const finiteOrNull = (value) => {
+  if (value === null || value === undefined || value === '') return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? num : null;
 };
 
-export function formatRatioClass(name) {
-  return RATIO_CLASS_LABELS[name] || name || '';
+export function coverageThreshold(value) {
+  const num = finiteOrNull(value);
+  return num !== null && num > 0 && num <= 1 ? num : DEFAULT_COVERAGE_WARN_RATIO;
+}
+
+/** 某一年「图斑盖住矿区的比例」的展示：{ ratio, text, short, warn }；后端给不出比例时为 null。 */
+export function describeYearCoverage(coverage, coverageWarnRatio) {
+  const ratio = finiteOrNull(coverage?.interpreted_ratio);
+  if (ratio === null) return null;
+  const whole = ratio >= 0.9995;  // 比例保留 4 位小数，1.0 即封顶的「整个矿区」
+  return {
+    ratio,
+    warn: !whole && ratio < coverageThreshold(coverageWarnRatio),
+    text: whole ? '解译范围覆盖整个矿区' : `解译范围占矿区 ${(ratio * 100).toFixed(1)}%`,
+    short: whole ? '100' : (ratio * 100).toFixed(1),
+  };
+}
+
+/**
+ * 历年地类占比表最上面的一行「解译范围占矿区（%）」，年份顺序与表头一致（正序）。
+ * 没有任何一年算得出比例时返回 null。
+ */
+export function buildRatioCoverageRow(traceability, coverageWarnRatio) {
+  const ascending = buildTraceabilityYears(traceability, coverageWarnRatio).reverse();
+  if (!ascending.length || !ascending.some((year) => year.coverage)) return null;
+  return {
+    label: '解译范围占矿区（%）',
+    cells: ascending.map((year) => (year.coverage ? year.coverage.short : '—')),
+    warns: ascending.map((year) => Boolean(year.coverage?.warn)),
+  };
 }
 
 /**
@@ -139,12 +198,6 @@ export function changeMatrixStateNote(traceability, changeMatrixData) {
   const showsStaleMatrix = state === 'pending' && Boolean(changeMatrixData?.has_change_matrix);
   return { state, note: showsStaleMatrix ? `${note}。下表是重算前的内容，仅供参考。` : note };
 }
-
-const finiteOrNull = (value) => {
-  if (value === null || value === undefined || value === '') return null;
-  const num = Number(value);
-  return Number.isFinite(num) ? num : null;
-};
 
 export function formatAreaM2(value) {
   const num = finiteOrNull(value);

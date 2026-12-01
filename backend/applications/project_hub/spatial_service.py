@@ -72,11 +72,48 @@ def _content_bytes(content):
     return raw
 
 
-def _suggest_fields(field_names):
+def _plain_field_text(value):
+    if value is None or isinstance(value, (dict, list)):
+        return ""
+    return str(value).strip()
+
+
+def resolve_mine_name(properties, preferred=None):
+    """矿山名称：优先用给定的值（登记时的字段映射或名称快照），其次按候选字段顺序
+    取第一个非空值；都没有返回 None。
+
+    云南矿山数据的 Name 列常为空，真正的名称在 GGKSMC / SBKSMC / ZLKSMC。只按
+    「字段在不在」取会取到空的 Name——2026-12-01 真实数据：项目 85 的矿山在所有
+    页面上都叫「矿山 424」，按名称也搜不到。
+    """
+    grouped = {}
+    for key, value in (properties or {}).items():
+        grouped.setdefault(str(key).casefold(), []).append(value)
+    candidates = [preferred]
+    for field in FIELD_CANDIDATES["name"]:
+        candidates.extend(grouped.get(field.casefold(), ()))
+    for value in candidates:
+        text = _plain_field_text(value)
+        if text:
+            return text
+    return None
+
+
+def _suggest_fields(field_names, features=()):
     lookup = {name.casefold(): name for name in field_names}
+    filled = set()
+    for feature in features:
+        for name, value in (feature.get("properties") or {}).items():
+            if _plain_field_text(value):
+                filled.add(str(name).casefold())
     result = {}
     for target, candidates in FIELD_CANDIDATES.items():
-        result[target] = next((lookup[item.casefold()] for item in candidates if item.casefold() in lookup), None)
+        present = [lookup[item.casefold()] for item in candidates if item.casefold() in lookup]
+        # 同一组候选里先取有值的：Name 列常为空，真正的名称在 GGKSMC
+        result[target] = next(
+            (name for name in present if name.casefold() in filled),
+            present[0] if present else None,
+        )
     return result
 
 
@@ -208,7 +245,7 @@ def _suggested_fid_validation(features, fid_field):
 
 def preview_mine_vector(filename, content):
     extracted = _extract_vector(filename, content)
-    suggested_mapping = _suggest_fields(extracted["field_names"])
+    suggested_mapping = _suggest_fields(extracted["field_names"], extracted["features"])
     return {
         "filename": Path(filename).name,
         "source_format": "kml" if extracted["extension"] == ".kml" else "geojson",
@@ -282,7 +319,7 @@ def _binding_rows(features, mapping):
         rows.append(
             ProjectMineBinding(
                 mine_fid=fid,
-                mine_name_snapshot=str(_mapped_value(properties, mapping, "name") or "").strip() or None,
+                mine_name_snapshot=resolve_mine_name(properties, _mapped_value(properties, mapping, "name")),
                 city_snapshot=str(_mapped_value(properties, mapping, "region") or "").strip() or None,
                 area_snapshot=area,
                 status_snapshot=str(_mapped_value(properties, mapping, "status") or "").strip() or None,
@@ -337,7 +374,7 @@ def import_mine_vector(project_id, filename, content, field_mapping=None, actor=
     project = _editable_project(project_id)
 
     extracted = _extract_vector(filename, content)
-    suggested = _suggest_fields(extracted["field_names"])
+    suggested = _suggest_fields(extracted["field_names"], extracted["features"])
     mapping = {**suggested, **(field_mapping or {})}
     valid_fields = set(extracted["field_names"])
     for target, field_name in mapping.items():

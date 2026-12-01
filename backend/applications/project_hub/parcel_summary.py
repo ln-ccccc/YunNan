@@ -37,6 +37,13 @@ def build_parcel_summary(project_id, page=1, limit=50, fid_filter=None):
     start = max(0, (page - 1) * limit)
     rows = bindings[start:start + limit]
 
+    # 名称快照为空的矿山（Name 列为空的矿山文件）从矿山要素属性里补名称
+    from applications.project_hub.project_map import unresolved_mine_names
+
+    names = unresolved_mine_names(
+        project.id, [binding.mine_fid for binding in rows if not binding.mine_name_snapshot]
+    )
+
     # 图斑统计：每 (fid, year) 取最新成果（同年多任务去重），一次查询内存聚合
     latest = {}
     results = (
@@ -81,7 +88,7 @@ def build_parcel_summary(project_id, page=1, limit=50, fid_filter=None):
         }
         items.append({
             "mine_fid": binding.mine_fid,
-            "mine_name": binding.mine_name_snapshot,
+            "mine_name": binding.mine_name_snapshot or names.get(binding.mine_fid),
             "city": binding.city_snapshot,
             "status": binding.status_snapshot,
             "feature_count": stat["feature_total"],
