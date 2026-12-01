@@ -497,8 +497,10 @@ def project_basemap_register_api(project_id):
     try:
         payload = request.json or {}
         min_zoom = _request_zoom(payload.get("min_zoom"), 8)
-        max_zoom = _request_zoom(payload.get("max_zoom"), 15)
-        if min_zoom is None or max_zoom is None:
+        # max_zoom 不传时由服务层按影像原生分辨率决定（原先默认 15 级，高清底图的清晰度被丢掉）
+        max_zoom_given = payload.get("max_zoom") is not None
+        max_zoom = _request_zoom(payload.get("max_zoom"), None) if max_zoom_given else None
+        if min_zoom is None or (max_zoom_given and max_zoom is None):
             return fail_api(msg="min_zoom/max_zoom 必须是整数", status=422)
         return success_api(
             data=register_basemap(

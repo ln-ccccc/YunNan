@@ -565,6 +565,14 @@ class TestProjectSpatialState(unittest.TestCase):
                 result = register_basemap(project.id, "incoming/kunming.tif", 8, 15)
                 self.assertEqual(result["resource"]["status"], "pending")
                 self.assertEqual(result["job"]["status"], "queued")
+                # 候选带地面分辨率与原生层级（10×10 像素覆盖 0.5°，约 5 公里/像素 → 5 级）
+                self.assertGreater(candidates[0]["ground_resolution_m"], 4000)
+                self.assertEqual(candidates[0]["native_zoom"], 5)
+                # 不传 max_zoom：按原生分辨率切，且不低于 min_zoom（原先写死 15 级）
+                native = register_basemap(project.id, "incoming/kunming.tif", 8)
+                self.assertEqual(native["resource"]["max_zoom"], 8)
+                with self.assertRaises(ValueError):
+                    register_basemap(project.id, "incoming/kunming.tif", 12, 8)
                 with self.assertRaisesRegex(ValueError, "incoming"):
                     register_basemap(project.id, "../outside.tif", 8, 15)
             finally:
@@ -572,6 +580,38 @@ class TestProjectSpatialState(unittest.TestCase):
                     os.environ.pop("PROJECT_STORAGE_ROOT", None)
                 else:
                     os.environ["PROJECT_STORAGE_ROOT"] = previous_root
+
+    def test_tile_zoom_follows_native_resolution(self):
+        """2026-12-01 使用人视角审视：切片层级按影像原生分辨率决定。
+
+        原先前端与接口都写死切到 15 级（约 4.8 米/像素）：生产的 Level 15 底图刚好够，
+        但换成 0.5 米正射影像，高清就被直接丢掉。"""
+        import math
+
+        from applications.project_hub.spatial_service import ground_resolution_m, native_tile_zoom
+
+        latitude = 25.6415
+        scale = math.cos(math.radians(latitude))
+        # 生产 Level 15 底图：Web 墨卡托 4.777 米/像素（bounds 已统一成经纬度）
+        level15 = {
+            "crs": "EPSG:3857", "geographic": False, "pixel_size": 4.77731427,
+            "bounds": [100.3396, 25.6406, 100.3438, 25.6430],
+        }
+        self.assertEqual(native_tile_zoom(level15), 15, "恰为 15 级的影像不得因浮点误差进位到 16")
+        self.assertAlmostEqual(ground_resolution_m(level15), 4.77731427 * scale, places=2)
+        # 0.5 米正射：原生 18 级
+        ortho = {**level15, "pixel_size": 0.5972}
+        self.assertEqual(native_tile_zoom(ortho), 18)
+        # 经纬度影像：度按纬度换算成米（r02 验收用的 1.08 米登记影像 → 17 级）
+        wgs84 = {
+            "crs": "EPSG:4326", "geographic": True, "pixel_size": 1.073e-05,
+            "bounds": [100.337088, 25.638344, 100.346304, 25.645232],
+        }
+        self.assertAlmostEqual(ground_resolution_m(wgs84), 1.077, places=2)
+        self.assertEqual(native_tile_zoom(wgs84), 17)
+        # 识别不出分辨率时不编造
+        self.assertIsNone(native_tile_zoom({"bounds": [1.0, 2.0, 3.0, 4.0], "pixel_size": None}))
+        self.assertIsNone(ground_resolution_m({"crs": "EPSG:4326"}))
 
     def test_basemap_scan_skips_in_progress_copies(self):
         """甲方建议 2026-09-03：.staging/.part 命名的半文件不得进入候选列表，

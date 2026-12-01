@@ -986,13 +986,33 @@ class TestProjectAPI(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 200)
+        # max_zoom 不传时转发 None：由服务层按影像原生分辨率决定（2026-12-01，原先写死 15 级）
         register_basemap_mock.assert_called_once_with(
             project_id,
             "incoming/audit-basemap.tif",
             8,
-            15,
+            None,
             actor="admin",
         )
+
+        with patch(
+            "applications.api.project.register_basemap",
+            return_value={"resource": {"id": 2}, "job": {"id": "job-2"}},
+        ) as register_basemap_mock:
+            explicit = self.client.post(
+                f"/api/projects/{project_id}/spatial/basemaps",
+                json={"candidate": "incoming/audit-basemap.tif", "min_zoom": 10, "max_zoom": 17},
+            )
+            rejected = self.client.post(
+                f"/api/projects/{project_id}/spatial/basemaps",
+                json={"candidate": "incoming/audit-basemap.tif", "max_zoom": "17"},
+            )
+
+        self.assertEqual(explicit.status_code, 200)
+        register_basemap_mock.assert_called_once_with(
+            project_id, "incoming/audit-basemap.tif", 10, 17, actor="admin",
+        )
+        self.assertEqual(rejected.status_code, 422, "max_zoom 不是整数应被拒绝")
 
     def _seed_spatial_job(self, project_id, status):
         """造一个带资源的空间任务，用于 retry/cancel 契约测试。"""

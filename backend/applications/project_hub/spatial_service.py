@@ -487,9 +487,57 @@ def _raster_metadata(path):
             "bounds": [min(xs), min(ys), max(xs), max(ys)],
             "width": dataset.RasterXSize,
             "height": dataset.RasterYSize,
+            # 原生像素尺寸与坐标系类型：换算地面分辨率、决定切片层级用
+            "pixel_size": abs(float(geotransform[1])) or None,
+            "geographic": bool(source_crs.IsGeographic()),
         }
     finally:
         dataset = None
+
+
+# XYZ 瓦片 0 级在赤道的地面分辨率（米/像素）
+_WEB_MERCATOR_TILE_SIZE_M = 156543.03392
+# 赤道上 1 度经度对应的地面距离（米）
+_METRES_PER_DEGREE = 111320.0
+# 底图默认切片的最高层级：再高只增加瓦片数量，不再增加影像信息
+_DEFAULT_MAX_TILE_ZOOM = 18
+# 识别不出影像分辨率时的保守取值（与 2026-12 之前写死的默认一致）
+_FALLBACK_MAX_TILE_ZOOM = 15
+
+
+def ground_resolution_m(metadata):
+    """栅格的地面分辨率（米/像素）；识别不出时返回 None。
+
+    bounds 已统一成经纬度，按中心纬度把“度”或 Web 墨卡托米换算成地面真米；
+    其余投影坐标系（UTM 等）单位本身就是米。
+    """
+    pixel = metadata.get("pixel_size")
+    bounds = metadata.get("bounds")
+    if not pixel or pixel <= 0 or not bounds or len(bounds) != 4:
+        return None
+    scale = math.cos(math.radians((bounds[1] + bounds[3]) / 2.0))
+    if metadata.get("geographic"):
+        return pixel * _METRES_PER_DEGREE * scale
+    if _is_web_mercator(metadata.get("crs")):
+        return pixel * scale
+    return pixel
+
+
+def _is_web_mercator(crs):
+    text = str(crs or "")
+    return "3857" in text or "900913" in text or "mercator" in text.lower()
+
+
+def native_tile_zoom(metadata):
+    """影像原生分辨率对应的瓦片层级（再高一级只是放大，没有新信息）；识别不出分辨率时返回 None。"""
+    resolution = ground_resolution_m(metadata)
+    if not resolution or resolution <= 0:
+        return None
+    west, south, east, north = metadata["bounds"]
+    scale = math.cos(math.radians((south + north) / 2.0))
+    ratio = _WEB_MERCATOR_TILE_SIZE_M * scale / resolution
+    # 略去浮点误差：Level 15 影像恰为 4.777 米，log2 得 15.017，不应进位到 16
+    return max(0, int(math.ceil(math.log2(ratio) - 0.02)))
 
 
 def _bounds_intersect(first, second):
@@ -768,6 +816,8 @@ def list_basemap_candidates(project_id):
                 "size_bytes": path.stat().st_size,
                 "sidecars": _sidecar_paths(path),
                 **metadata,
+                "ground_resolution_m": _round_resolution(ground_resolution_m(metadata)),
+                "native_zoom": native_tile_zoom(metadata),
                 "intersects_mines": _bounds_intersect(metadata["bounds"], mine_bounds),
             }
         )
@@ -775,7 +825,11 @@ def list_basemap_candidates(project_id):
     return items
 
 
-def register_basemap(project_id, candidate, min_zoom=8, max_zoom=15, actor="system"):
+def _round_resolution(value):
+    return round(value, 2) if value else None
+
+
+def register_basemap(project_id, candidate, min_zoom=8, max_zoom=None, actor="system"):
     project = _editable_project(project_id)
     candidate_relative = _candidate_relative_path(candidate)
     storage_root = ensure_storage_layout()
@@ -786,9 +840,17 @@ def register_basemap(project_id, candidate, min_zoom=8, max_zoom=15, actor="syst
         raise ValueError("底图必须来自 project_storage/incoming 目录") from exc
     if not source.is_file():
         raise ValueError("底图候选文件不存在")
-    if not (0 <= int(min_zoom) <= int(max_zoom) <= 22):
-        raise ValueError("瓦片层级必须满足 0 <= min_zoom <= max_zoom <= 22")
+    if not (0 <= int(min_zoom) <= 22):
+        raise ValueError("瓦片层级必须满足 0 <= min_zoom <= 22")
     metadata = _raster_metadata(source)
+    if max_zoom is None:
+        # 2026-12-01 使用人视角审视：原先默认只切到 15 级（约 4.8 米/像素），高清底图
+        #（如 0.5 米正射）的清晰度被直接丢掉。按影像原生分辨率切到够用为止，最高 18 级。
+        native = native_tile_zoom(metadata)
+        max_zoom = min(native, _DEFAULT_MAX_TILE_ZOOM) if native is not None else _FALLBACK_MAX_TILE_ZOOM
+        max_zoom = max(int(min_zoom), int(max_zoom))
+    if not (int(min_zoom) <= int(max_zoom) <= 22):
+        raise ValueError("瓦片层级必须满足 min_zoom <= max_zoom <= 22")
     mine_bounds = _active_mine_bounds(project_id)
     if mine_bounds is None:
         raise ValueError("请先导入并激活项目矿山")
