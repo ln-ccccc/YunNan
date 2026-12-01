@@ -93,7 +93,7 @@
           />
           <span>{{ item.filename || '未命名底图' }}（{{ item.type === 'tileset' ? '预切瓦片集' : formatFileSize(item.size_bytes) }}）</span>
           <small v-if="item.type === 'tileset'">XYZ 瓦片 · z{{ item.min_zoom }}-{{ item.max_zoom }} · {{ item.intersects_mines ? '与矿山范围相交' : '不相交' }}</small>
-          <small v-else>{{ item.crs || '--' }} · {{ item.intersects_mines ? '与矿山范围相交' : '不相交' }}</small>
+          <small v-else>{{ describeRasterCandidate(item) }}</small>
         </label>
         <button
           v-if="selectedCandidateType === 'tileset'"
@@ -400,11 +400,24 @@ function importMine() {
 }
 
 function registerBasemap() {
+  // 切片层级不在这里指定：由服务端按影像原生分辨率切到够用为止
+  //（2026-12-01 前这里写死切到 15 级，高清底图的清晰度被直接丢掉）
   emit('register-basemap', {
     candidate: props.selectedBasemapCandidate,
-    min_zoom: 8,
-    max_zoom: 15,
   });
+}
+
+// 底图候选给用户看的说明：分辨率比坐标系名称更能说明“这张图清不清楚”
+function describeRasterCandidate(item) {
+  const parts = [item.intersects_mines ? '与矿山范围相交' : '与矿山范围不相交'];
+  if (item.ground_resolution_m) {
+    const resolution = item.ground_resolution_m >= 10 ? Math.round(item.ground_resolution_m) : item.ground_resolution_m;
+    parts.push(`约 ${resolution} 米/像素`);
+    if (item.ground_resolution_m > 3) parts.push('分辨率偏粗，地图放大后会发虚');
+  } else if (item.crs) {
+    parts.push(item.crs);
+  }
+  return parts.join(' · ');
 }
 
 // 瓦片集直挂（2026-11-01 后续项③）：预切瓦片包跳过切片直接激活

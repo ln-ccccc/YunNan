@@ -152,6 +152,14 @@ export const projectApi = {
       { cookie },
     );
   },
+  getClassificationSourceImageryPng(projectId, resultId, cookie) {
+    // 后端首次请求要按矿区裁切重投影并缓存（大图可能几十秒），放宽到 2 分钟
+    return requestBinary(
+      'GET',
+      `/api/projects/${positiveRouteId(projectId, '项目')}/classification-results/${positiveRouteId(resultId, '成果')}/source-imagery.png`,
+      { cookie, timeoutMs: 120000 },
+    );
+  },
   getProjectDetail(projectId, cookie) {
     return requestJson('GET', `/api/projects/${projectId}`, { cookie });
   },

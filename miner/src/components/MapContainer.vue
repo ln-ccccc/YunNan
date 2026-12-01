@@ -26,7 +26,9 @@ const props = defineProps({
   tileUrl: { type: String, default: '' },
   minZoom: { type: Number, default: 8 },
   maxZoom: { type: Number, default: 15 },
-  mapBounds: { type: Array, default: null }
+  mapBounds: { type: Array, default: null },
+  // 选中矿山的当年原始影像叠层：{ url, coordinates: [[lng, lat] × 4] }，null 表示不显示
+  imageOverlay: { type: Object, default: null }
 });
 
 const emit = defineEmits(['select-mine']);
@@ -54,6 +56,24 @@ const localTileTms = String(import.meta.env.VITE_MINER_LOCAL_TMS || '').trim() =
 const rawLocalTileMaxNativeZoom = Number(import.meta.env.VITE_MINER_LOCAL_MAX_NATIVE_ZOOM || 13);
 const localTileMaxNativeZoom = Number.isFinite(rawLocalTileMaxNativeZoom) ? rawLocalTileMaxNativeZoom : 13;
 const localTileDisplayMaxZoom = Math.max(localTileMaxNativeZoom, 15);
+
+// 2026-12-01 使用人视角审视：
+// - 项目瓦片允许在最高原生层级之上再放大几级（至少到 19 级）。底图会被拉大发虚，但矿山边界
+//   是矢量，放大后才看得清。原先地图最大缩放钉死在瓦片最高层级（生产 15 级），
+//   一座 400 米的矿山在屏幕上只有约 100 像素宽，里面的图斑根本看不清。
+// - 打开地图时的初始定位原先最多 12 级，小项目的矿山只是个十几像素的点。
+// - 低缩放级别下矿山多边形只有几个像素：加固定大小的圆点标记，放大后自动隐藏。
+const PROJECT_TILE_OVERZOOM = 4;
+const MAP_DISPLAY_MAX_ZOOM = 19;
+const INITIAL_FIT_MAX_ZOOM = 16;
+// 定位到矿山时停在约 17 级（约 1 米/像素）：登记影像的原生分辨率多在 1 米上下，
+// 再放大只是把影像拉成马赛克，不会多出细节；矿界与图斑在这个级别已经看得清
+const LOCATE_MINE_MAX_ZOOM = 17;
+const MINE_MARKER_MAX_ZOOM = 14;
+// 选中的矿山用描边高亮、填充近乎透明：52% 的状态色填充会把下面的影像染成一片色罩
+const SELECTED_MINE_STYLE = { weight: 3, color: '#16383c', fillColor: '#16383c', fillOpacity: 0.08 };
+
+const projectDisplayMaxZoom = () => Math.max(Number(props.maxZoom || 0) + PROJECT_TILE_OVERZOOM, MAP_DISPLAY_MAX_ZOOM);
 
 const makeTdtLayer = (kind) => {
   const kindMap = {
@@ -83,13 +103,14 @@ const makeGaodeLayer = (kind) => {
   return L.tileLayer(url, { subdomains: ['1', '2', '3', '4'], maxZoom: 19 });
 };
 
-const makeLocalLayer = (url, minZoom = 0, maxNativeZoom = localTileMaxNativeZoom, layerBounds = null) => {
+const makeLocalLayer = (url, minZoom = 0, maxNativeZoom = localTileMaxNativeZoom, layerBounds = null, displayMaxZoom = Math.max(maxNativeZoom, 15)) => {
   // 默认瓦片地址是 localhost:8000，其他电脑访问时要换成服务器主机名（前端审查 FR-01）
   const value = rebaseLoopbackHost(String(url || '').trim(), window.location);
   if (!value) return null;
+  // maxNativeZoom 之上由 Leaflet 放大最后一级瓦片（displayMaxZoom > maxNativeZoom 时）
   return L.tileLayer(value, {
     minZoom,
-    maxZoom: Math.max(maxNativeZoom, 15),
+    maxZoom: displayMaxZoom,
     maxNativeZoom,
     bounds: layerBounds || undefined,
     crossOrigin: true,
@@ -154,7 +175,7 @@ const initMap = () => {
   const useTdt = provider === 'tianditu' && tdtBase && tdtSat && tdtTer;
   const useGaode = provider === 'gaode';
   if (provider === 'local' || provider === 'project') {
-    map.value.setMaxZoom(provider === 'project' ? Math.max(props.maxZoom, 15) : localTileDisplayMaxZoom);
+    map.value.setMaxZoom(provider === 'project' ? projectDisplayMaxZoom() : localTileDisplayMaxZoom);
     if (provider === 'project') {
       applyProjectViewLimit();
       // 瓦片层用「未外扩的原始底图覆盖」过滤请求（Leaflet bounds=overlaps）：
@@ -194,10 +215,11 @@ const initMap = () => {
       terrain: L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { maxZoom: 17 })
     };
   } else if (provider === 'project') {
+    const displayMaxZoom = projectDisplayMaxZoom();
     baseMaps = {
-      base: makeLocalLayer(props.tileUrl, props.minZoom, props.maxZoom, projectTileCoverageBounds),
-      satellite: makeLocalLayer(props.tileUrl, props.minZoom, props.maxZoom, projectTileCoverageBounds),
-      terrain: makeLocalLayer(props.tileUrl, props.minZoom, props.maxZoom, projectTileCoverageBounds)
+      base: makeLocalLayer(props.tileUrl, props.minZoom, props.maxZoom, projectTileCoverageBounds, displayMaxZoom),
+      satellite: makeLocalLayer(props.tileUrl, props.minZoom, props.maxZoom, projectTileCoverageBounds, displayMaxZoom),
+      terrain: makeLocalLayer(props.tileUrl, props.minZoom, props.maxZoom, projectTileCoverageBounds, displayMaxZoom)
     };
   } else if (provider === 'local') {
     const fallback = localTileUrl || '/tiles/{z}/{x}/{y}.png';
@@ -233,6 +255,7 @@ const initMap = () => {
   // 图层切换控件已移除（2026-09-25）：部署中仅影像底图有瓦片，标准/地形切换无意义，
   // 默认图层固定 currentLayer（satellite）
   L.control.scale({ position: 'bottomleft', imperial: false, metric: true }).addTo(map.value);
+  map.value.on('zoomend', syncMineMarkers);
   initGraticule();
 };
 
@@ -283,6 +306,25 @@ const getMineColor = (feature) => {
   return '#fab1a0';
 };
 
+// 矿山悬浮名称：多边形与圆点标记共用
+const bindMinePopup = (layer, feature) => {
+  const name = feature.properties.mine_name || feature.properties.name || `ID: ${feature.properties.FID_1}`;
+  // 矿山名来自第三方 KML/GeoJSON 导入，Leaflet 对字符串按 HTML 渲染；
+  // 传 DOM 元素走 textContent，恶意名称不会进入 HTML 解析（2026-10-24 审查 P1-5）
+  const tooltipEl = document.createElement('span');
+  tooltipEl.textContent = name;
+  layer.bindTooltip(tooltipEl, { direction: 'top', className: 'map-tooltip' });
+};
+
+// 选中的矿山：描边高亮，上一座的样式还原
+let selectedMineLayer = null;
+const selectMineLayer = (layer) => {
+  if (!mineLayer.value) return;
+  if (selectedMineLayer && selectedMineLayer !== layer) mineLayer.value.resetStyle(selectedMineLayer);
+  selectedMineLayer = layer || null;
+  if (selectedMineLayer) selectedMineLayer.setStyle(SELECTED_MINE_STYLE);
+};
+
 const fitMineLayerBounds = () => {
   if (!map.value || !mineLayer.value) return;
   const bounds = mineLayer.value.getBounds();
@@ -290,9 +332,44 @@ const fitMineLayerBounds = () => {
   map.value.fitBounds(bounds, {
     paddingTopLeft: [24, 30],
     paddingBottomRight: [24, 30],
-    maxZoom: 12
+    maxZoom: Math.min(INITIAL_FIT_MAX_ZOOM, map.value.getMaxZoom())
   });
 };
+
+// 低缩放级别下矿山多边形只有几个像素：显示固定大小的圆点标记，放大到图斑看得清后隐藏
+let mineMarkerLayer = null;
+
+const syncMineMarkers = () => {
+  if (!map.value || !mineMarkerLayer) return;
+  const showMarkers = map.value.getZoom() <= MINE_MARKER_MAX_ZOOM;
+  if (showMarkers && !map.value.hasLayer(mineMarkerLayer)) mineMarkerLayer.addTo(map.value);
+  if (!showMarkers && map.value.hasLayer(mineMarkerLayer)) map.value.removeLayer(mineMarkerLayer);
+};
+
+// 选中矿山的当年原始影像：叠在项目底图之上、矿山边界之下（2026-12-01 使用人视角审视）。
+// 项目底图放大后发虚，核查时需要这层清晰影像；与编辑器用的是同一张图
+let imageOverlayLayer = null;
+
+const applyImageOverlay = () => {
+  if (!map.value) return;
+  if (imageOverlayLayer) {
+    map.value.removeLayer(imageOverlayLayer);
+    imageOverlayLayer = null;
+  }
+  const spec = props.imageOverlay;
+  if (!spec?.url || !Array.isArray(spec.coordinates) || spec.coordinates.length !== 4) return;
+  if (!map.value.getPane('mine-imagery')) {
+    map.value.createPane('mine-imagery').style.zIndex = 350;
+  }
+  const corners = spec.coordinates.map(([lng, lat]) => [Number(lat), Number(lng)]);
+  imageOverlayLayer = L.imageOverlay(spec.url, L.latLngBounds(corners), {
+    pane: 'mine-imagery',
+    interactive: false,
+    opacity: 1,
+  }).addTo(map.value);
+};
+
+watch(() => props.imageOverlay, applyImageOverlay);
 
 // 项目瓦片视野硬夹持：底图 bounds ∪ 矿山 bounds（矿山可局部越出底图），
 // 拖出覆盖区即被弹回，消除边缘瓦片整屏 404；矿山层首次渲染后再并集一次
@@ -348,16 +425,12 @@ const renderMapMarkers = () => {
       };
     },
     onEachFeature: (feature, layer) => {
-      const name = feature.properties.mine_name || feature.properties.name || `ID: ${feature.properties.FID_1}`;
-      // 矿山名来自第三方 KML/GeoJSON 导入，Leaflet 对字符串按 HTML 渲染；
-      // 传 DOM 元素走 textContent，恶意名称不会进入 HTML 解析（2026-10-24 审查 P1-5）
-      const tooltipEl = document.createElement('span');
-      tooltipEl.textContent = name;
-      layer.bindTooltip(tooltipEl, { direction: 'top', className: 'map-tooltip' });
+      bindMinePopup(layer, feature);
 
       layer.on('click', () => {
         const bounds = layer.getBounds();
         const center = bounds.getCenter();
+        selectMineLayer(layer);
         emit('select-mine', { feature, center, bounds });
       });
 
@@ -365,10 +438,40 @@ const renderMapMarkers = () => {
         event.target.setStyle({ weight: 3, fillOpacity: 0.7 });
       });
       layer.on('mouseout', (event) => {
-        mineLayer.value.resetStyle(event.target);
+        if (event.target === selectedMineLayer) {
+          event.target.setStyle(SELECTED_MINE_STYLE);
+        } else {
+          mineLayer.value.resetStyle(event.target);
+        }
       });
     }
   }).addTo(map.value);
+
+  // 每座矿山一个固定大小的圆点（与多边形同色、白描边），在低缩放级别代替看不清的多边形
+  if (mineMarkerLayer) {
+    map.value.removeLayer(mineMarkerLayer);
+    mineMarkerLayer = null;
+  }
+  const markers = [];
+  mineLayer.value.eachLayer((layer) => {
+    const marker = L.circleMarker(layer.getBounds().getCenter(), {
+      renderer: mineRenderer,
+      radius: 5,
+      color: '#ffffff',
+      weight: 1.2,
+      fillColor: getMineColor(layer.feature),
+      fillOpacity: 0.95,
+    });
+    bindMinePopup(marker, layer.feature);
+    marker.on('click', () => {
+      const bounds = layer.getBounds();
+      selectMineLayer(layer);
+      emit('select-mine', { feature: layer.feature, center: bounds.getCenter(), bounds });
+    });
+    markers.push(marker);
+  });
+  mineMarkerLayer = L.layerGroup(markers);
+  syncMineMarkers();
 
   if (!hasFitInitialBounds && props.minesData.length > 0) {
     fitMineLayerBounds();
@@ -387,7 +490,12 @@ const flyToMine = (fid) => {
   });
 
   if (targetLayer) {
-    map.value.fitBounds(targetLayer.getBounds(), { maxZoom: 15 });
+    selectMineLayer(targetLayer);
+    // 定位到能看清矿界和图斑：原先最多 15 级，400 米的矿山只占约 100 像素宽
+    map.value.fitBounds(targetLayer.getBounds(), {
+      padding: [48, 48],
+      maxZoom: Math.min(LOCATE_MINE_MAX_ZOOM, map.value.getMaxZoom()),
+    });
     targetLayer.openTooltip();
     const bounds = targetLayer.getBounds();
     const center = bounds.getCenter();

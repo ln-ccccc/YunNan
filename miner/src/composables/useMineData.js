@@ -12,7 +12,8 @@ const buildEmptyIndexEntry = () => ({
   mk_trend: '暂无',
   data: [],
   available: false,
-  message: '暂无项目数据',
+  // 没有光谱指标源文件时的说明：只说“项目数据”会让人以为整座矿山什么都没有
+  message: '暂无该矿山的光谱指标数据（需要光谱指数源文件）',
   reason: 'missing_project_data',
   source_file: '',
 });
@@ -167,6 +168,7 @@ export function useMineData(projectId) {
     mineChangeMatrix.value = null;
     mineOriginalImagery.value = null;
     mineTraceability.value = null;
+    mineSourceImagery.value = null;
     mineDetailLoading.value = true;
     try {
       await Promise.all([
@@ -178,6 +180,8 @@ export function useMineData(projectId) {
     } finally {
       if (seq === fetchIndicesSeq) mineDetailLoading.value = false;
     }
+    // 原始影像叠层依赖溯源里的成果编号，且后端首次要裁切重投影：放在详情之后取，不拖慢弹窗
+    if (seq === fetchIndicesSeq) await fetchSourceImagery(fid, seq);
   };
 
   const loadIndices = async (fid, seq) => {
@@ -212,11 +216,58 @@ export function useMineData(projectId) {
     }
   };
 
+  // 选中矿山的当年原始影像叠层（2026-12-01 使用人视角审视）：地图页放大后项目底图发虚
+  //（生产底图是 Level 15），把编辑器用的同一张“成果当年原始影像”叠上来，核查时才有清晰底图。
+  // 取最新年份的成果；没有可用影像（或只盖住矿区一部分）时如实带出，由地图层决定怎么提示
+  const mineSourceImagery = ref(null);
+  // 优先用覆盖完整的年份（≥90%）：各年影像覆盖范围可能不同，一律取最新年份时，
+  // 用户可能只看到一小条清晰影像加一大片模糊底图。都不完整才用最新的，并在开关上标明覆盖比例
+  const SOURCE_IMAGERY_FULL_COVERAGE = 0.9;
+  const SOURCE_IMAGERY_MAX_YEARS = 4;
+  const fetchSourceImagery = async (fid, seq = fetchIndicesSeq) => {
+    const years = (mineTraceability.value?.years || [])
+      .filter((item) => Number.isSafeInteger(Number(item?.result_id)) && Number(item?.year))
+      .sort((a, b) => Number(b.year) - Number(a.year))
+      .slice(0, SOURCE_IMAGERY_MAX_YEARS);
+    if (!years.length) {
+      if (seq === fetchIndicesSeq) mineSourceImagery.value = null;
+      return;
+    }
+    let fallback = null;
+    for (const item of years) {
+      if (seq !== fetchIndicesSeq) return;
+      let meta = null;
+      try {
+        const res = await axios.get(apiUrl(projectApiPath(`/classification-results/${item.result_id}/source-imagery`)));
+        meta = unwrap(res);
+      } catch (e) {
+        meta = null;
+      }
+      if (seq !== fetchIndicesSeq) return;
+      if (!meta?.available) continue;
+      const coverageRatio = Number.isFinite(Number(meta.coverage_ratio)) ? Number(meta.coverage_ratio) : null;
+      const entry = {
+        year: meta.year,
+        url: meta.image_url,
+        coordinates: meta.coordinates,
+        coverageRatio,
+        partial: coverageRatio !== null && coverageRatio < SOURCE_IMAGERY_FULL_COVERAGE,
+      };
+      if (!entry.partial) {
+        mineSourceImagery.value = entry;
+        return;
+      }
+      fallback = fallback || entry;
+    }
+    mineSourceImagery.value = fallback;
+  };
+
   // 待重算刷新路径使用：重取矩阵、原始影像与溯源
   const fetchChangeMatrix = async (fid, seq = fetchIndicesSeq) => {
     await loadChangeMatrix(fid, seq);
     await fetchOriginalImagery(fid, seq);
     await fetchTraceability(fid, seq);
+    await fetchSourceImagery(fid, seq);
   };
 
   // 图斑溯源聚合（M3）：历年成果/占比/修订一次拉取，驱动详情弹窗"地物分类"溯源视图
@@ -380,6 +431,7 @@ export function useMineData(projectId) {
     mineChangeMatrix,
     mineOriginalImagery,
     mineTraceability,
+    mineSourceImagery,
     mineDetailLoading,
     downloadOriginalImagery,
     dataLoadError,

@@ -43,6 +43,7 @@
         :min-zoom="mapManifest?.min_zoom"
         :max-zoom="mapManifest?.max_zoom"
         :map-bounds="mapManifest?.bounds || null"
+        :image-overlay="showSourceImagery ? mineSourceImagery : null"
         :leftCollapsed="false"
         :rightCollapsed="false"
         @select-mine="handleSelectMine"
@@ -55,6 +56,15 @@
             title="经纬网辅助线（开关）"
             @click="toggleGraticule"
           >#</button>
+          <!-- 选中矿山后叠加该矿山成果当年的原始影像（编辑器用的同一张），核查时底图才清晰 -->
+          <button
+            v-if="mineSourceImagery"
+            class="map-tool-btn"
+            :class="{ active: showSourceImagery }"
+            type="button"
+            :title="sourceImageryTitle"
+            @click="showSourceImagery = !showSourceImagery"
+          >影</button>
         </div>
       </MapContainer>
       <div v-else class="map-unavailable">{{ dataLoadError || '项目离线地图加载中…' }}</div>
@@ -113,7 +123,7 @@
 </template>
 
 <script setup>
-import { defineEmits, defineExpose, defineProps, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, defineEmits, defineExpose, defineProps, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import 'leaflet/dist/leaflet.css';
 
 import TheHeader from './TheHeader.vue';
@@ -161,7 +171,20 @@ const toggleGraticule = () => {
   graticuleOn.value = !graticuleOn.value;
 };
 const selectedMine = ref({});
-const selectedTab = ref('NDVI');
+// 默认停在“地物分类”（2026-12-01 使用人视角审视：原先默认 NDVI，没有光谱数据的项目
+// 点开矿山第一眼是“暂无项目数据”，用户以为这座矿山什么数据都没有）
+const DEFAULT_DETAIL_TAB = 'Classification';
+const selectedTab = ref(DEFAULT_DETAIL_TAB);
+// 选中矿山的当年原始影像叠层默认显示；地图工具栏的“影”按钮可开关
+const showSourceImagery = ref(true);
+const sourceImageryTitle = computed(() => {
+  const imagery = mineSourceImagery.value;
+  if (!imagery) return '';
+  const percent = Number.isFinite(imagery.coverageRatio) ? `${Math.round(imagery.coverageRatio * 100)}%` : '一部分';
+  return imagery.partial
+    ? `高清影像（${imagery.year} 年原始影像，仅覆盖矿区约 ${percent}，开关）`
+    : `高清影像（${imagery.year} 年原始影像，开关）`;
+});
 const mapContainerRef = ref(null);
 const resizeListener = createWindowResizeListener(() => {
   mapContainerRef.value?.invalidateSize?.();
@@ -200,6 +223,7 @@ const {
   mineChangeMatrix,
   mineOriginalImagery,
   mineTraceability,
+  mineSourceImagery,
   mineDetailLoading,
   downloadOriginalImagery,
   loadData,
@@ -269,7 +293,7 @@ const handleSelectMine = async ({ feature, center }) => {
   };
 
   showMineDetail.value = true;
-  selectedTab.value = 'NDVI';
+  selectedTab.value = DEFAULT_DETAIL_TAB;
 
   await fetchIndices(properties.FID_1);
 };

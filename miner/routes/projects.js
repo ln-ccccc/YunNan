@@ -251,6 +251,20 @@ export function createProjectRoutes({
   router.get('/:projectId/mines/parcel-summary', relay('GET', () => '/mines/parcel-summary', { query: true }));
   router.get('/:projectId/mines/:fid/traceability', relay('GET', (req) => `/mines/${encodeURIComponent(req.params.fid)}/traceability`));
 
+  // 成果当年的原始影像（编辑器的近距离底图）：地图页选中矿山时叠在项目底图之上，核查时才有清晰底图。
+  // 说明（元数据）与图片各一条；后端首次请求要裁切重投影，放宽到 2 分钟
+  router.get('/:projectId/classification-results/:resultId/source-imagery', relay('GET', (req) => `/classification-results/${encodeURIComponent(req.params.resultId)}/source-imagery`, { timeoutMs: 120000 }));
+  router.get('/:projectId/classification-results/:resultId/source-imagery.png', async (req, res) => {
+    try {
+      relayBinary(
+        res,
+        await projectApi.getClassificationSourceImageryPng(req.params.projectId, req.params.resultId, requestCookie(req)),
+      );
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
   router.get('/:projectId/mines/original-imagery/:jobId/download', async (req, res) => {
     try {
       const upstream = await projectApi.getProjectOriginalImageryDownload(
