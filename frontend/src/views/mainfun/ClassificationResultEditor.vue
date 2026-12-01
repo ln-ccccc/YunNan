@@ -40,8 +40,14 @@
         show-icon
       />
 
-      <!-- 近距离底图（2026-11-28）：当年原始影像叠在项目底图之上；独立 v-if，不参与下方 v-else 链 -->
-      <div v-if="sourceImageryText" class="source-imagery-bar" :data-available="sourceImagery?.available ? 'true' : 'false'">
+      <!-- 近距离底图（2026-11-28）：当年原始影像叠在项目底图之上；独立 v-if，不参与下方 v-else 链。
+           data-coverage：partial 表示影像只盖住矿区一部分（其余只有项目底图），2026-12-01 -->
+      <div
+        v-if="sourceImageryText"
+        class="source-imagery-bar"
+        :data-available="sourceImagery?.available ? 'true' : 'false'"
+        :data-coverage="sourceImageryCoverage"
+      >
         <el-checkbox
           v-if="sourceImagery?.available"
           v-model="sourceImageryVisible"
@@ -228,6 +234,7 @@ import {
   SOURCE_IMAGERY_SOURCE_ID,
   describeSourceImagery,
   sourceImageryBeforeId,
+  sourceImageryCoverageState,
   sourceImagerySpec,
 } from '@/utils/editorSourceImagery.mjs';
 import {
@@ -414,6 +421,9 @@ export default {
     },
     sourceImageryText() {
       return describeSourceImagery(this.sourceImagery);
+    },
+    sourceImageryCoverage() {
+      return sourceImageryCoverageState(this.sourceImagery);
     },
     // 选中面地类不一致（E2-b）：合并按钮置灰并用 title 说明，
     // 不再等用户点了才报"仅支持合并同地类的面"
@@ -1571,6 +1581,8 @@ h1 {
   font-size: 12px;
 }
 .source-imagery-bar[data-available="false"] { color: #a86a1b; }
+/* 影像只盖住矿区一部分：同样用醒目色，提醒其余区域只有项目底图 */
+.source-imagery-bar[data-coverage="partial"] { color: #a86a1b; }
 .source-imagery-text { overflow-wrap: anywhere; }
 
 .editor-toolbar {

@@ -40,6 +40,19 @@ export function sourceImagerySpec(meta, baseUrl) {
   };
 }
 
+// 影像只盖住矿区一部分时必须说清楚：其余区域只有项目底图。
+// 2026-12-01 用户在编辑器里看到一条清楚带、其余全是马赛克，页面上没有任何说明——
+// 那一年的登记影像只盖住矿区约 6%。低于九成即按“部分覆盖”提示。
+export const SOURCE_IMAGERY_PARTIAL_RATIO = 0.9;
+
+// 'unavailable'：没有高清影像；'partial'：只盖住一部分；'full'：基本盖住；'unknown'：接口没给覆盖率
+export function sourceImageryCoverageState(meta) {
+  if (!meta?.available) return 'unavailable';
+  const ratio = Number(meta.coverage_ratio);
+  if (!Number.isFinite(ratio)) return 'unknown';
+  return ratio < SOURCE_IMAGERY_PARTIAL_RATIO ? 'partial' : 'full';
+}
+
 // 工具区的影像说明：来源年份 + 原生分辨率；不可用时说明原因（退回项目底图）
 export function describeSourceImagery(meta) {
   if (!meta) return '';
@@ -52,6 +65,10 @@ export function describeSourceImagery(meta) {
   if (Number.isFinite(native)) parts.push(`原生约 ${native.toFixed(2)} m/像元`);
   if (Number.isFinite(display) && Number.isFinite(native) && display > native * 1.05) {
     parts.push(`显示已降采样至 ${display.toFixed(2)} m`);
+  }
+  const ratio = Number(meta.coverage_ratio);
+  if (Number.isFinite(ratio) && ratio < 1) {
+    parts.push(`仅覆盖矿区约 ${(ratio * 100).toFixed(0)}%，其余区域只有项目底图`);
   }
   return parts.join(' · ');
 }

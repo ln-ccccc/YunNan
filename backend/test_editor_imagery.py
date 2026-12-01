@@ -91,6 +91,28 @@ class TestEditorImageryRender(unittest.TestCase):
         with self.assertRaises(EditorImageryUnavailable):
             _render(source, MINE)
 
+    def test_coverage_ratio_reports_how_much_of_the_mine_has_imagery(self):
+        """影像只盖住矿区一部分时 coverage_ratio 如实反映；不传矿区边界则不计算。"""
+        mine_polygon = {
+            "type": "Polygon",
+            "coordinates": [[
+                [MINE[0], MINE[1]], [MINE[2], MINE[1]], [MINE[2], MINE[3]],
+                [MINE[0], MINE[3]], [MINE[0], MINE[1]],
+            ]],
+        }
+        half = self.root / "west-half.tif"
+        # 影像东边界止于矿区中线：矿区西半边有影像、东半边没有
+        _write_rgb(half, "EPSG:4326", (WEST, SOUTH, (MINE[0] + MINE[2]) / 2, NORTH), 9000, 10000)
+        _png, meta = _render(half, MINE, mine_polygon)
+        # 窗口已裁到影像幅面内：不能数窗口里的有效像元（那会得到 100%），要按矿区与幅面求交
+        self.assertAlmostEqual(meta["coverage_ratio"], 0.5, delta=0.01)
+        full = self.root / "full.tif"
+        _write_rgb(full, "EPSG:4326", (WEST, SOUTH, EAST, NORTH), 9000, 10000)
+        _png, meta = _render(full, MINE, mine_polygon)
+        self.assertEqual(meta["coverage_ratio"], 1.0)
+        _png, meta = _render(full, MINE)
+        self.assertIsNone(meta["coverage_ratio"])
+
 
 if __name__ == "__main__":
     unittest.main()

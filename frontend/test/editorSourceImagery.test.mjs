@@ -5,6 +5,7 @@ import {
   SOURCE_IMAGERY_LAYER_ID,
   describeSourceImagery,
   sourceImageryBeforeId,
+  sourceImageryCoverageState,
   sourceImagerySpec,
 } from '../src/utils/editorSourceImagery.mjs';
 
@@ -48,4 +49,16 @@ test('description states year and native resolution, or why it is missing', () =
   assert.match(describeSourceImagery({ ...meta, display_resolution_m: 2.4 }), /显示已降采样至 2\.40 m/);
   assert.match(describeSourceImagery({ available: false, reason: '2025 年原始影像文件缺失' }), /文件缺失，当前仅显示项目底图/);
   assert.equal(describeSourceImagery(null), '');
+});
+
+test('partial coverage says how much of the mine has imagery and flags the bar', () => {
+  const partial = { ...meta, coverage_ratio: 0.0567 };
+  assert.equal(describeSourceImagery(partial), '2025 年原始影像 · 原生约 1.12 m/像元 · 仅覆盖矿区约 6%，其余区域只有项目底图');
+  assert.equal(sourceImageryCoverageState(partial), 'partial');
+  assert.equal(sourceImageryCoverageState({ ...meta, coverage_ratio: 0.98 }), 'full');
+  // 接口没给覆盖率（旧缓存）时不误报
+  assert.equal(sourceImageryCoverageState(meta), 'unknown');
+  assert.equal(describeSourceImagery(meta), '2025 年原始影像 · 原生约 1.12 m/像元');
+  assert.equal(sourceImageryCoverageState({ available: false }), 'unavailable');
+  assert.equal(sourceImageryCoverageState(null), 'unavailable');
 });
