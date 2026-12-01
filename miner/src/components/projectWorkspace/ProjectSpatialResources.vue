@@ -54,6 +54,11 @@
           <button class="secondary-btn" type="button" :disabled="busy || !canConfigure" @click="$emit('load-basemap-candidates')">
             刷新导入目录
           </button>
+          <!-- 2026-12-01 完整闭环验收时自己踩到：已有矿山后向导停在「选择底图」，选错文件或矿山清单
+               更新时界面上没有任何入口能重新导入，只能新建项目重做（底图、影像都要重传） -->
+          <button class="secondary-btn" type="button" data-testid="replace-mines" :disabled="busy || !canConfigure" @click="replaceMineBoundary">
+            更换矿山边界文件
+          </button>
           <span class="muted-text">支持 TIF/TIFF、IMG、JPG/PNG（需同名世界文件+.prj）、ENVI(.dat+.hdr)，请连同同名辅助文件放入项目离线导入目录。</span>
         </div>
         <div class="action-row basemap-upload-row">
@@ -353,6 +358,14 @@ function createEmptyMapping() {
 
 function toggleOpen() {
   emit('update:open', !props.open);
+}
+
+function replaceMineBoundary() {
+  // 回到「导入矿山」重新导入：导入会替换本项目的全部矿山，所以先说明后果
+  const ok = window.confirm(
+    '将用新的文件替换本项目的全部矿山。已上传的底图和影像保留；已有解译成果按矿山编号保留，编号对不上的不再出现在项目里。确定更换吗？',
+  );
+  if (ok) wizardStep.value = 2;
 }
 
 function syncWizardStep({ refreshCandidates = false } = {}) {
