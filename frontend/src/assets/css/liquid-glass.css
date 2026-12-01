@@ -212,14 +212,20 @@ body {
 #app .interpretation-page > .el-header:last-child { min-width: 0; left: 0; width: 100%; margin: 24px 0 0; padding: 0 16px; border-radius: 16px; box-shadow: none; background: transparent; }
 #app .interpretation-page > .el-header:last-child a { color: var(--primary-color); }
 
-#app .classification-editor { padding: 6px 0 28px; }
-#app .classification-editor h1 { font-size: clamp(24px, 2.8vw, 32px); letter-spacing: -0.025em; }
+/* 2026-12-01 使用人视角审视：编辑页改为撑满主区域、画布吃掉剩余高度（高度由组件按真实位置计算），
+   这里相应收紧底部留白、标题与工具栏占用，并把侧栏收起后的列宽一并定义在这份主题里 */
+#app .classification-editor { padding: 6px 0 10px; }
+#app .classification-editor h1 { font-size: clamp(20px, 2vw, 26px); letter-spacing: -0.025em; }
 #app .classification-editor .editor-header { align-items: flex-start; }
-#app .classification-editor .editor-toolbar { flex-wrap: wrap; gap: 14px; padding: 14px 16px; border-color: var(--geoview-glass-border); border-radius: 18px; background: var(--geoview-glass); box-shadow: var(--geoview-shadow); -webkit-backdrop-filter: var(--geoview-blur); backdrop-filter: var(--geoview-blur); }
+#app .classification-editor .editor-toolbar { flex-wrap: wrap; gap: 14px; padding: 10px 16px; border-color: var(--geoview-glass-border); border-radius: 18px; background: var(--geoview-glass); box-shadow: var(--geoview-shadow); -webkit-backdrop-filter: var(--geoview-blur); backdrop-filter: var(--geoview-blur); }
 #app .classification-editor .toolbar-state { flex-wrap: wrap; line-height: 1.5; }
 #app .classification-editor .toolbar-actions, #app .classification-editor .header-actions { gap: 8px; }
 #app .classification-editor .el-button + .el-button { margin-left: 0; }
 #app .classification-editor .editor-workspace { grid-template-columns: 190px minmax(0, 1fr) 210px; gap: 12px; }
+/* 侧栏收起后收成 30px 的竖条，宽度让给地图（小屏幕上两侧面板要占掉近一半） */
+#app .classification-editor .editor-workspace.class-hidden { grid-template-columns: 30px minmax(0, 1fr) 210px; }
+#app .classification-editor .editor-workspace.revision-hidden { grid-template-columns: 190px minmax(0, 1fr) 30px; }
+#app .classification-editor .editor-workspace.class-hidden.revision-hidden { grid-template-columns: 30px minmax(0, 1fr) 30px; }
 #app .classification-editor .editor-panel { background: #fcfdfd; box-shadow: none; border-radius: 18px; }
 #app .classification-editor .map-card { border-radius: 20px; box-shadow: 0 8px 24px rgba(22, 56, 60, 0.06); }
 #app .classification-editor .class-option { transition: background-color var(--geoview-motion) var(--geoview-ease), border-color var(--geoview-motion) var(--geoview-ease); }
@@ -275,6 +281,8 @@ body {
   #app .tiff-upload-card .option-row .el-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   #app .classification-editor .editor-workspace { grid-template-columns: 180px minmax(0, 1fr); }
   #app .classification-editor .revision-panel { grid-column: 1 / -1; }
+  #app .classification-editor .editor-workspace.class-hidden { grid-template-columns: 30px minmax(0, 1fr); }
+  #app .classification-editor .revision-strip { grid-column: 1 / -1; }
 }
 
 @media (max-width: 760px) {

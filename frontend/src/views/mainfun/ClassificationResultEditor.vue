@@ -3,13 +3,16 @@
     <div class="editor-header">
       <div>
         <p class="eyebrow">分类成果 · 矢量审校</p>
-        <h1>地物分类矢量编辑</h1>
-        <p class="subtitle">
-          <template v-if="result">
-            矿山 FID {{ result.mine_fid }} · {{ result.year }} 年 · 当前版本 V{{ result.current_revision_no ?? '-' }}
-          </template>
-          <template v-else>仅编辑当前项目内、已生成的分类矢量成果</template>
-        </p>
+        <!-- 标题与副标题并排（2026-12-01）：给下方画布多留一行高度 -->
+        <div class="editor-title">
+          <h1>地物分类矢量编辑</h1>
+          <p class="subtitle">
+            <template v-if="result">
+              矿山 FID {{ result.mine_fid }} · {{ result.year }} 年 · 当前版本 V{{ result.current_revision_no ?? '-' }}
+            </template>
+            <template v-else>仅编辑当前项目内、已生成的分类矢量成果</template>
+          </p>
+        </div>
       </div>
       <div class="header-actions">
         <el-button :disabled="saving" plain @click="goBack">返回分类结果</el-button>
@@ -128,11 +131,24 @@
         </div>
       </div>
 
-      <div v-if="result.vector_status !== 'vector_failed'" class="editor-workspace">
-        <aside class="editor-panel class-panel">
+      <div
+        v-if="result.vector_status !== 'vector_failed'"
+        class="editor-workspace"
+        :class="{ 'class-hidden': panelsHidden.class, 'revision-hidden': panelsHidden.revision }"
+      >
+        <!-- 两侧面板可收起（2026-12-01）：小屏幕上它们要占掉近一半宽度，顶点编辑需要大画布 -->
+        <button
+          v-if="panelsHidden.class"
+          class="panel-strip"
+          type="button"
+          title="展开地类面板"
+          @click="togglePanel('class')"
+        >地类</button>
+        <aside v-else class="editor-panel class-panel">
           <div class="panel-heading">
             <span>地类</span>
             <small>选中面后点击可改类别</small>
+            <button class="panel-toggle" type="button" title="收起，给地图腾出宽度" @click="togglePanel('class')">收起</button>
           </div>
           <button
             v-for="definition in result.classes || []"
@@ -160,10 +176,18 @@
           </div>
         </div>
 
-        <aside class="editor-panel revision-panel">
+        <button
+          v-if="panelsHidden.revision"
+          class="panel-strip revision-strip"
+          type="button"
+          title="展开版本记录"
+          @click="togglePanel('revision')"
+        >版本</button>
+        <aside v-else class="editor-panel revision-panel">
           <div class="panel-heading">
             <span>版本记录</span>
             <small>仅查看，不支持回滚</small>
+            <button class="panel-toggle" type="button" title="收起，给地图腾出宽度" @click="togglePanel('revision')">收起</button>
           </div>
           <!-- 版本列表不阻塞首屏（2026-11-23 P1）：加载中不得显示"暂无版本记录"误导用户 -->
           <div v-if="revisionsLoading" class="revision-loading">版本记录加载中…</div>
@@ -211,6 +235,8 @@ import {
   validateClassificationGeometries,
 } from '@/api/classificationResults';
 import global from '@/global';
+// 登录过期时不离开页面（见 utils/authRedirect.js）：本组件登记“是否有未保存的编辑”
+import { setUnsavedEditsProvider } from '@/utils/unsavedEdits.js';
 import {
   DRAW_POINT_STYLES,
   SKETCH_MODE,
@@ -413,6 +439,10 @@ export default {
       // 近距离编辑用的当年原始影像（叠在项目底图之上）；null 表示尚未取到
       sourceImagery: null,
       sourceImageryVisible: true,
+      // 两侧面板（地类 / 版本记录）是否收起，收起后宽度让给地图
+      panelsHidden: { class: false, revision: false },
+      mapResizeObserver: null,
+      hostResizeObserver: null,
     };
   },
   computed: {
@@ -471,11 +501,16 @@ export default {
   mounted() {
     document.addEventListener('keydown', this.handleKeydown);
     window.addEventListener('beforeunload', this.handleBeforeUnload);
+    this.observeHostResize();
+    setUnsavedEditsProvider(() => this.isDirty);
     this.reloadResult();
   },
   beforeUnmount() {
     document.removeEventListener('keydown', this.handleKeydown);
     window.removeEventListener('beforeunload', this.handleBeforeUnload);
+    this.hostResizeObserver?.disconnect();
+    this.hostResizeObserver = null;
+    setUnsavedEditsProvider(null);
     this.destroyMap();
     // 组件销毁后丢弃在途响应（route query 变化会复用实例并发起第二次 reload）
     this.reloadSeq = -1;
@@ -614,6 +649,7 @@ export default {
           ...(url.startsWith(backendOrigin) ? { credentials: 'include' } : {}),
         }),
       });
+      this.observeMapResize();
       this.map.on('load', () => {
         if (!this.map) return;
         this.map.addControl(new NavigationControl(), 'top-left');
@@ -757,12 +793,45 @@ export default {
         SOURCE_IMAGERY_LAYER_ID, 'visibility', this.sourceImageryVisible ? 'visible' : 'none',
       );
     },
+    // 画布尺寸跟随窗口和侧栏收起变化（2026-12-01）：布局改为撑满主区域后，画布不再有固定尺寸，
+    // MapLibre 需要在容器变化时重排，否则画布位图停在初始大小、交互坐标错位
+    observeMapResize() {
+      if (typeof ResizeObserver === 'undefined') return;
+      this.mapResizeObserver?.disconnect();
+      this.mapResizeObserver = new ResizeObserver(() => {
+        if (this.map) this.map.resize();
+      });
+      this.mapResizeObserver.observe(this.$refs.mapContainer);
+    },
+    // 编辑页高度 = 滚动容器（页面主区域）的可用高度减去编辑页顶部被平台栏占掉的部分。
+    // 平台栏高度随窗口宽度变化，写固定扣除值会差出几十像素、让页面多出一截滚动（2026-12-01 实测）
+    observeHostResize() {
+      const host = this.$el?.closest?.('.main-ctx');
+      if (!host || typeof ResizeObserver === 'undefined') return;
+      this.hostResizeObserver?.disconnect();
+      this.hostResizeObserver = new ResizeObserver(() => this.fitEditorHeight());
+      this.hostResizeObserver.observe(host);
+      this.fitEditorHeight();
+    },
+    fitEditorHeight() {
+      const host = this.$el?.closest?.('.main-ctx');
+      if (!host || !this.$el) return;
+      const hostRect = host.getBoundingClientRect();
+      const offsetTop = this.$el.getBoundingClientRect().top - hostRect.top + host.scrollTop;
+      const available = host.clientHeight - offsetTop;
+      if (available > 0) this.$el.style.height = `${Math.round(available)}px`;
+    },
+    togglePanel(name) {
+      this.panelsHidden[name] = !this.panelsHidden[name];
+    },
     destroyMap() {
       // 待校验的 draw id 随画布一起作废，逐面的校验状态清空：切换成果或卸载后，
       // 旧成果的"超出 ROI"提示不得弹到新成果上（在途的响应回来时指纹对不上，自然判为过期）
       if (this.validationScheduler) this.validationScheduler.cancel();
       if (this.validationCoordinator) this.validationCoordinator.reset();
       if (this.simplifiedResults) this.simplifiedResults.clear();
+      this.mapResizeObserver?.disconnect();
+      this.mapResizeObserver = null;
       if (this.map) {
         this.map.remove();
       }
@@ -1512,9 +1581,17 @@ export default {
   pointer-events: auto;
 }
 
+/* 2026-12-01 使用人视角审视：画布原先固定 650px 高、上方堆了约 430px（标题/提示/工具栏），
+   1366×768 的笔记本首屏只看得到 472px，做顶点编辑太挤。改为编辑页撑满主区域
+   （外壳 100dvh，减去外壳内边距与顶栏共 98px），画布吃掉剩余高度，
+   两侧面板内部滚动、可收起；容器尺寸变化由 ResizeObserver 通知地图重排 */
 .classification-editor {
-  min-height: calc(100vh - 84px);
-  padding: 24px 0 38px;
+  display: flex;
+  flex-direction: column;
+  /* 高度在运行时按编辑页在滚动容器里的真实位置计算（fitEditorHeight），不写固定扣除值；
+     含内边距（border-box），否则上下内边距会让主区域多出十几像素的滚动 */
+  box-sizing: border-box;
+  padding: 10px 0 12px;
   color: var(--text-primary);
 }
 
@@ -1522,6 +1599,8 @@ export default {
 .editor-toolbar,
 .editor-workspace,
 .editor-alert {
+  /* 纵向弹性布局里，交叉轴上的 auto 外边距会取消撑满，需显式给宽度 */
+  width: 100%;
   max-width: 1480px;
   margin-right: auto;
   margin-left: auto;
@@ -1536,11 +1615,12 @@ export default {
 }
 
 .editor-header {
-  margin-bottom: 18px;
+  flex: none;
+  margin-bottom: 10px;
 }
 
 .eyebrow {
-  margin: 0 0 6px;
+  margin: 0 0 2px;
   color: var(--primary-color);
   font-size: 12px;
   font-weight: 700;
@@ -1549,13 +1629,24 @@ export default {
 
 h1 {
   margin: 0;
-  font-size: clamp(24px, 3vw, 34px);
+  font-size: clamp(20px, 2.2vw, 26px);
   line-height: 1.18;
 }
 
 .subtitle {
-  margin: 8px 0 0;
+  margin: 4px 0 0;
   color: var(--text-secondary);
+}
+
+.editor-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 14px;
+}
+
+.editor-title .subtitle {
+  margin: 0;
 }
 
 .header-actions,
@@ -1567,7 +1658,8 @@ h1 {
 }
 
 .editor-alert {
-  margin-top: 22px;
+  flex: none;
+  margin-top: 10px;
 }
 
 .source-imagery-bar {
@@ -1576,7 +1668,7 @@ h1 {
   align-items: center;
   gap: 4px 12px;
   max-width: 1480px;
-  margin: 12px auto 0;
+  margin: 8px auto 0;
   color: #4d6460;
   font-size: 12px;
 }
@@ -1586,9 +1678,10 @@ h1 {
 .source-imagery-text { overflow-wrap: anywhere; }
 
 .editor-toolbar {
-  margin-top: 22px;
-  margin-bottom: 14px;
-  min-height: 64px;
+  flex: none;
+  margin-top: 10px;
+  margin-bottom: 10px;
+  min-height: 56px;
   padding: 0 16px;
   border: 1px solid var(--border-color);
   border-radius: 14px;
@@ -1647,9 +1740,13 @@ h1 {
 
 .editor-workspace {
   display: grid;
-  grid-template-columns: 220px minmax(480px, 1fr) 260px;
-  gap: 14px;
-  min-height: 650px;
+  /* 列宽（含侧栏收起后的列宽）由全局主题 liquid-glass.css 的 #app 级规则定义，这里不重复 */
+  /* 行高由容器决定而不是最高的那个面板（版本记录多时会把行撑开、页面溢出），面板内部滚动 */
+  grid-template-rows: minmax(0, 1fr);
+  gap: 12px;
+  flex: 1;
+  /* 矮屏幕（如 1366×768）上宁可页面略有滚动，也保证画布不低于这个高度 */
+  min-height: 460px;
 }
 
 .editor-panel,
@@ -1662,8 +1759,35 @@ h1 {
 }
 
 .editor-panel {
+  min-height: 0;
   padding: 15px;
+  overflow: auto;
 }
+
+.panel-strip {
+  border: 1px solid var(--border-color);
+  border-radius: 14px;
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  font-size: 12px;
+  writing-mode: vertical-rl;
+  cursor: pointer;
+}
+
+.panel-strip:hover { color: var(--primary-color); border-color: var(--primary-color); }
+
+.panel-toggle {
+  align-self: flex-end;
+  margin-top: -2px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.panel-toggle:hover { color: var(--primary-color); }
 
 .panel-heading {
   display: flex;
@@ -1770,12 +1894,14 @@ h1 {
 
 .map-card {
   position: relative;
-  min-height: 650px;
+  height: 100%;
+  min-height: 0;
 }
 
 .classification-map {
   width: 100%;
-  min-height: 650px;
+  height: 100%;
+  min-height: 320px;
 }
 
 /* 纯文字提示，没有可点内容：不拦截鼠标。否则被它盖住的那块地图上点击画不出顶点、
