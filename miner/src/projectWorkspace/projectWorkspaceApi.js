@@ -28,6 +28,8 @@ export function createProjectWorkspaceApi({ http = axios, baseUrl = '' } = {}) {
   return {
     loadProjects: () => data(http.get(url('/api/projects'))),
     loadOverview: (projectId) => data(http.get(url(`/api/projects/${projectId}/overview`))),
+    // 项目详情里有已登记影像清单（存储路径），登记表单据此把已登记的文件从下拉里剔除
+    loadProjectDetail: (projectId) => data(http.get(url(`/api/projects/${projectId}`))),
     loadAssets: (projectId, params = {}) => data(http.get(
       url(`/api/projects/${projectId}/assets`),
       { params },

@@ -102,7 +102,12 @@
             :mine-options="mineOptions"
             :busy="savingDataset"
             :error="datasetError"
+            :incoming-files="incomingFiles"
+            :registered-keys="registeredDatasetKeys"
+            :success-notice="datasetNotice"
+            :upload-imagery="uploadImagery"
             @register-dataset="registerDataset"
+            @load-candidates="loadIncomingFiles"
           />
 
           <ProjectAssetsPanel
@@ -241,6 +246,11 @@ const datasetFormResetKey = ref(0);
 const projectOperationBusy = ref(false);
 const formError = ref('');
 const datasetError = ref('');
+// 影像登记成功后的反馈（2026-12-01：此前登记成功后表单直接清空，用户不知道成没成）
+const datasetNotice = ref('');
+// 服务器导入目录里的文件清单（登记表单的“从导入目录选择”与上传后的影像说明用）
+const incomingFiles = ref([]);
+const incomingFilesGate = createSelectionGate();
 const projectForm = ref(defaultProjectForm());
 let spatialPollTimer = null;
 
@@ -250,6 +260,8 @@ const assetItems = computed(() => slices.assets.data?.items || []);
 const activityItems = computed(() => slices.activity.data?.items || []);
 const exportItems = computed(() => slices.exports.data?.items || []);
 const snapshotItems = computed(() => slices.snapshots.data?.items || []);
+// 已登记影像的存储路径：这些文件不再出现在“从导入目录选择”的下拉里（随导入目录清单一并更新）
+const registeredDatasetKeys = ref([]);
 const mineOptions = computed(() => (slices.mineOptions.data?.features || []).map((feature) => {
   const properties = feature?.properties || {};
   return {
@@ -306,6 +318,10 @@ function resetDatasetUiForProjectChange() {
   datasetMutationGate.next();
   savingDataset.value = false;
   datasetError.value = '';
+  datasetNotice.value = '';
+  incomingFilesGate.next();
+  incomingFiles.value = [];
+  registeredDatasetKeys.value = [];
 }
 
 function resetProjectOperationForProjectChange() {
@@ -666,11 +682,14 @@ async function registerDataset(payload) {
   const revision = datasetMutationGate.next();
   savingDataset.value = true;
   datasetError.value = '';
+  datasetNotice.value = '';
   try {
     await api.registerDataset(projectId, payload);
     if (currentProjectId.value !== projectId || !datasetMutationGate.isCurrent(revision)) return;
+    datasetNotice.value = `已登记「${payload.display_name}」。影像准备完成后即可在“智能解译”中使用`;
     datasetFormResetKey.value += 1;
     await refreshCurrent(INVALIDATION.dataset);
+    await loadIncomingFiles();
   } catch (error) {
     if (currentProjectId.value === projectId && datasetMutationGate.isCurrent(revision)) {
       datasetError.value = messageFrom(error, '影像登记失败');
@@ -912,20 +931,7 @@ async function uploadBasemap({ file, onProgress, onDone }) {
   spatialUi.busy = true;
   spatialUi.error = '';
   try {
-    let uploaded;
-    if (shouldUseChunkedUpload(file.size)) {
-      // onProgress 回调统一透传 0-100 纯数字——% 由展示层（子组件）统一拼接，
-      // 此前这里拼"分片 x%"后子组件再拼 % 出现"45%%"（2026-11-01 审查项）
-      uploaded = await api.uploadBasemapResumable(mutation.projectId, file, {
-        onProgress: (percent) => {
-          if (isCurrentSpatialMutation(mutation)) onProgress(percent);
-        },
-      });
-    } else {
-      uploaded = await api.uploadBasemap(mutation.projectId, file, (percent) => {
-        if (isCurrentSpatialMutation(mutation)) onProgress(percent);
-      });
-    }
+    const uploaded = await uploadToIncoming(mutation.projectId, file, onProgress);
     if (!isCurrentSpatialMutation(mutation)) return;
     await loadBasemapCandidates();
     if (isCurrentSpatialMutation(mutation)) {
@@ -940,6 +946,56 @@ async function uploadBasemap({ file, onProgress, onDone }) {
   } finally {
     if (typeof onDone === 'function') onDone();
     if (isCurrentSpatialMutation(mutation)) spatialUi.busy = false;
+  }
+}
+
+// 把文件传到服务器导入目录：>64MB 自动走分片通道（断点续传），否则单发流式直传。
+// onProgress 统一透传 0-100 纯数字——% 由展示层拼接（2026-11-01 审查项：此前拼出 45%%）
+async function uploadToIncoming(projectId, file, onProgress) {
+  if (shouldUseChunkedUpload(file.size)) {
+    return api.uploadBasemapResumable(projectId, file, { onProgress });
+  }
+  return api.uploadBasemap(projectId, file, onProgress);
+}
+
+// 推理影像网页上传（2026-12-01 使用人视角审视）：登记影像原先只能手填服务器目录路径。
+// 与底图共用落盘 incoming/ 的上传通道，登记表单拿到返回的文件名后自动填表。
+async function uploadImagery(file, onProgress) {
+  const mutation = startSpatialMutation();
+  if (!mutation) throw new Error('有其他空间资源操作正在进行，请稍后再上传');
+  spatialUi.busy = true;
+  spatialUi.error = '';
+  try {
+    const uploaded = await uploadToIncoming(mutation.projectId, file, onProgress);
+    if (!isCurrentSpatialMutation(mutation)) throw new Error('项目已切换，请在当前项目重新上传');
+    await loadIncomingFiles();
+    return uploaded;
+  } catch (error) {
+    throw new Error(basemapUploadFailureMessage(error, file.size));
+  } finally {
+    if (isCurrentSpatialMutation(mutation)) spatialUi.busy = false;
+  }
+}
+
+// 导入目录文件清单：登记表单的“从导入目录选择”与上传后的影像说明（分辨率、是否盖住矿山）用。
+// 与底图候选同一接口，但不动空间资源面板的忙碌/选中状态。
+async function loadIncomingFiles() {
+  const projectId = currentProjectId.value;
+  if (!projectId) return;
+  const revision = incomingFilesGate.next();
+  try {
+    const [candidates, detail] = await Promise.all([
+      api.listBasemapCandidates(projectId),
+      api.loadProjectDetail(projectId).catch(() => null),
+    ]);
+    if (currentProjectId.value !== projectId || !incomingFilesGate.isCurrent(revision)) return;
+    incomingFiles.value = candidates?.items || [];
+    registeredDatasetKeys.value = ((detail && detail.datasets) || [])
+      .filter((item) => item?.dataset_kind === 'imagery')
+      .map((item) => item.file_path);
+  } catch (error) {
+    // 清单读不到不影响上传与登记：表单会提示“暂未读取到影像信息”
+    if (currentProjectId.value === projectId && incomingFilesGate.isCurrent(revision)) incomingFiles.value = [];
   }
 }
 

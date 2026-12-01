@@ -154,12 +154,18 @@ export function createProjectRoutes({
     }
   });
 
-  const relay = (method, suffix, { body = false, query = false } = {}) => async (req, res) => {
+  // GB 级同步 IO 的请求（分片合并落盘、预切瓦片集直挂拷贝）放宽到 10 分钟：沿用默认 15s 时
+  // BFF 先回 502、后端仍继续完成，用户看到失败去重试就是重复登记（与 createProjectExport
+  // 2026-11-23 D1 同一根因；2026-12-01 使用人视角审视纳入整改）
+  const LONG_REQUEST_MS = 600000;
+
+  const relay = (method, suffix, { body = false, query = false, timeoutMs } = {}) => async (req, res) => {
     try {
       const path = `/api/projects/${encodeURIComponent(req.params.projectId)}${suffix(req)}`;
       relayJson(res, await projectApi.request(method, path, {
         ...(body ? { body: req.body || {} } : {}),
         ...(query ? { query: req.query || {} } : {}),
+        ...(timeoutMs ? { timeoutMs } : {}),
         cookie: requestCookie(req),
       }));
     } catch (error) {
@@ -176,14 +182,14 @@ export function createProjectRoutes({
   // 会话暂存后端 static/upload/.chunks，complete 合并落盘 incoming/。
   router.post('/:projectId/spatial/basemap-upload/init', relay('POST', () => '/spatial/basemap-upload/init', { body: true }));
   // 瓦片集直挂登记（2026-11-01 后续项③）：甲方预切瓦片包跳过切片直接激活
-  router.post('/:projectId/spatial/basemap-tileset-register', relay('POST', () => '/spatial/basemap-tileset-register', { body: true }));
+  router.post('/:projectId/spatial/basemap-tileset-register', relay('POST', () => '/spatial/basemap-tileset-register', { body: true, timeoutMs: LONG_REQUEST_MS }));
   router.post('/:projectId/spatial/basemap-upload/chunk/:sessionId/:index', (req, res) => {
     forwardRawStream(req, res, {
       backendOrigin: basemapBackendOrigin,
       path: `/api/projects/${encodeURIComponent(req.params.projectId)}/spatial/basemap-upload/chunk/${encodeURIComponent(req.params.sessionId)}/${encodeURIComponent(req.params.index)}`,
     });
   });
-  router.post('/:projectId/spatial/basemap-upload/complete/:sessionId', relay('POST', (req) => `/spatial/basemap-upload/complete/${encodeURIComponent(req.params.sessionId)}`, { body: true }));
+  router.post('/:projectId/spatial/basemap-upload/complete/:sessionId', relay('POST', (req) => `/spatial/basemap-upload/complete/${encodeURIComponent(req.params.sessionId)}`, { body: true, timeoutMs: LONG_REQUEST_MS }));
   // 底图网页上传（2026-10-31）：BFF 流式转发到后端权威端点（校验+落盘都在
   // 后端，BFF 不落盘业务数据）。express.json 只解析 application/json，
   // octet-stream 在此路由仍是未消费的原始流，可 pipe 转发

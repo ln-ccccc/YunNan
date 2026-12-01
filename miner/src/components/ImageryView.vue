@@ -3,11 +3,11 @@
     <header class="view-header">
       <div>
         <p class="kicker">影像管理</p>
-        <h1>影像工作台</h1>
-        <p class="muted-text">影像清单 · 范围裁剪（手绘/矿山边界+外扩） · 自动切片（固定像素/面积）</p>
+        <h1>已登记影像清单</h1>
+        <p class="muted-text">查看各项目已登记的影像及尺寸；上传与登记在项目工作台的「登记推理影像」完成。</p>
       </div>
       <div class="header-actions">
-        <button class="primary-btn" type="button" :disabled="!selectedProjectId" @click="goWorkspace">项目工作台（上传/KML）</button>
+        <button class="primary-btn" type="button" :disabled="!selectedProjectId" @click="goWorkspace">去项目工作台上传影像</button>
       </div>
     </header>
 

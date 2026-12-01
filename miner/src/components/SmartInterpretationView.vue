@@ -29,8 +29,9 @@
         <button class="link-btn" type="button" :disabled="!selectedProjectId" @click="$emit('go-map', selectedProjectId)">打开地图工作台</button>
       </div>
       <p v-if="inferenceUnavailableReason" class="hint-text" role="status">{{ inferenceUnavailableReason }}</p>
+      <!-- 2026-12-01：原指引写的是「影像管理」，那一页只有清单、没有登记入口，用户照着走是死路 -->
       <p class="hint-text">
-        发起前请在「影像管理」登记并就绪影像；推理按 KML ROI 逐矿山执行，完成后记录自动出现在下方。
+        发起前请先在项目工作台的「登记推理影像」上传影像；解译按矿山逐座执行，完成后记录自动出现在下方。
         标有「已被取代」的记录指向旧的解译成果：编辑或复核它，不会体现在概览、台账与溯源中。
       </p>
 
