@@ -5,15 +5,15 @@
         <p class="kicker">数据管理</p>
         <h1>数据导出与配置快照</h1>
         <p class="muted-text">
-          按项目导出成果（GeoJSON/CSV/SHP/XLSX/DXF）与生成/恢复项目配置快照；
-          快照跨环境导入在项目工作台的档案面板完成。
+          按项目导出成果（GeoJSON / CSV / SHP / XLSX / DXF），生成或恢复项目配置快照；
+          这些操作在项目工作台的「导出快照」「档案」页签里也能完成。
         </p>
       </div>
     </header>
 
     <section class="view-body">
       <p class="muted-text import-hint">
-        快照 manifest 可在「项目管理 → 项目档案 → 配置快照 → 导入快照」用于跨环境恢复。
+        把项目迁到另一台服务器：在这里生成配置快照并下载，再到目标环境的「项目工作台 → 档案 → 导入快照」恢复。
       </p>
       <div class="toolbar-row">
         <label for="data-manager-project">项目</label>
@@ -193,7 +193,7 @@ const downloadExport = (item) => {
   if (!selectedProjectId.value || downloading.value) return;
   return downloadFile(
     `/api/projects/${selectedProjectId.value}/exports/${item.id}/artifact`,
-    item.artifact_name || `export-${item.id}`,
+    item.download_name || item.artifact_name || `export-${item.id}`,
   );
 };
 

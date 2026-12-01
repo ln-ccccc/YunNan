@@ -5,7 +5,6 @@
       :currentTime="currentTime"
       :username="username"
       :secondaryActionLabel="headerActionLabel"
-      :projectId="projectId"
       @secondary-action="emit('back-to-projects')"
       @logout="emit('logout')"
     />

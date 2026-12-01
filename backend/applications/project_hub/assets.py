@@ -16,6 +16,7 @@ from applications.models.project import (
     ProjectExportRecord,
 )
 from applications.models.project_spatial import ProjectSpatialResource
+from applications.project_hub.classification_stats import select_effective_result_refs
 from applications.project_hub.spatial_storage import (
     SUPPORTED_INCOMING_RASTER_FORMATS,
     get_storage_root,
@@ -79,6 +80,16 @@ def _public_format(value, fallback="unknown"):
     if not text or "/" in text or "\\" in text:
         return fallback
     return text
+
+
+def _asset_time_label(value):
+    """资产名里的时间（服务器本地时间，与列表里其他时间同一口径）；没有时间就不带。"""
+    if not value:
+        return ""
+    try:
+        return " · " + value.strftime("%Y-%m-%d %H:%M")
+    except (AttributeError, TypeError, ValueError):
+        return ""
 
 
 def _public_name(value, fallback):
@@ -468,6 +479,23 @@ def list_project_assets(project, asset_type=None, status=None):
         if asset is not None:
             assets.append(asset)
 
+    # 同矿山同年只认一条有效成果（规则与统计、矩阵、溯源同一个函数）：被更新成果取代的
+    # 成果不再参与任何统计，资产清单里标成「已替代」；历史修订也不再逐条列出
+    effective_refs = select_effective_result_refs(
+        sorted(
+            (
+                (result.id, result.year, result.vector_status, result.current_revision_no)
+                for result in results
+            ),
+            key=lambda row: row[0],
+            reverse=True,
+        )
+    )
+    effective_result_ids = {result_id for result_id, _revision in effective_refs.values()}
+    current_revisions = {
+        (result_id, int(revision or 0)) for result_id, revision in effective_refs.values()
+    }
+    results_by_id = {result.id: result for result in results}
     for result in results:
         vector_status = str(result.vector_status or "").lower()
         if vector_status in {"ready", "ready_empty"}:
@@ -476,13 +504,15 @@ def list_project_assets(project, asset_type=None, status=None):
             public_status = "failed"
         else:
             public_status = "processing"
+        if public_status == "ready" and result.id not in effective_result_ids:
+            public_status = "superseded"
         assets.append(
             _asset(
                 asset_id=f"inference_result:{result.id}",
                 source_type="classification_result",
                 source_id=result.id,
                 asset_type="inference_result",
-                name=f"地物分类成果 {result.id}",
+                name=f"地物分类成果 · 矿山 {result.mine_fid} · {result.year} 年",
                 asset_format="classification_dir",
                 asset_status=public_status,
                 version=result.current_revision_no or 1,
@@ -516,18 +546,24 @@ def list_project_assets(project, asset_type=None, status=None):
         .all()
     )
     for revision in revisions:
+        result = results_by_id.get(revision.result_id)
+        # 每条有效成果只列当前版本的图斑；此前的版本是修订历史，在矿山详情的修订时间线里看
+        if result is None or (revision.result_id, revision.revision_no) not in current_revisions:
+            continue
+        how = "自动生成" if revision.revision_no == 0 else f"人工修订 {revision.revision_no} 次"
         assets.append(
             _asset(
                 asset_id=f"vector_revision:{revision.id}",
                 source_type="classification_revision",
                 source_id=revision.id,
                 asset_type="vector_revision",
-                name=f"分类矢量修订 {revision.revision_no}",
+                name=f"地物分类图斑（{how}）· 矿山 {result.mine_fid} · {result.year} 年",
                 asset_format="geojson",
                 asset_status="ready",
                 version=revision.revision_no,
                 created_at=revision.create_time,
                 updated_at=revision.create_time,
+                temporal=_temporal_metadata(result.year, result.year),
                 provenance_source="classification_revision",
                 parent_asset_ids=[f"inference_result:{revision.result_id}"],
             )
@@ -535,13 +571,14 @@ def list_project_assets(project, asset_type=None, status=None):
 
     for export in ProjectExportRecord.query.filter_by(project_id=project_id).all():
         public_status = _record_status(export.status)
+        export_format = _public_format(export.format).upper()
         assets.append(
             _asset(
                 asset_id=f"export:{export.id}",
                 source_type="project_export",
                 source_id=export.id,
                 asset_type="export",
-                name=f"项目导出 {export.id}",
+                name=f"导出成果（{export_format}）{_asset_time_label(export.create_time)}",
                 asset_format=_public_format(export.format),
                 asset_status=public_status,
                 version=1,
@@ -561,7 +598,7 @@ def list_project_assets(project, asset_type=None, status=None):
                 source_type="project_backup",
                 source_id=backup.id,
                 asset_type="backup_snapshot",
-                name=f"项目配置快照 {backup.id}",
+                name=f"项目配置快照{_asset_time_label(backup.create_time)}",
                 asset_format="json",
                 asset_status=public_status,
                 version=1,

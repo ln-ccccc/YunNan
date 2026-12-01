@@ -109,8 +109,11 @@ function formatAssetStatus(status) {
   }[status] || status || '--';
 }
 
+// 只有带年份的资产（影像、成果、图斑）才有时间范围；矿山边界、底图、导出、快照没有年份可言，
+// 以前统一显示「时间未标注」，读起来像是数据缺失
 function formatTemporal(temporal) {
-  if (!temporal?.start && !temporal?.end) return '时间未标注';
+  if (!temporal?.start && !temporal?.end) return '—';
+  if (temporal.start && temporal.end && temporal.start === temporal.end) return `${temporal.start} 年`;
   return `${temporal.start || '--'} - ${temporal.end || '--'}`;
 }
 </script>

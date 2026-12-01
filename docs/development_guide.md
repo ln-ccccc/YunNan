@@ -153,6 +153,8 @@ Response 至少包含：
 
 趋势统计必须来自真实 `class_ratio_percent.json` 等结果文件；无数据时返回空表和覆盖率信息，不伪造全 0 趋势。地类面积的口径（2026-11-24）：未修订年份 = 推理占比 × 矿山面积；人工修订过的年份 = 图斑绝对面积（占比的分母是"已绘图斑"，不能拿它乘整矿面积）。
 
+解译范围（2026-12-01）：地类占比的分母是图斑自身，某一期影像只盖住矿区一角时，那一年的占比只描述这一角，两期占比相减没有意义。明细行带 `start_coverage_ratio` / `end_coverage_ratio`（该年图斑盖住矿区的比例，0~1，可空），取值顺序：该矿 `outputs/change_matrix/{fid}.json` 的覆盖统计里对应年份的 `old_valid_ratio` / `new_valid_ratio`（与矿山详情「变化矩阵」页签同一个数）→ 修订年份按修订统计的图斑面积合计 ÷ 矿山面积估算（封顶 1）→ 未修订年份又没有矩阵时为空，不猜。`coverage.low_coverage_count` 是任一端已知低于 `coverage_warn_ratio`（`CHANGE_MATRIX_COVERAGE_WARN_RATIO`，未配置时为空且不计数）的矿山数；这些矿山仍计入上升/下降数，是否剔除属业务规则，未改。
+
 ### 分类成果派生统计（2026-11-24 按派生数据性质重构）
 
 - 「同矿山同年哪条成果有效」只有一条规则（`classification_stats.select_effective_result_refs`）：同年取 id 最大者，`vector_failed` 的成果在同一年存在非 failed 兄弟时让位。溯源、变化矩阵、趋势、补算全部共用，不得另写一份。
@@ -161,6 +163,7 @@ Response 至少包含：
 - `GET /api/projects/{project_id}/mines/{fid}/traceability`：
   - `years[].class_ratio_percent`：修订年份取自修订统计（`class_ratio_area_source=vector_shoelace`），未修订年份取推理占比（`inference_mask`）；人工清空的年份为全 0。
   - `ratio_series.area_source`：序列里两种口径混有时为 `mixed`。
+  - `years[].coverage`（2026-12-01）：这一年图斑盖住矿区的比例 `interpreted_ratio`（0~1）、`interpreted_area_m2`、`mine_area_m2`。图斑合并后与成果冻结的矿界求交，在矿界所在 UTM 平面上量（`classification_stats.vector_coverage`）；修订年份量当前图斑，未修订年份量自动矢量化的图斑；缺矿界为 `null`，图斑为空为 0。叠加失败退回图斑面积合计估算（略偏大，封顶 1）。
   - `change_matrix_state`：`revised`（已按人工修订重算）/ `inference`（矩阵涉及的年份没有人工修订，推理矩阵即正确口径）/ `revised_empty`（有一期图斑为空，无转移数据）/ `unavailable`（不足两期、缺 label 等）/ `pending`（待重算；本次读取会补一次重算请求，稍后刷新即可）。`change_matrix_note` 是给用户看的说明。
 - 保存一条已被更新成果取代的历史成果，只改变该成果自己的修订与统计，不影响任何按矿山聚合的视图（溯源、矩阵、趋势只认有效成果）。
 - 历史数据补齐：`python backfill_class_ratio_revised.py`（幂等；只补 sidecar 与重算矩阵，不改业务数据）。新保存会自动完成这两件事，平时不需要跑。
@@ -208,6 +211,9 @@ Response 至少包含：
 - `GET /api/projects/{project_id}/overview` 和 `GET /api/projects/{project_id}/assets` 是 Project Hub 的公开只读聚合入口；浏览器经 Miner BFF 调用，不能根据底层表名或存储路径自行推断资源状态。
 - 旧 `GET /api/projects/{project_id}` 仅用于兼容历史客户端；新 Miner 工作台不得调用或转发其详情响应，BFF 也不得为导出读取该旧详情。
 - 矿山矢量预览和 `GET /api/projects/{project_id}/geojson` 会保留普通业务属性，但会递归过滤属性名为 `file_path`、`source_path`、`normalized_path`、`tile_path`、`manifest_path`、`output_dir` 的字段（大小写不敏感）；禁止把这些保留名当作矿山字段映射。导入时会把用户选定的 FID 映射规范为公开 `FID_1`，供地图、资产和自动导出使用。
+- 矿山名称（2026-12-01）：导入矿山文件时，字段映射的每个目标在候选字段里优先取有值的（`spatial_service.FIELD_CANDIDATES`；云南数据的 `Name` 列常为空，名称在 `GGKSMC` / `SBKSMC` / `ZLKSMC`）。读出矿山要素时（`project_map.get_project_geojson`）统一补 `properties.mine_name`：登记时的名称快照优先，其次按同一组候选字段取第一个非空值（`resolve_mine_name`）——界面、搜索、趋势表、导出、图斑清单都从 `mine_name` 取名，存量项目不必重新导入。
+- 导出记录（2026-12-01）：公开响应除落盘名 `artifact_name`（`artifact.<扩展名>`，系统内部用）外，另给 `download_name`（`项目名_成果格式_时间.扩展名`），下载接口的附件名与它一致；Miner 保存文件用 `download_name`。
+- 资产清单（2026-12-01）：`inference_result` 在同矿山同年被更新成果取代时状态为 `superseded`；`vector_revision` 只列每条有效成果的当前版本（历史版本在矿山详情的修订时间线里看），名称带矿山与年份。
 
 ### 项目工作台验证
 

@@ -407,7 +407,7 @@ def get_project_detail(project_id):
         "datasets": ProjectDatasetSchema(many=True).dump(project.datasets),
         "recent_activity": ProjectActivityLogSchema(many=True).dump(project.activities[:20]),
         "timeline": get_project_timeline(project_id)["items"],
-        "exports": ProjectExportRecordSchema(many=True).dump(project.exports),
+        "exports": ProjectExportRecordSchema(many=True, context={"project": project}).dump(project.exports),
         "backups": ProjectBackupRecordSchema(many=True).dump(project.backups),
     }
 

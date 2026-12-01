@@ -34,7 +34,7 @@
         <article v-for="item in exports" :key="item.id" class="table-row">
           <strong>{{ String(item.format || '').toUpperCase() || '导出成果' }}</strong>
           <span>{{ formatRecordStatus(item.status) }}</span>
-          <span>{{ item.artifact_name || '制品处理中' }}</span>
+          <span>{{ item.download_name || item.artifact_name || '制品处理中' }}</span>
           <small>{{ formatTimestamp(item.create_time) }}</small>
           <button
             v-if="item.status === 'completed'"

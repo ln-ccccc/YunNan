@@ -5,13 +5,14 @@ import csv
 import datetime
 import json
 import logging
+import re
 import shutil
 import uuid
 import zipfile
 from pathlib import Path
 
 from applications.extensions import db
-from applications.models.project import ProjectExportRecord
+from applications.models.project import Project, ProjectExportRecord
 from applications.project_hub._foundation import (
     ProjectStorageValidationError,
     _append_activity,
@@ -534,10 +535,11 @@ def create_export(project_id, payload, actor="system"):
 
 def list_exports(project_id):
     project = _get_project_or_404(project_id)
-    return {"items": ProjectExportRecordSchema(many=True).dump(project.exports), "count": len(project.exports)}
+    schema = ProjectExportRecordSchema(many=True, context={"project": project})
+    return {"items": schema.dump(project.exports), "count": len(project.exports)}
 
 def resolve_project_export_artifact(project_id, export_id):
-    """导出制品下载解析：校验记录归属与完成态，返回 (record, 落盘路径)。"""
+    """导出制品下载解析：校验记录归属与完成态，返回 (record, 落盘路径, 下载文件名)。"""
     record = ProjectExportRecord.query.get(export_id)
     if record is None or record.project_id != project_id:
         raise ProjectStorageValidationError("导出记录不存在")
@@ -550,4 +552,22 @@ def resolve_project_export_artifact(project_id, export_id):
     path = resolve_project_record_file(
         project_id, "exports", export_id, artifact_name, require_exists=True
     )
-    return record, path
+    project = Project.query.filter_by(id=project_id).first()
+    return record, path, export_download_name(project, record, path)
+
+
+_EXPORT_FORMAT_LABELS = {"geojson": "GeoJSON", "csv": "CSV", "shp": "SHP", "xlsx": "台账", "dxf": "DXF"}
+
+
+def export_download_name(project, record, path):
+    """用户下载到的文件名：项目名_成果格式_时间.扩展名。
+
+    落盘文件名固定叫 artifact.<扩展名>，直接交给用户的话，下载目录里分不清是
+    哪个项目、哪种成果、什么时候导出的。
+    """
+    safe_name = re.sub(r'[\\/:*?"<>|\r\n\t]+', "", str(getattr(project, "name", "") or "")).strip()
+    safe_name = re.sub(r"\s+", "_", safe_name)[:60].strip("._") or f"项目{getattr(project, 'id', '')}"
+    label = _EXPORT_FORMAT_LABELS.get(str(record.format or "").lower(), str(record.format or "成果").upper())
+    created = getattr(record, "create_time", None)
+    stamp = created.strftime("%Y%m%d-%H%M") if hasattr(created, "strftime") else ""
+    return "_".join(part for part in (safe_name, label, stamp) if part) + path.suffix

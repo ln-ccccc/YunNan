@@ -801,7 +801,8 @@ function downloadExport(item) {
   if (!currentProjectId.value || !item?.id) return;
   return downloadFile(
     `/api/projects/${currentProjectId.value}/exports/${item.id}/artifact`,
-    item.artifact_name || `export-${item.id}`,
+    // download_name = 项目名_成果格式_时间.扩展名；落盘名 artifact.* 只在系统内部使用
+    item.download_name || item.artifact_name || `export-${item.id}`,
     'exports',
   );
 }

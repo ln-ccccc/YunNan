@@ -26,20 +26,12 @@
       >
         <span>{{ secondaryActionLabel }}</span>
       </button>
-      <button class="system-btn" type="button" @click="goToGeoView">
-        <span>解译平台</span>
-        <svg viewBox="0 0 24 24" width="16" height="16" stroke="currentColor" stroke-width="2" fill="none">
-          <path d="M5 12h14M12 5l7 7-7 7" />
-        </svg>
-      </button>
     </div>
   </header>
 </template>
 
 <script setup>
-import { buildGeoViewUrl } from '../navigation/geoviewNavigation.js';
-
-const props = defineProps({
+defineProps({
   currentDate: String,
   currentTime: String,
   username: {
@@ -50,18 +42,9 @@ const props = defineProps({
     type: String,
     default: '',
   },
-  projectId: {
-    type: Number,
-    required: true,
-  },
 });
 
 defineEmits(['secondary-action', 'logout']);
-
-const goToGeoView = () => {
-  const configuredUrl = import.meta.env.VITE_GEOVIEW_URL || 'http://localhost:3000/segmentation';
-  window.location.href = buildGeoViewUrl(configuredUrl, window.location, props.projectId);
-};
 </script>
 
 <style scoped>
@@ -100,8 +83,7 @@ const goToGeoView = () => {
   color: transparent;
 }
 
-.secondary-btn,
-.system-btn {
+.secondary-btn {
   border: none;
   padding: 8px 16px;
   border-radius: 4px;
@@ -119,12 +101,7 @@ const goToGeoView = () => {
   border: 1px solid rgba(255, 255, 255, 0.16);
 }
 
-.system-btn {
-  background: linear-gradient(135deg, #0984e3, #00cec9);
-}
-
-.secondary-btn:hover,
-.system-btn:hover {
+.secondary-btn:hover {
   box-shadow: 0 4px 12px rgba(9, 132, 227, 0.25);
 }
 </style>

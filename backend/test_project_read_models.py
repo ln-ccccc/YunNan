@@ -957,6 +957,54 @@ class TestProjectReadModels(unittest.TestCase):
                 if query_string == "type=basemap&status=failed":
                     self.assertTrue(all(item["status"] == "failed" for item in items))
 
+    def test_assets_lists_current_vector_of_effective_results_and_marks_superseded_ones(self):
+        """2026-12-01：资产清单被「分类矢量修订 N · 时间未标注」刷满，被更新成果取代的
+        成果仍显示已就绪。现在每条有效成果只列当前版本的图斑，名称带矿山与年份。"""
+        self._seed_assets_read_model_sources()  # 成果 301（修订 1 为当前版本）+ 修订 401
+        timestamp = self._timestamp("2026-09-02T09:00:00Z")
+        feature_collection = json.dumps({"type": "FeatureCollection", "features": []})
+        db.session.add_all(
+            [
+                ClassificationResult(
+                    id=302, project_id=self.PROJECT_ID, mine_fid=101, year=2024,
+                    inference_job_id="assets-job-302", model_id="assets-model",
+                    mine_resource_id=101, mine_resource_version=1,
+                    auto_feature_collection_json=feature_collection,
+                    current_feature_collection_json=feature_collection,
+                    current_revision_no=1, vector_status="ready",
+                    create_time=timestamp, update_time=timestamp,
+                ),
+            ]
+        )
+        for revision_id, result_id, revision_no in ((402, 302, 0), (403, 302, 1), (404, 301, 0)):
+            db.session.add(
+                ClassificationRevision(
+                    id=revision_id, result_id=result_id, revision_no=revision_no, source="auto",
+                    author="system", feature_count=0,
+                    snapshot_path=str(self.storage_root / "private" / "revisions" / f"{revision_id}.geojson"),
+                    feature_collection_json=feature_collection, create_time=timestamp,
+                )
+            )
+        db.session.commit()
+
+        response = self.client.get(f"/api/projects/{self.PROJECT_ID}/assets")
+
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        items = {item["id"]: item for item in self.json_body(response)["data"]["items"]}
+        # 同矿山同年以更新的成果 302 为准；301 及其历史修订不再是现行资产
+        self.assertEqual(items["inference_result:301"]["status"], "superseded")
+        self.assertEqual(items["inference_result:302"]["status"], "ready")
+        self.assertEqual(
+            sorted(key for key in items if key.startswith("vector_revision:")), ["vector_revision:403"]
+        )
+        current = items["vector_revision:403"]
+        self.assertEqual(current["name"], "地物分类图斑（人工修订 1 次）· 矿山 101 · 2024 年")
+        self.assertEqual(items["inference_result:302"]["name"], "地物分类成果 · 矿山 101 · 2024 年")
+        self.assertEqual(current["temporal"], items["inference_result:302"]["temporal"])
+        # 导出与配置快照的名称带格式和时间，不再是内部编号
+        self.assertRegex(items["export:601"]["name"], r"^导出成果（GEOJSON） · \d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
+        self.assertRegex(items["backup_snapshot:701"]["name"], r"^项目配置快照 · \d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
+
     def test_assets_empty_project_matches_fixture(self):
         self._seed_blocked_project()
 
