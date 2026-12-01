@@ -749,13 +749,19 @@ class TestClassificationDerivedStats(unittest.TestCase):
         self.assertIsNone(rows[713]["start_coverage_ratio"])
         self.assertEqual(rows[714]["start_coverage_ratio"], 0.9974)
         self.assertEqual(rows[715]["end_coverage_ratio"], 0.98)
-        # 没配提醒值就不判可比性（不猜）：全部计入「无从判断」，升降计数为 0
+        # 没配提醒值时用默认 0.8（生产的后端容器里就没有这个变量，不能因此把所有矿山判成「未判定」）
         with patch.dict(os.environ, {"CHANGE_MATRIX_COVERAGE_WARN_RATIO": ""}):
             report = get_project_trend_report(project_id, None, class_name="water", direction="all")
-        self.assertIsNone(report["coverage_warn_ratio"])
-        self.assertEqual(report["coverage"]["comparable_count"], 0)
-        self.assertEqual(report["coverage"]["comparability_unknown_count"], 3)
-        self.assertEqual(sum(report["class_trends"]["selected_class"].values()), 0)
+        self.assertEqual(report["coverage_warn_ratio"], 0.8)
+        self.assertEqual(report["coverage"]["comparable_count"], 1)
+        self.assertEqual(report["coverage"]["incomparable_count"], 1)
+        # 配置值不合法也回到默认值
+        with patch.dict(os.environ, {"CHANGE_MATRIX_COVERAGE_WARN_RATIO": "abc"}):
+            self.assertEqual(get_project_trend_report(project_id, None, class_name="water", direction="all")["coverage_warn_ratio"], 0.8)
+        # 提醒值可以调：调到 5% 以下时 714（共同有效范围 5.65%）也算可比
+        with patch.dict(os.environ, {"CHANGE_MATRIX_COVERAGE_WARN_RATIO": "0.05"}):
+            report = get_project_trend_report(project_id, None, class_name="water", direction="all")
+        self.assertEqual(report["coverage"]["comparable_count"], 2)
 
 
 if __name__ == "__main__":

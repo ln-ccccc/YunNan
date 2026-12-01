@@ -27,6 +27,8 @@ logger = logging.getLogger(__name__)
 
 # 瓦片目录按 zoom/x/y 分层，正常树很小；探针挂概览热路径，"目录在但 PNG
 # 全缺"时无界 rglob 会遍历整棵目录树——限额内未找到即判瓦片缺失
+LOGGER = logging.getLogger(__name__)
+
 _TILE_SCAN_MAX_ENTRIES = 2000
 
 # stats 为纯读聚合（565 矿实测 8s，确定性优化后约 2s）。模块级短 TTL 缓存
@@ -667,9 +669,9 @@ def _build_trend_report_summary(project_id, class_name, direction):
         end_coverage = _endpoint_coverage_ratio(end_year, end_stats, coverage)
         # 可比性只看两期解译范围的空间交集（共同有效范围）占矿区的比例。两期各自盖住了
         # 九成但不是同一片，交集照样可能很小——所以不能用两期覆盖率里较小的那个代替。
-        # 交集算不出来（没有矩阵覆盖统计）或没配提醒值时不判，不猜
+        # 交集算不出来（没有矩阵覆盖统计）时不判，不猜；提醒值总有（未配置用默认 0.8）
         common_ratio = _finite_or_none(coverage.get("common_valid_ratio"))
-        if common_ratio is None or coverage_warn_ratio is None:
+        if common_ratio is None:
             comparable = None
         else:
             comparable = common_ratio >= coverage_warn_ratio
@@ -823,19 +825,29 @@ def get_project_change_matrix(project_id, fid):
     return payload
 
 
-def _coverage_warn_ratio():
-    """低覆盖率业务提醒阈值（0~1），由部署环境变量配置；未配置时不提醒。
+# 两期共同有效范围占矿区的提醒值：低于它的矿山在变化矩阵页签被提醒，2026-12-01 起也不再进入
+# 趋势统计的上升 / 下降 / 稳定。与 docker-compose.prod.yml、离线部署指南里的默认值一致
+DEFAULT_COVERAGE_WARN_RATIO = 0.8
 
-    这是业务提示门槛，不是科学有效性判据，故不在代码里预设数值。"""
+
+def _coverage_warn_ratio():
+    """共同有效范围提醒值（0~1）：部署可用 CHANGE_MATRIX_COVERAGE_WARN_RATIO 覆盖，没配就用默认 0.8。
+
+    2026-12-01 之前「未配置时不提醒」；现在它决定可比性，未配置如果不判定，趋势表的升降会
+    整个项目变成「可比性未判定」——生产的后端容器实际就没有配置这个变量（发布目录是
+11-25 的版本），所以不能再依赖环境变量。配置值不合法时同样回到默认值并记告警。"""
     raw = os.environ.get("CHANGE_MATRIX_COVERAGE_WARN_RATIO", "").strip()
     if not raw:
-        return None
+        return DEFAULT_COVERAGE_WARN_RATIO
     try:
         value = float(raw)
     except ValueError:
-        LOGGER.warning("CHANGE_MATRIX_COVERAGE_WARN_RATIO 不是数字，已忽略: %r", raw)
-        return None
-    return value if 0 < value <= 1 else None
+        LOGGER.warning("CHANGE_MATRIX_COVERAGE_WARN_RATIO 不是数字，按默认值 %s 处理: %r", DEFAULT_COVERAGE_WARN_RATIO, raw)
+        return DEFAULT_COVERAGE_WARN_RATIO
+    if not 0 < value <= 1:
+        LOGGER.warning("CHANGE_MATRIX_COVERAGE_WARN_RATIO 超出 0~1，按默认值 %s 处理: %r", DEFAULT_COVERAGE_WARN_RATIO, raw)
+        return DEFAULT_COVERAGE_WARN_RATIO
+    return value
 
 
 def _payload_dict(raw):

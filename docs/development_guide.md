@@ -153,7 +153,7 @@ Response 至少包含：
 
 趋势统计必须来自真实 `class_ratio_percent.json` 等结果文件；无数据时返回空表和覆盖率信息，不伪造全 0 趋势。地类面积的口径（2026-11-24）：未修订年份 = 推理占比 × 矿山面积；人工修订过的年份 = 图斑绝对面积（占比的分母是"已绘图斑"，不能拿它乘整矿面积）。
 
-解译范围与可比性（2026-12-01，同日按负责人决定改为剔除）：地类占比的分母是图斑自身，某一期影像只盖住矿区一角时，那一年的占比只描述这一角，两期占比相减没有意义。可比性只看**两期解译范围的空间交集**（变化矩阵覆盖统计里的 `common_valid_ratio`，即两期共同有效范围占矿区的比例；两期各自覆盖率再高、不是同一片也不算可比）：低于 `CHANGE_MATRIX_COVERAGE_WARN_RATIO`（生产编排默认 0.8）为不可比，没有矩阵覆盖统计或未配提醒值为「未判定」，不拿两期覆盖率估算。**上升 / 下降 / 稳定只统计可比矿山**；不可比与未判定的矿山在「全部」里列出（`comparable` 为 `false` / `null`）并单独计数（`coverage.incomparable_count`、`coverage.comparability_unknown_count`），按方向筛选时不出现。界面与 CSV 对不可比矿山不给占比变化与面积。明细行带 `start_coverage_ratio` / `end_coverage_ratio`（0~1，可空）：取该版本派生统计里的精确值（见下），缺失时取矩阵覆盖统计里对应年份的 `old_valid_ratio` / `new_valid_ratio`，都没有为空，不估算。变化分析只在共同有效范围内成立（`common_valid_area_m2`、`common_valid_ratio` 随行给出）。
+解译范围与可比性（2026-12-01，同日按负责人决定改为剔除）：地类占比的分母是图斑自身，某一期影像只盖住矿区一角时，那一年的占比只描述这一角，两期占比相减没有意义。可比性只看**两期解译范围的空间交集**（变化矩阵覆盖统计里的 `common_valid_ratio`，即两期共同有效范围占矿区的比例；两期各自覆盖率再高、不是同一片也不算可比）：低于 `CHANGE_MATRIX_COVERAGE_WARN_RATIO`（生产编排默认 0.8）为不可比，没有矩阵覆盖统计为「未判定」，不拿两期覆盖率估算。提醒值未配置时用代码默认 0.8（生产的后端容器里没有这个环境变量，不能因此把所有矿山判成未判定）。**上升 / 下降 / 稳定只统计可比矿山**；不可比与未判定的矿山在「全部」里列出（`comparable` 为 `false` / `null`）并单独计数（`coverage.incomparable_count`、`coverage.comparability_unknown_count`），按方向筛选时不出现。界面与 CSV 对不可比矿山不给占比变化与面积。明细行带 `start_coverage_ratio` / `end_coverage_ratio`（0~1，可空）：取该版本派生统计里的精确值（见下），缺失时取矩阵覆盖统计里对应年份的 `old_valid_ratio` / `new_valid_ratio`，都没有为空，不估算。变化分析只在共同有效范围内成立（`common_valid_area_m2`、`common_valid_ratio` 随行给出）。
 
 ### 分类成果派生统计（2026-11-24 按派生数据性质重构）
 
