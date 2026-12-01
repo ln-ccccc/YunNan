@@ -238,6 +238,13 @@ import global from '@/global';
 // 登录过期时不离开页面（见 utils/authRedirect.js）：本组件登记“是否有未保存的编辑”
 import { setUnsavedEditsProvider } from '@/utils/unsavedEdits.js';
 import {
+  clearEditDraft,
+  decideDraftAction,
+  draftKey,
+  loadEditDraft,
+  saveEditDraft,
+} from '@/utils/editDraftStore.js';
+import {
   DRAW_POINT_STYLES,
   SKETCH_MODE,
   basemapCoverageNotice,
@@ -514,6 +521,15 @@ export default {
     this.destroyMap();
     // 组件销毁后丢弃在途响应（route query 变化会复用实例并发起第二次 reload）
     this.reloadSeq = -1;
+    // 走到这里说明用户已在「未保存提醒」里确认丢弃：排上的草稿写入取消，已存的草稿清掉
+    if (this.draftTimer) {
+      clearTimeout(this.draftTimer);
+      this.draftTimer = null;
+    }
+    if (this.isDirty) {
+      const key = this.currentDraftKey();
+      if (key) clearEditDraft(key);
+    }
   },
   // 审校几十个图斑的误触保护：isDirty 时离开路由必须显式确认（P1-7，
   // geoview-glass-smoke 在案 knownBug 的反转目标）
@@ -544,6 +560,11 @@ export default {
     },
     async reloadResult() {
       if (!(await this.confirmDiscardUnsaved())) return;
+      // 用户确认丢弃当前成果的未保存修改：它的本机草稿一并清掉，切回来时不再提示恢复
+      const discardedKey = this.isDirty ? this.currentDraftKey() : null;
+      if (discardedKey) clearEditDraft(discardedKey);
+      // 新上下文从「没有未保存修改」开始：本机草稿要等读完之后由用户决定去留
+      this.draftHadEdits = false;
       // 竞态守卫：两次 reload 并发时（前进/后退、重复进入），先发后至的旧响应
       // 会把 A 成果的数据装进 B 成果的 context，保存时即写错对象
       const seq = (this.reloadSeq = (this.reloadSeq || 0) + 1);
@@ -766,6 +787,8 @@ export default {
         this.map.on('draw.selectionchange', this.handleSelectionChange);
         this.fitToCurrentFeatures(bounds);
         this.loadSourceImagery();
+        // 误刷新 / 误关闭 / 崩溃之前留下的未保存修改存在本机：画布就绪后问用户要不要恢复
+        this.offerDraftRestore(this.reloadSeq);
       });
     },
     async loadSourceImagery() {
@@ -940,6 +963,116 @@ export default {
       this.canUndo = Boolean(this.history?.canUndo);
       this.canRedo = Boolean(this.history?.canRedo);
       this.isDirty = Boolean(this.history?.isDirty(this.currentDrawJson()));
+      this.syncLocalDraft();
+    },
+    // 未保存的编辑随手存一份到本机（2026-12-01 使用人可靠性）：误刷新、误关闭标签页、
+    // 浏览器崩溃之后重新打开同一成果可以恢复。有修改就防抖写入（0.5 秒内的连续改动合并成
+    // 一次）；回到已保存状态（保存成功 / 放弃修改 / 撤销到底）立即清掉。
+    // 注意只在该清的时候清：reloadResult 会直接把 isDirty 置 false 而不经过这里，之前排上的
+    // 写入发现「没有修改」时什么都不做，草稿才留得下来供重新打开后恢复
+    syncLocalDraft() {
+      if (this.draftTimer) {
+        clearTimeout(this.draftTimer);
+        this.draftTimer = null;
+      }
+      const key = this.currentDraftKey();
+      if (!key) return;
+      if (this.isDirty) {
+        this.draftHadEdits = true;
+        this.draftTimer = setTimeout(() => {
+          this.draftTimer = null;
+          this.writeLocalDraft(key);
+        }, 500);
+      } else if (this.draftHadEdits) {
+        // 只在「有过未保存修改 → 回到已保存」时清（保存成功 / 放弃修改 / 撤销到底）。
+        // 刚打开成果时还没有过修改，不算：那时本机的草稿可能正是要恢复的
+        this.draftHadEdits = false;
+        clearEditDraft(key);
+      }
+    },
+    currentDraftKey() {
+      return this.context?.resultId ? draftKey(this.context.projectId, this.context.resultId) : null;
+    },
+    async writeLocalDraft(key) {
+      // 定时器触发时成果可能已切换、或已不再有未保存修改：那都不是这次要存的内容
+      if (!this.isDirty || !this.draw || !this.result || key !== this.currentDraftKey()) return;
+      await saveEditDraft(key, {
+        baseRevision: this.result.current_revision_no,
+        drawJson: this.currentDrawJson(),
+        featureCount: this.draw.getAll().features.length,
+        updatedAt: Date.now(),
+      });
+    },
+    // 打开成果时看本机有没有它的草稿。草稿基于的版本就是当前版本才恢复；成果已有新版本时
+    // 不恢复（避免把旧版本上的修改盖到新版本上），只让用户下载留存
+    async offerDraftRestore(seq) {
+      const key = this.currentDraftKey();
+      if (!key || !this.draw || !this.result || this.isDirty) return;
+      const draft = await loadEditDraft(key);
+      if (!draft || seq !== this.reloadSeq || !this.draw || this.isDirty) return;
+      const action = decideDraftAction(draft, this.result.current_revision_no);
+      const when = this.formatTime(draft.updatedAt);
+      const countLabel = `${draft.featureCount ?? '?'} 个图斑`;
+      if (action === 'restore') {
+        const restore = await this.$confirm(
+          `发现 ${when} 未保存的修改（${countLabel}，已自动存在本机）。恢复到画布继续编辑？`,
+          '恢复未保存的修改',
+          { confirmButtonText: '恢复修改', cancelButtonText: '丢弃草稿', type: 'warning', closeOnClickModal: false },
+        ).then(() => true, () => false);
+        if (seq !== this.reloadSeq) return;
+        if (restore) {
+          this.restoreLocalDraft(draft);
+        } else {
+          await clearEditDraft(key);
+        }
+        return;
+      }
+      const download = await this.$confirm(
+        `本机有一份 ${when} 的未保存草稿（${countLabel}），但它是在 V${draft.baseRevision} 上修改的，成果当前已是 V${this.result.current_revision_no}。为避免覆盖新版本的修改，不直接恢复；可以下载成文件自行比对。`,
+        '发现旧版本的草稿',
+        { confirmButtonText: '下载草稿文件并删除', cancelButtonText: '暂不处理（下次打开再提醒）', type: 'warning', closeOnClickModal: false },
+      ).then(() => true, () => false);
+      if (!download || seq !== this.reloadSeq) return;
+      this.downloadLocalDraft(draft);
+      await clearEditDraft(key);
+    },
+    restoreLocalDraft(draft) {
+      let featureCollection;
+      try {
+        featureCollection = JSON.parse(draft.drawJson);
+      } catch (error) {
+        this.$message.error('本机草稿已损坏，无法恢复');
+        return;
+      }
+      if (!featureCollection || !Array.isArray(featureCollection.features)) {
+        this.$message.error('本机草稿内容不完整，无法恢复');
+        return;
+      }
+      this.suppressDrawEvents = true;
+      try {
+        this.draw.set(featureCollection);
+      } finally {
+        this.suppressDrawEvents = false;
+      }
+      // 已保存版本仍是编辑基线：撤销可以一路退回已保存的状态
+      this.editGeneration += 1;
+      this.history.record('edit', this.currentDrawJson(), Date.now());
+      this.syncHistoryState();
+      this.setSelectedDrawIds([]);
+      this.$message.success('已恢复未保存的修改；确认无误后请点击「保存新版本」');
+    },
+    downloadLocalDraft(draft) {
+      let collection;
+      try {
+        collection = buildEditableFeatureCollection(JSON.parse(draft.drawJson));
+      } catch (error) {
+        this.$message.error('草稿矢量数据无效，无法下载');
+        return;
+      }
+      saveBlobAsFile(
+        new Blob([JSON.stringify(collection)], { type: 'application/geo+json' }),
+        draftExportFilename(this.context.resultId, draft.baseRevision),
+      );
     },
     recordMutation(kind = 'edit') {
       if (!this.history) return;
@@ -1412,6 +1545,12 @@ export default {
           this.$message.error('该成果已有新版本，请重新加载后再编辑；系统不会自动覆盖他人的修改。');
         } else if (error?.status === 422) {
           this.locateSaveValidationFailure(error, submittedDrawIds);
+        } else if (error?.kind === 'timeout') {
+          // 超时不等于没保存：服务端可能已经写入了新版本。直接重试会撞上「已有新版本」，
+          // 所以先让用户看一眼；修改仍在本机草稿里，没保存上的可以恢复后再存
+          this.$message.error('保存请求超时，暂不能确定是否已保存。请先点「重新加载」查看是否已生成新版本；没有的话，修改仍存在本机，重新打开时会提示恢复。');
+        } else if (error?.kind === 'network') {
+          this.$message.error('网络连接中断，修改仍保留在画布和本机草稿里。请检查网络后重新点击「保存新版本」。');
         } else {
           this.$message.error(error?.message || '保存分类成果失败');
         }
