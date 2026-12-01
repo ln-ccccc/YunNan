@@ -377,6 +377,12 @@ class TestProjectInferenceResults(unittest.TestCase):
         )
         self.assertEqual(vector.current_revision_no, 0)
         self.assertEqual(ClassificationRevision.query.filter_by(result_id=vector.id).count(), 1)
+        # 自动版本（版本 0）的派生统计随发布落盘并带解译范围：趋势表与矿山详情直接读，不必现算
+        from applications.project_hub.classification_stats import read_revision_stats
+
+        baseline = read_revision_stats(project_id, vector.id, 0)
+        self.assertIsNotNone(baseline)
+        self.assertIsNotNone(baseline.get("coverage"))
         published_png = (
             Path(os.environ["PROJECT_STORAGE_ROOT"])
             / f"projects/{project_id}/outputs/inference/101/101+2024.png"

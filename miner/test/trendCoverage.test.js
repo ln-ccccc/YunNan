@@ -1,31 +1,46 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { formatCoverageCell, isIncomparable, trendCoverageThreshold } from '../src/components/trendCoverage.js';
+import {
+  comparability,
+  formatCommonValidCell,
+  formatCoverageCell,
+  formatDeltaCell,
+  warnPercentText,
+} from '../src/components/trendCoverage.js';
 
-// 趋势表的「解译范围」：某一期影像只盖住矿区一角时，两期占比相减得到的升降没有意义
-const partial = { fid: 424, start_coverage_ratio: 0.9974, end_coverage_ratio: 0.057, delta_percent: -65.89 };
+// 可比性由后端按两期解译范围的空间交集（共同有效范围）判定，前端只呈现
+const incomparable = {
+  fid: 424, comparable: false, common_valid_ratio: 0.0565, common_valid_area_m2: 3656.1,
+  start_coverage_ratio: 0.9974, end_coverage_ratio: 0.0571, delta_percent: -65.89,
+};
+const comparable = { fid: 7, comparable: true, common_valid_ratio: 0.97, common_valid_area_m2: 630000, delta_percent: 1.2 };
 
-test('a row is incomparable as soon as either endpoint is known to cover too little of the mine', () => {
-  assert.equal(isIncomparable(partial, 0.8), true);
-  assert.equal(isIncomparable({ start_coverage_ratio: 0.99, end_coverage_ratio: 0.97 }, 0.8), false);
-  // 只有起始年份低：同样不可比
-  assert.equal(isIncomparable({ start_coverage_ratio: 0.4, end_coverage_ratio: null }, 0.8), true);
-  // 两端都无从得知：不算不可比（不把未知当成 0）
-  assert.equal(isIncomparable({ start_coverage_ratio: null, end_coverage_ratio: null }, 0.8), false);
-  assert.equal(isIncomparable({}, 0.8), false);
+test('comparability comes straight from the backend verdict', () => {
+  assert.equal(comparability(incomparable), 'incomparable');
+  assert.equal(comparability(comparable), 'comparable');
+  // 没有共同有效范围数据（或没配提醒值）时不猜
+  assert.equal(comparability({ comparable: null, start_coverage_ratio: 0.9, end_coverage_ratio: 0.9 }), 'unknown');
+  assert.equal(comparability({}), 'unknown');
 });
 
-test('coverage cell lists both endpoints and says 未知 where the backend cannot tell', () => {
-  assert.equal(formatCoverageCell(partial), '99.7% → 5.7%');
+test('coverage cells list both endpoints and the common range', () => {
+  assert.equal(formatCoverageCell(incomparable), '99.7% → 5.7%');
+  assert.equal(formatCommonValidCell(incomparable), '3,656 m²（5.7%）');
   assert.equal(formatCoverageCell({ start_coverage_ratio: 0.9974 }), '99.7% → 未知');
-  assert.equal(formatCoverageCell({}), '未知');
+  assert.equal(formatCommonValidCell({}), '未知');
+  assert.equal(formatCommonValidCell({ common_valid_ratio: 0.5 }), '比例未知（50.0%）');
 });
 
-test('threshold comes from the report and falls back to the documented default', () => {
-  assert.equal(trendCoverageThreshold({ coverage_warn_ratio: 0.6 }), 0.6);
-  assert.equal(trendCoverageThreshold({ coverage_warn_ratio: null }), 0.8);
-  assert.equal(trendCoverageThreshold(null), 0.8);
-  // 配置值超出 0~1 视为没给
-  assert.equal(trendCoverageThreshold({ coverage_warn_ratio: 80 }), 0.8);
+test('an incomparable mine gets no rise or fall number', () => {
+  assert.equal(formatDeltaCell(incomparable), '不可比');
+  assert.equal(formatDeltaCell(comparable), '1.20');
+  // 未判定的照常给数，由界面加「可比性未判定」标记
+  assert.equal(formatDeltaCell({ comparable: null, delta_percent: -3.456 }), '-3.46');
+  assert.equal(formatDeltaCell({ comparable: true, delta_percent: null }), '-');
+});
+
+test('warn percent text says when no threshold is configured', () => {
+  assert.equal(warnPercentText(0.8), '80%');
+  assert.equal(warnPercentText(null), '（未配置）');
 });

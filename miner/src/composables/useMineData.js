@@ -2,7 +2,7 @@ import { ref, unref } from 'vue';
 import axios from 'axios';
 import { saveBlobAsFile } from '../utils/blobDownload.js';
 import { buildCsv, extractErrorMessage, toFiniteOrNull } from '../utils/displayHelpers.js';
-import { isIncomparable, trendCoverageThreshold } from '../components/trendCoverage.js';
+import { comparability } from '../components/trendCoverage.js';
 
 const rawMinerApiBase = import.meta.env?.VITE_MINER_API_BASE_URL;
 const MINER_API_BASE_URL = rawMinerApiBase ? String(rawMinerApiBase).replace(/\/$/, '') : '';
@@ -379,20 +379,24 @@ export function useMineData(projectId) {
   const exportTrendReport = async () => {
     const rows = trendReport.value?.tables?.selected_class_rows || [];
     const report = trendReport.value || {};
-    const threshold = trendCoverageThreshold(report);
+    // 解译范围、两期共同有效范围与可比性随行导出：不可比的矿山两期占比不能相减，
+    // 页面上不给升降，导出里同样留空，避免拿去当结论
     const coveragePercent = (value) => {
       const ratio = toFiniteOrNull(value);
       return ratio === null ? '' : (ratio * 100).toFixed(1);
     };
-    // 解译范围两列 + 是否可比：某一期只盖住矿区一部分时，导出的升降与页面上一样要带着这个标记
-    const header = ['FID', 'MineName', 'StartYear', 'EndYear', 'StartCoveragePercent', 'EndCoveragePercent', 'Comparable', 'StartPercent', 'EndPercent', 'DeltaPercent', 'StartAreaKm2', 'EndAreaKm2', 'DeltaAreaKm2'];
-    const lines = rows.map((r) => [
-      r.fid, r.mine_name, r.start_year, r.end_year,
-      coveragePercent(r.start_coverage_ratio), coveragePercent(r.end_coverage_ratio),
-      isIncomparable(r, threshold) ? '否' : '是',
-      r.start_percent, r.end_percent, r.delta_percent,
-      r.start_area_km2, r.end_area_km2, r.delta_area_km2,
-    ]);
+    const comparableText = (row) => ({ comparable: '是', incomparable: '否', unknown: '未判定' })[comparability(row)];
+    const header = ['FID', 'MineName', 'StartYear', 'EndYear', 'StartCoveragePercent', 'EndCoveragePercent', 'CommonValidPercent', 'Comparable', 'StartPercent', 'EndPercent', 'DeltaPercent', 'StartAreaKm2', 'EndAreaKm2', 'DeltaAreaKm2'];
+    const lines = rows.map((r) => {
+      const comparable = comparability(r) === 'comparable';
+      return [
+        r.fid, r.mine_name, r.start_year, r.end_year,
+        coveragePercent(r.start_coverage_ratio), coveragePercent(r.end_coverage_ratio), coveragePercent(r.common_valid_ratio),
+        comparableText(r),
+        r.start_percent, r.end_percent, comparable ? r.delta_percent : '',
+        comparable ? r.start_area_km2 : '', comparable ? r.end_area_km2 : '', comparable ? r.delta_area_km2 : '',
+      ];
+    });
     // BOM 让 Excel 正确识别 UTF-8；单元格已做公式注入中和
     const blob = new Blob([buildCsv(header, lines)], { type: 'text/csv;charset=utf-8;' });
     saveBlobAsFile(blob, `trend_report_${Date.now()}.csv`);

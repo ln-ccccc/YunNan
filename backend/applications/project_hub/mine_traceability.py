@@ -31,13 +31,11 @@ from applications.project_hub.classification_stats import (
     MATRIX_STATE_PENDING,
     _AREA_SOURCE_INFERENCE,
     _AREA_SOURCE_REVISED,
-    _result_roi_geometry,
     effective_result_refs_by_project,
     evaluate_change_matrix_state,
     request_change_matrix_rebuild,
     resolve_result_stats,
     select_effective_result_refs,
-    vector_coverage,
 )
 from applications.project_hub.project_map import (
     list_project_original_imagery,
@@ -102,9 +100,11 @@ def _years_payload(project, fid_value):
         )
         ratio_index = ratio_years.index(year) if year in ratio_years else None
         manual = result.vector_status != "vector_failed" and int(result.current_revision_no or 0) > 0
+        # 版本统计随版本落盘（保存、发布时写）；缺失则按当前矢量现算同一个纯函数并补写。显式清空时为全 0
+        revision_stats = resolve_result_stats(project.id, result)
+        coverage = revision_stats.get("coverage")
         if manual:
-            # 修订统计随修订落盘；缺失则按当前矢量现算同一个纯函数。显式清空时为全 0
-            class_ratio = dict(resolve_result_stats(project.id, result)["percent"])
+            class_ratio = dict(revision_stats["percent"])
             area_source = _AREA_SOURCE_REVISED
         elif ratio_index is not None:
             class_ratio = _inference_percent(ratio_doc, ratio_index)
@@ -128,11 +128,7 @@ def _years_payload(project, fid_value):
             "class_ratio_area_source": area_source,
             # 解译范围盖住矿区的比例：占比的分母是图斑自身，影像只盖住矿区一角时
             # 占比描述的只是那一角，必须让使用人看得到这一年到底解译了多大范围
-            "coverage": vector_coverage(
-                result.current_feature_collection_json if manual
-                else (result.auto_feature_collection_json or result.current_feature_collection_json),
-                _result_roi_geometry(result),
-            ),
+            "coverage": coverage,
             "revisions": [
                 {
                     "revision_no": audit.revision_no,

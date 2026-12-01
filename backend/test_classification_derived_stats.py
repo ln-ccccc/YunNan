@@ -604,7 +604,7 @@ class TestClassificationDerivedStats(unittest.TestCase):
         db.session.commit()
 
     def test_traceability_reports_how_much_of_the_mine_each_year_covers(self):
-        """2026-12-01 真实数据：2025 年影像只盖住矿区 5.7%，页面却写「草地 83%」——
+        """2026-12-01 真实数据：2025 年影像只盖住矿区 5.7%，页面上却写「草地 83%」——
         占比的分母是图斑自身。每个年份条目带上这一年图斑盖住矿区的比例。"""
         self._login()
         project_id = self._create_project("解译范围项目")
@@ -617,17 +617,46 @@ class TestClassificationDerivedStats(unittest.TestCase):
             self.assertLess(coverage["mine_area_m2"], 4.6e8)
             self.assertLess(coverage["interpreted_area_m2"], coverage["mine_area_m2"] * 0.003)
 
-        # 把 2024 改成铺满整个矿区的图斑 → 这一年覆盖 100%，另一年不受影响
+        # 解译范围随版本统计落盘：第一次读取后自动版本（版本 0）的 sidecar 就带上，之后不再现算
+        baseline = classification_stats.read_revision_stats(project_id, results[2023].id, 0)
+        self.assertIsNotNone(baseline, "首次读取应把自动版本的派生统计写盘")
+        self.assertAlmostEqual(baseline["coverage"]["interpreted_ratio"], 0.0025, places=5)
+        with patch.object(classification_stats, "vector_coverage", side_effect=AssertionError("应读缓存，不再现算")):
+            again = self._traceability(project_id, 713)
+        self.assertEqual(self._year(again, 2023)["coverage"], baseline["coverage"])
+
+        # 把 2024 改成铺满整个矿区的图斑 → 这一年覆盖 100%，另一年不受影响；保存时就把新版本的解译范围算好
         full = {"type": "FeatureCollection", "features": [
             {"type": "Feature", "properties": {"class_code": 4, "feature_id": "auto-1-4-1"}, "geometry": ROI},
         ]}
         response = self._save(project_id, results[2024].id, 0, full)
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        saved = classification_stats.read_revision_stats(project_id, results[2024].id, 1)
+        self.assertEqual(saved["coverage"]["interpreted_ratio"], 1.0)
         payload = self._traceability(project_id, 713)
         self.assertEqual(self._year(payload, 2024)["coverage"]["interpreted_ratio"], 1.0)
         self.assertAlmostEqual(self._year(payload, 2023)["coverage"]["interpreted_ratio"], 0.0025, places=5)
 
-    def test_vector_coverage_does_not_double_count_overlap_and_ignores_area_outside_the_mine(self):
+    def test_legacy_sidecar_without_coverage_is_filled_on_first_read(self):
+        """这一步之前保存的修订没有解译范围：读取时现算一次并写回同一个 sidecar。"""
+        self._login()
+        project_id = self._create_project("补写解译范围项目")
+        _fid_dir, results = self._seed_mine(project_id)
+        self._save(project_id, results[2024].id, 0, _single_fc(5))
+        sidecar = classification_stats._revision_stats_path(project_id, results[2024].id, 1)
+        stored = json.loads(sidecar.read_text(encoding="utf-8"))
+        del stored["coverage"]  # 模拟旧版本写出的 sidecar
+        sidecar.write_text(json.dumps(stored, ensure_ascii=False), encoding="utf-8")
+
+        payload = self._traceability(project_id, 713)
+        coverage = self._year(payload, 2024)["coverage"]
+        self.assertIsNotNone(coverage)
+        self.assertLess(coverage["interpreted_ratio"], 0.001)  # 只剩 0.001°×0.001° 的小水体面
+        refilled = json.loads(sidecar.read_text(encoding="utf-8"))
+        self.assertEqual(refilled["coverage"]["interpreted_ratio"], coverage["interpreted_ratio"])
+        self.assertEqual(refilled["percent"], stored["percent"])  # 原有的占比不变
+
+    def test_vector_coverage_is_exact_regardless_of_parcel_count(self):
         square = [[100.0, 26.0], [100.01, 26.0], [100.01, 25.99], [100.0, 25.99], [100.0, 26.0]]  # 0.01°×0.01°
 
         def fc(*geometries):
@@ -651,78 +680,82 @@ class TestClassificationDerivedStats(unittest.TestCase):
             ROI,
         )
         self.assertAlmostEqual(half_outside["interpreted_ratio"], 0.25, places=4)
-        # 图斑太多时不做叠加（实测 7200 个要 4.7 秒），退回面积合计估算：仍然给出比例，只是不去重、不裁越界部分
-        with patch.object(classification_stats, "_EXACT_COVERAGE_MAX_FEATURES", 1), patch.object(
-            classification_stats, "_union_inside_roi_area_m2", side_effect=AssertionError("不应做叠加")
-        ):
-            estimated = classification_stats.vector_coverage(
-                fc({"type": "Polygon", "coordinates": [square]}, {"type": "Polygon", "coordinates": [square]}), ROI
-            )
-        self.assertAlmostEqual(estimated["interpreted_ratio"], 0.005, places=6)  # 两个重叠的面被算了两次
+        # 图斑再多也是精确叠加（正式统计口径不按图斑数退回估算）：一万个首尾相接的小方格铺满矿区
+        step = 0.2 / 100
+        grid = []
+        for row in range(100):
+            for col in range(100):
+                x, y = 99.9 + col * step, 25.9 + row * step
+                grid.append({"type": "Polygon", "coordinates": [
+                    [[x, y], [x + step, y], [x + step, y + step], [x, y + step], [x, y]],
+                ]})
+        tiled = classification_stats.vector_coverage(fc(*grid), ROI)
+        self.assertAlmostEqual(tiled["interpreted_ratio"], 1.0, places=3)  # 经纬度方格投影后边缘不重合，差在万分之一
+        # 不是面的几何：算不出就给 None，不抛异常，也不拿估算冒充
+        self.assertIsNone(classification_stats.vector_coverage(fc({"type": "LineString", "coordinates": square}), ROI))
         # 缺矿区边界：不猜；图斑为空：0
         self.assertIsNone(classification_stats.vector_coverage(fc({"type": "Polygon", "coordinates": [square]}), None))
         self.assertEqual(classification_stats.vector_coverage(fc(), ROI)["interpreted_ratio"], 0.0)
 
-    def test_trend_rows_carry_interpreted_coverage_and_count_partial_years(self):
-        """趋势表给出两端年份图斑盖住矿区的比例：低于提醒阈值的矿山单独计数。"""
+    def test_trend_excludes_incomparable_mines_and_counts_them_separately(self):
+        """可比性看两期解译范围的空间交集（共同有效范围）；不可比与无从判断的矿山不进升降统计。"""
         from applications.project_hub.project_map import get_project_trend_report
 
         self._login()
-        project_id = self._create_project("趋势解译范围项目")
+        project_id = self._create_project("趋势可比性项目")
         _dir_713, results = self._seed_mine(project_id, 713)
         self._seed_mine(project_id, 714)
-        self._seed_two_trend_mines(project_id, (713, 714), 1_000_000.0)  # 矿山面积各 1 km²
-        # 713：2024 改到只剩一个小水体面（图斑面积约为矿区的 1%）。保存会同步重算矩阵并
-        #      建出 change_matrix 目录；删掉 713 的矩阵，验证没有矩阵时的两条取值路径
+        self._seed_mine(project_id, 715)
+        self._seed_two_trend_mines(project_id, (713, 714, 715), 1_000_000.0)  # 矿山面积各 1 km²
+        # 713：2024 修订（保存会同步重算矩阵并建出 change_matrix 目录），随后删掉它的矩阵 → 交集无从得知
         self._save(project_id, results[2024].id, 0, _single_fc(5))
         matrix_dir = self.storage_root / "projects" / str(project_id) / "outputs" / "change_matrix"
         matrix_dir.mkdir(parents=True, exist_ok=True)
-        # 713 没有矩阵文件：2023 未修订，覆盖比例无从得知；2024 已修订，按图斑面积估算
         (matrix_dir / "713.json").unlink(missing_ok=True)
-        # 714：两期都未修订，覆盖统计只在变化矩阵文件里（推理发布时写的）
-        (matrix_dir / "714.json").write_text(json.dumps({
-            "has_change_matrix": True, "old_year": 2023, "new_year": 2024,
-            "coverage": {
-                "old_year": 2023, "new_year": 2024,
-                "old_valid_ratio": 0.9974, "new_valid_ratio": 0.057, "common_valid_ratio": 0.0565,
-            },
-        }), encoding="utf-8")
+
+        def write_matrix(fid, common, old, new):
+            (matrix_dir / f"{fid}.json").write_text(json.dumps({
+                "has_change_matrix": True, "old_year": 2023, "new_year": 2024,
+                "coverage": {
+                    "old_year": 2023, "new_year": 2024, "common_valid_area_m2": common * 493e6,
+                    "old_valid_ratio": old, "new_valid_ratio": new, "common_valid_ratio": common,
+                },
+            }), encoding="utf-8")
+
+        write_matrix(714, 0.0565, 0.9974, 0.057)  # 两期各自都「有数」，但空间交集只有 5.65% → 不可比
+        write_matrix(715, 0.97, 0.99, 0.98)      # 交集 97% → 可比
 
         with patch.dict(os.environ, {"CHANGE_MATRIX_COVERAGE_WARN_RATIO": "0.8"}):
             report = get_project_trend_report(project_id, None, class_name="water", direction="all")
         rows = {row["fid"]: row for row in report["tables"]["selected_class_rows"]}
-        self.assertIsNone(rows[713]["start_coverage_ratio"])  # 未修订又没有矩阵：无从得知，不猜
-        self.assertGreater(rows[713]["end_coverage_ratio"], 0.008)  # 修订年份按图斑面积估算
-        self.assertLess(rows[713]["end_coverage_ratio"], 0.02)
-        # 714 取矩阵里的覆盖统计：与矿山详情「变化矩阵」页签的「某年有效覆盖」是同一个数
+        self.assertEqual(
+            report["coverage"],
+            {"matrix_ready_count": 3, "matrix_missing_count": 0, "comparable_count": 1,
+             "incomparable_count": 1, "comparability_unknown_count": 1},
+        )
+        self.assertIsNone(rows[713]["comparable"])
+        self.assertFalse(rows[714]["comparable"])
+        self.assertTrue(rows[715]["comparable"])
+        self.assertEqual(rows[714]["common_valid_ratio"], 0.0565)
+        # 升降计数只含可比矿山：三座里只有 715 被计入（水体 20% → 10%，下降）
+        self.assertEqual(report["class_trends"]["selected_class"], {"upward_count": 0, "downward_count": 1, "stable_count": 0})
+        # 可比矿山排在前面；按方向筛选时不可比的矿山不会混进来
+        self.assertEqual(report["tables"]["selected_class_rows"][0]["fid"], 715)
+        with patch.dict(os.environ, {"CHANGE_MATRIX_COVERAGE_WARN_RATIO": "0.8"}):
+            downward = get_project_trend_report(project_id, None, class_name="water", direction="down")
+        self.assertEqual([row["fid"] for row in downward["tables"]["selected_class_rows"]], [715])
+        # 端点覆盖率：修订年份取版本统计里的精确值；未修订年份没有版本统计时取矩阵覆盖统计
+        self.assertLess(rows[713]["end_coverage_ratio"], 0.001)  # 只剩一个 0.001°×0.001° 的小水体面
+        self.assertIsNone(rows[713]["start_coverage_ratio"])
         self.assertEqual(rows[714]["start_coverage_ratio"], 0.9974)
-        self.assertEqual(rows[714]["end_coverage_ratio"], 0.057)
-        self.assertEqual(report["coverage_warn_ratio"], 0.8)
-        # 一端已知盖不住矿区就计入（713 的另一端未知不影响这个判断）
-        self.assertEqual(report["coverage"]["low_coverage_count"], 2)
-
-        # 没配提醒阈值：比例照样给，只是不计数
+        self.assertEqual(rows[715]["end_coverage_ratio"], 0.98)
+        # 没配提醒值就不判可比性（不猜）：全部计入「无从判断」，升降计数为 0
         with patch.dict(os.environ, {"CHANGE_MATRIX_COVERAGE_WARN_RATIO": ""}):
             report = get_project_trend_report(project_id, None, class_name="water", direction="all")
         self.assertIsNone(report["coverage_warn_ratio"])
-        self.assertEqual(report["coverage"]["low_coverage_count"], 0)
-        self.assertEqual(
-            next(row for row in report["tables"]["selected_class_rows"] if row["fid"] == 714)["end_coverage_ratio"],
-            0.057,
-        )
-
-        # 修订年份也有矩阵时优先取矩阵里的数：与矿山详情「变化矩阵」页签的「某年有效覆盖」一致
-        (matrix_dir / "713.json").write_text(json.dumps({
-            "has_change_matrix": True, "old_year": 2023, "new_year": 2024,
-            "coverage": {
-                "old_year": 2023, "new_year": 2024,
-                "old_valid_ratio": 0.9974, "new_valid_ratio": 0.0112, "common_valid_ratio": 0.011,
-            },
-        }), encoding="utf-8")
-        report = get_project_trend_report(project_id, None, class_name="water", direction="all")
-        rows = {row["fid"]: row for row in report["tables"]["selected_class_rows"]}
-        self.assertEqual(rows[713]["start_coverage_ratio"], 0.9974)
-        self.assertEqual(rows[713]["end_coverage_ratio"], 0.0112)
+        self.assertEqual(report["coverage"]["comparable_count"], 0)
+        self.assertEqual(report["coverage"]["comparability_unknown_count"], 3)
+        self.assertEqual(sum(report["class_trends"]["selected_class"].values()), 0)
 
 
 if __name__ == "__main__":

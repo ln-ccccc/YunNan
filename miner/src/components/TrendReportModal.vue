@@ -43,9 +43,18 @@
             <div class="label">缺少两期分类占比</div>
             <div class="value">{{ report.coverage?.matrix_missing_count || 0 }}</div>
           </div>
-          <div class="summary-item" data-testid="low-coverage-card">
-            <div class="label">解译范围不足、不可比</div>
-            <div class="value warn">{{ report.coverage?.low_coverage_count || 0 }}</div>
+          <!-- 升降只统计可比矿山：两期解译范围的空间交集（共同有效范围）够大的才算 -->
+          <div class="summary-item" data-testid="comparable-card">
+            <div class="label">可比矿山数</div>
+            <div class="value">{{ report.coverage?.comparable_count || 0 }}</div>
+          </div>
+          <div class="summary-item" data-testid="incomparable-card">
+            <div class="label">不可比矿山数</div>
+            <div class="value warn">{{ report.coverage?.incomparable_count || 0 }}</div>
+          </div>
+          <div class="summary-item" data-testid="unknown-card">
+            <div class="label">可比性未判定</div>
+            <div class="value">{{ report.coverage?.comparability_unknown_count || 0 }}</div>
           </div>
           <div class="summary-item">
             <div class="label">{{ currentClassLabel }}上升数</div>
@@ -63,9 +72,10 @@
 
         <div class="table-title">{{ tableTitle }}</div>
         <p v-if="selectedRows.length" class="area-note">
-          地类占比以当年的解译范围（图斑覆盖的区域）为分母。某一期影像只盖住矿区一部分时，
-          两期占比不能直接比较：「解译范围占矿区」低于提醒值的行标为「不可比」，仍计入上面的上升 / 下降数，
-          请到矿山详情里核对。未修订年份的地类面积按当期分类占比乘矿山面积估算，已修订年份取图斑面积。
+          地类占比以当年的解译范围（图斑覆盖的区域）为分母。两期解译范围的空间交集（「两期共同有效范围」）
+          低于提醒值 {{ warnPercent }} 的矿山标为「不可比」：两期占比各自描述的是不同范围的地物，相减没有含义，
+          因此不计入上面的上升 / 下降 / 稳定，只单独计数。变化分析只在共同有效范围内成立，范围见矿山详情「变化矩阵」。
+          未修订年份的地类面积按当期分类占比乘矿山面积估算，已修订年份取图斑面积。
         </p>
         <div class="table-wrap">
           <table class="data-table">
@@ -76,6 +86,7 @@
                 <th>起始年份</th>
                 <th>结束年份</th>
                 <th>解译范围占矿区（起 → 止）</th>
+                <th>两期共同有效范围</th>
                 <th>起始占比(%)</th>
                 <th>结束占比(%)</th>
                 <th>占比变化(百分点)</th>
@@ -86,25 +97,28 @@
               </tr>
             </thead>
             <tbody>
-              <tr v-for="row in selectedRows" :key="row.fid" :data-incomparable="isIncomparable(row, coverageThresholdValue) ? 'true' : 'false'">
+              <tr v-for="row in selectedRows" :key="row.fid" :data-comparability="comparability(row)">
                 <td>{{ row.fid }}</td>
                 <td>{{ row.mine_name || '-' }}</td>
                 <td>{{ row.start_year }}</td>
                 <td>{{ row.end_year }}</td>
-                <td class="coverage-cell" :class="{ 'coverage-warn': isIncomparable(row, coverageThresholdValue) }">{{ formatCoverageCell(row) }}</td>
-                <td>{{ formatNum(row.start_percent, 2) }}</td>
-                <td>{{ formatNum(row.end_percent, 2) }}</td>
-                <td :class="deltaClass(row.delta_percent)">
-                  {{ formatNum(row.delta_percent, 2) }}
-                  <span v-if="isIncomparable(row, coverageThresholdValue)" class="tag-incomparable" data-testid="incomparable-tag">不可比</span>
+                <td class="coverage-cell" :class="{ 'coverage-warn': comparability(row) === 'incomparable' }">{{ formatCoverageCell(row) }}</td>
+                <td class="coverage-cell" :class="{ 'coverage-warn': comparability(row) === 'incomparable' }">{{ formatCommonValidCell(row) }}</td>
+                <!-- 不可比的矿山：各年占比只描述当年的解译范围，两期不能相减，不给升降 -->
+                <td :class="{ 'muted-cell': comparability(row) !== 'comparable' }" :title="comparability(row) === 'comparable' ? null : '只描述当年的解译范围'">{{ formatNum(row.start_percent, 2) }}</td>
+                <td :class="{ 'muted-cell': comparability(row) !== 'comparable' }" :title="comparability(row) === 'comparable' ? null : '只描述当年的解译范围'">{{ formatNum(row.end_percent, 2) }}</td>
+                <td :class="comparability(row) === 'comparable' ? deltaClass(row.delta_percent) : 'muted-cell'">
+                  {{ formatDeltaCell(row) }}
+                  <span v-if="comparability(row) === 'incomparable'" class="tag-incomparable" data-testid="incomparable-tag">共同有效范围不足</span>
+                  <span v-else-if="comparability(row) === 'unknown'" class="tag-unknown" data-testid="unknown-tag">可比性未判定</span>
                 </td>
                 <td>{{ formatAreaKm2(deriveMineAreaKm2(row)) }}</td>
                 <td>{{ formatAreaKm2(getStartAreaKm2(row)) }}</td>
                 <td>{{ formatAreaKm2(getEndAreaKm2(row)) }}</td>
-                <td :class="deltaClass(getDeltaAreaKm2(row))">{{ formatAreaKm2(getDeltaAreaKm2(row)) }}</td>
+                <td :class="comparability(row) === 'comparable' ? deltaClass(getDeltaAreaKm2(row)) : 'muted-cell'">{{ formatAreaKm2(getDeltaAreaKm2(row)) }}</td>
               </tr>
               <tr v-if="!selectedRows.length">
-                <td colspan="12" class="empty">{{ emptyText }}</td>
+                <td colspan="13" class="empty">{{ emptyText }}</td>
               </tr>
             </tbody>
           </table>
@@ -117,7 +131,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
 import { formatRatioClass } from './mineDetailPresentation.js';
-import { formatCoverageCell, isIncomparable, trendCoverageThreshold } from './trendCoverage.js';
+import { comparability, formatCommonValidCell, formatCoverageCell, formatDeltaCell, warnPercentText } from './trendCoverage.js';
 import { toFiniteOrNull } from '../utils/displayHelpers.js';
 
 const props = defineProps({
@@ -161,8 +175,8 @@ const currentClassLabel = computed(() => {
 });
 
 const selectedRows = computed(() => props.report?.tables?.selected_class_rows || []);
-// 解译范围提醒值：后端按配置下发，没给时用默认值
-const coverageThresholdValue = computed(() => trendCoverageThreshold(props.report));
+// 共同有效范围低于提醒值（后端按配置下发）的矿山不可比；没配提醒值时后端不判可比性
+const warnPercent = computed(() => warnPercentText(props.report?.coverage_warn_ratio));
 
 const directionLabel = computed(() => {
   const direction = props.report?.filters?.direction || selectedDirection.value;
@@ -390,12 +404,17 @@ const formatAreaKm2 = (v) => {
 .data-table {
   width: 100%;
   border-collapse: collapse;
-  min-width: 1240px;
+  min-width: 1400px;
 }
 
 /* 某一期影像只盖住矿区一部分：这一行的升降不可比 */
 .data-table .coverage-cell {
   white-space: nowrap;
+}
+
+/* 不可比 / 未判定的矿山：占比只描述当年的解译范围，弱化显示，不给升降 */
+.data-table .muted-cell {
+  opacity: 0.5;
 }
 
 .data-table .coverage-warn,
@@ -404,12 +423,20 @@ const formatAreaKm2 = (v) => {
   font-weight: 600;
 }
 
+.tag-unknown,
 .tag-incomparable {
   margin-left: 6px;
+  white-space: nowrap;
   padding: 1px 6px;
   border: 1px solid rgba(229, 162, 74, 0.6);
   border-radius: 4px;
   font-size: 11px;
+}
+
+.tag-unknown {
+  color: #8da3b6;
+  font-weight: 500;
+  border-color: rgba(141, 163, 182, 0.6);
 }
 
 .data-table th,

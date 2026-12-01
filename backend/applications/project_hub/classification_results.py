@@ -22,6 +22,7 @@ from applications.models.project import Project
 from applications.models.project_spatial import ProjectSpatialResource
 from applications.project_hub.classification_stats import (
     _effective_result_refs_by_year,
+    _result_roi_geometry,
     _revision_stats_path,
     request_change_matrix_rebuild_for_result,
     write_revision_stats,
@@ -699,7 +700,9 @@ def save_classification_revision(project_id, result_id, payload, *, actor, body_
         # 更新处落败，走不到这里），此时才写修订的派生统计 sidecar——先文件、后提交
         # 数据库。写失败不阻断保存：读端在 sidecar 缺失时按当前矢量现算同一个纯函数
         try:
-            write_revision_stats(result.project_id, result.id, revision_no, feature_collection)
+            write_revision_stats(
+                result.project_id, result.id, revision_no, feature_collection, _result_roi_geometry(result)
+            )
         except OSError:
             LOGGER.warning(
                 "修订派生统计写盘失败（读取时将现算）result_id=%s revision_no=%s",
@@ -915,4 +918,10 @@ def publish_classification_result(
         )
     )
     db.session.commit()
+    # 自动版本（版本 0）的解译范围随发布落盘：趋势表与矿山详情直接读，不必等第一次打开时现算。
+    # 只是派生缓存，写失败不影响发布（读端发现缺失会现算并补写）
+    try:
+        write_revision_stats(project_id, result.id, 0, feature_collection, roi_geometry)
+    except Exception:  # noqa: BLE001
+        LOGGER.warning("自动版本解译范围写盘失败 result_id=%s", result.id, exc_info=True)
     return serialize_classification_result(result)

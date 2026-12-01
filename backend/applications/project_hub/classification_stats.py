@@ -48,9 +48,10 @@ import rasterio
 from affine import Affine
 from flask import current_app
 from rasterio.features import rasterize
-from rasterio.warp import transform_geom
+from rasterio.warp import transform, transform_geom
 
 from applications.kml_roi.change_matrix import CLASS_NAMES
+from shapely.ops import unary_union
 from applications.project_hub._geometry import geometry_area_m2
 from applications.project_hub.change_matrix_grid import build_comparison_grid, coverage_summary, utm_crs_for
 from applications.project_hub.spatial_storage import get_storage_root, resolve_storage_path
@@ -147,8 +148,8 @@ def compute_vector_class_ratio(feature_collection):
     return {name: round(areas[name] / total * 100.0, 2) for name in CLASS_NAMES}
 
 
-def compute_revision_stats(feature_collection):
-    """一个修订的派生统计（纯函数）：占比、绝对面积、图斑数。
+def compute_revision_stats(feature_collection, roi_geometry=None):
+    """一个修订的派生统计（纯函数）：占比、绝对面积、图斑数；给了矿区边界时附解译范围 coverage。
 
     显式清空（features=[]）时占比为全 0——人工删光图斑是真实状态，不能回落成别的值。
     """
@@ -156,7 +157,7 @@ def compute_revision_stats(feature_collection):
     features = collection.get("features") or []
     areas = compute_vector_class_areas(collection)
     total = sum(areas.values())
-    return {
+    stats = {
         "percent": (
             {name: round(areas[name] / total * 100.0, 2) for name in CLASS_NAMES}
             if total > 0
@@ -165,46 +166,107 @@ def compute_revision_stats(feature_collection):
         "area_m2": {name: round(value, 2) for name, value in areas.items()},
         "feature_count": len(features),
     }
+    if roi_geometry is not None:
+        stats["coverage"] = vector_coverage(collection, roi_geometry)
+    return stats
+
+
+def _projected_faces(geometries, crs):
+    """把一组 EPSG:4326 的 Polygon/MultiPolygon 变换到目标坐标系，返回 shapely 面（去掉 Z）。
+
+    所有环的坐标摊平成一个数组只做一次坐标变换：逐个几何调用 GDAL 变换时，光函数调用
+    开销就是秒级（实测 7200 个图斑 1.3 秒 → 0.36 秒）。几何类型不是面时抛 ValueError。
+    """
+    from shapely.geometry import MultiPolygon, Polygon
+
+    ring_sizes = []
+    layout = []
+    x_parts = []
+    y_parts = []
+    for geometry in geometries:
+        geometry_type = geometry.get("type") if isinstance(geometry, dict) else None
+        if geometry_type == "Polygon":
+            polygons = [geometry.get("coordinates") or []]
+        elif geometry_type == "MultiPolygon":
+            polygons = geometry.get("coordinates") or []
+        else:
+            raise ValueError(f"不支持的几何类型: {geometry_type}")
+        counts = []
+        for polygon in polygons:
+            counts.append(len(polygon))
+            for ring in polygon:
+                coordinates = np.asarray(ring, dtype="float64")
+                if coordinates.ndim != 2 or coordinates.shape[1] < 2 or len(coordinates) < 4:
+                    raise ValueError("环坐标不完整")
+                ring_sizes.append(len(coordinates))
+                x_parts.append(coordinates[:, 0])
+                y_parts.append(coordinates[:, 1])
+        layout.append(counts)
+    if not ring_sizes:
+        return []
+    x_values = np.concatenate(x_parts)
+    y_values = np.concatenate(y_parts)
+    projected_x, projected_y = transform("EPSG:4326", crs, x_values.copy(), y_values.copy())
+    x_values = np.asarray(projected_x)
+    y_values = np.asarray(projected_y)
+
+    faces = []
+    ring_index = 0
+    position = 0
+    for counts in layout:
+        parts = []
+        for ring_count in counts:
+            rings = []
+            for _ in range(ring_count):
+                size = ring_sizes[ring_index]
+                ring_index += 1
+                rings.append(np.column_stack([x_values[position:position + size], y_values[position:position + size]]))
+                position += size
+            parts.append(Polygon(rings[0], rings[1:]))
+        faces.append(parts[0] if len(parts) == 1 else MultiPolygon(parts))
+    return faces
+
+
+def _utm_crs_of(roi_geometry):
+    from shapely.geometry import shape
+
+    west, south, east, north = shape(roi_geometry).bounds
+    return utm_crs_for((west + east) / 2.0, (south + north) / 2.0)
 
 
 def _union_inside_roi_area_m2(geometries, roi_geometry):
     """图斑合并后与矿区边界的交集面积、矿区面积（m²，同一个矿区所在 UTM 平面上量）。
 
     合并是为了去掉图斑之间的重叠，求交是为了去掉越出矿界的部分——两者都会让
-    「图斑面积合计」大于真正盖住的矿区面积。叠加失败（自相交等）返回 None。
+    「图斑面积合计」大于真正盖住的矿区面积。几何自相交等导致叠加失败时先修复再算；
+    仍失败返回 None（调用方按「算不出」处理，不拿估算值冒充）。
     """
     try:
-        from shapely.geometry import shape
-        from shapely.ops import transform as shapely_transform, unary_union
-
-        west, south, east, north = shape(roi_geometry).bounds
-        crs = utm_crs_for((west + east) / 2.0, (south + north) / 2.0)
-
-        def flat(geometry):
-            projected = shape(transform_geom("EPSG:4326", crs, geometry))
-            return shapely_transform(lambda x, y, z=None: (x, y), projected)
-
-        mine = flat(roi_geometry)
-        covered = unary_union([flat(geometry) for geometry in geometries]).intersection(mine).area
+        crs = _utm_crs_of(roi_geometry)
+        mine = _projected_faces([roi_geometry], crs)[0]
+        covered = unary_union(_projected_faces(geometries, crs)).intersection(mine).area
         return float(covered), float(mine.area)
-    except Exception:  # noqa: BLE001 - 叠加不是统计主链路：失败就退回面积合计估算
-        LOGGER.debug("解译范围叠加计算失败，改用面积合计估算", exc_info=True)
+    except Exception:  # noqa: BLE001 - 叠加失败时修复几何再试一次
+        pass
+    try:
+        crs = _utm_crs_of(roi_geometry)
+        mine = _projected_faces([roi_geometry], crs)[0].buffer(0)
+        faces = [face.buffer(0) for face in _projected_faces(geometries, crs)]
+        covered = unary_union(faces).intersection(mine).area
+        return float(covered), float(mine.area)
+    except Exception:  # noqa: BLE001 - 修不好就不给数
+        LOGGER.warning("解译范围叠加计算失败（几何无法修复），该年份不给覆盖率", exc_info=True)
         return None
 
 
-# 图斑不超过这个数时做精确叠加（合并后与矿界求交）；再多就退回面积合计估算。实测（r02 宿主）：
-# 72 个图斑 0.14 秒、720 个 0.5 秒、7200 个 4.7 秒、36000 个 30 秒——溯源是按需读取的接口，
-# 不能让图斑多的大矿山把请求拖到超时
-_EXACT_COVERAGE_MAX_FEATURES = 600
-
-
 def vector_coverage(feature_collection, roi_geometry):
-    """这一年图斑盖住了矿区的多少：{interpreted_area_m2, mine_area_m2, interpreted_ratio}。
+    """这一年图斑盖住了矿区的多少：{interpreted_area_m2, mine_area_m2, interpreted_ratio} 或 None。
 
     地类占比的分母是图斑自身——影像只盖住矿区一角时，图斑也只落在这一角，占比看着
     完全正常，描述的却只是矿区的一小块（2026-12-01 真实数据：某矿 2025 年影像只盖住
-    矿区 5.7%，页面上却写着「草地 83%」）。这里量「解译范围占矿区的比例」，供矿山详情
-    与趋势表标明。矿区边界缺失返回 None；图斑为空返回 0。
+    矿区 5.7%，页面上却写着「草地 83%」）。这里量「解译范围占矿区的比例」，是正式统计
+    口径，一律精确叠加（不按图斑数退回估算）；耗时由按版本缓存的 sidecar 承担，每个
+    版本只算一次。矿区边界缺失返回 None；图斑为空返回 0；几何无法修复时为 None。
     """
     if not isinstance(roi_geometry, dict):
         return None
@@ -220,18 +282,15 @@ def vector_coverage(feature_collection, roi_geometry):
             geometries.append(geometry)
     if not geometries:
         return {"interpreted_area_m2": 0.0, "mine_area_m2": round(mine_area, 2), "interpreted_ratio": 0.0}
-    exact = _union_inside_roi_area_m2(geometries, roi_geometry) if len(geometries) <= _EXACT_COVERAGE_MAX_FEATURES else None
-    if exact is not None:
-        # 交集与矿区在同一个投影平面上量，比例不受投影比例尺影响；面积按球面口径折回
-        covered = exact[0] * mine_area / exact[1]
-        ratio = exact[0] / exact[1]
-    else:
-        covered = min(sum(compute_vector_class_areas(collection).values()), mine_area)
-        ratio = covered / mine_area
+    exact = _union_inside_roi_area_m2(geometries, roi_geometry)
+    if exact is None:
+        return None
+    # 交集与矿区在同一个投影平面上量，比例不受投影比例尺影响；面积按球面口径折回
+    covered = exact[0] * mine_area / exact[1]
     return {
         "interpreted_area_m2": round(min(covered, mine_area), 2),
         "mine_area_m2": round(mine_area, 2),
-        "interpreted_ratio": round(min(ratio, 1.0), 4),
+        "interpreted_ratio": round(min(exact[0] / exact[1], 1.0), 4),
     }
 
 
@@ -243,13 +302,14 @@ def _revision_stats_path(project_id, result_id, revision_no):
     )
 
 
-def write_revision_stats(project_id, result_id, revision_no, feature_collection):
+def write_revision_stats(project_id, result_id, revision_no, feature_collection, roi_geometry=None):
     """把一个修订的派生统计写成 sidecar（原子替换）。返回落盘路径。
 
     只对「这一条成果的这一个版本」负责：同一个修订号重写得到同样的内容，不同修订号
-    互不相干，所以没有任何需要串行化的共享状态。
+    互不相干，所以没有任何需要串行化的共享状态。解译范围（coverage）只取决于这个版本的
+    图斑和成果冻结的矿界，所以随版本一起落盘：每个版本只算一次，保存产生新版本号即失效。
     """
-    payload = compute_revision_stats(feature_collection)
+    payload = compute_revision_stats(feature_collection, roi_geometry)
     payload.update({
         "schema": REVISION_STATS_SCHEMA,
         "result_id": int(result_id),
@@ -291,14 +351,28 @@ def resolve_result_stats(project_id, result):
     current_feature_collection_json。只读，不写文件（GET 路径保持只读）。
     """
     revision_no = int(getattr(result, "current_revision_no", 0) or 0)
-    if revision_no > 0:
-        stored = read_revision_stats(project_id, result.id, revision_no)
-        if stored is not None and _stats_matches_result(stored, getattr(result, "feature_count", None)):
-            return stored
-    payload = compute_revision_stats(getattr(result, "current_feature_collection_json", None))
+    roi_geometry = _result_roi_geometry(result)
+    stored = read_revision_stats(project_id, result.id, revision_no)
+    if (
+        stored is not None
+        and _stats_matches_result(stored, getattr(result, "feature_count", None))
+        and (stored.get("coverage") is not None or roi_geometry is None)
+    ):
+        return stored
+    collection = getattr(result, "current_feature_collection_json", None)
+    payload = compute_revision_stats(collection, roi_geometry)
     payload.update({
         "schema": REVISION_STATS_SCHEMA, "result_id": int(result.id), "revision_no": revision_no,
     })
+    if roi_geometry is not None:
+        # 这一步之前保存的修订、以及推理发布时的自动版本（版本 0）没有解译范围：现算一次并写回
+        # 同一个 sidecar，之后直接读。内容只取决于（成果, 版本号），重写是幂等的；写失败不影响本次返回
+        try:
+            write_revision_stats(project_id, result.id, revision_no, collection, roi_geometry)
+        except Exception:  # noqa: BLE001 - 缓存写失败只记告警
+            LOGGER.warning(
+                "修订解译范围写盘失败 result_id=%s revision_no=%s", result.id, revision_no, exc_info=True
+            )
     return payload
 
 
