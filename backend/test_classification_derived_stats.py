@@ -764,5 +764,65 @@ class TestClassificationDerivedStats(unittest.TestCase):
         self.assertEqual(report["coverage"]["comparable_count"], 2)
 
 
+
+    def test_vector_overlap_ratio_measures_the_shared_footprint(self):
+        def fc(*geometries):
+            return {"type": "FeatureCollection", "features": [
+                {"type": "Feature", "properties": {"class_code": 4}, "geometry": geometry} for geometry in geometries
+            ]}
+
+        def square(west, south, east, north):
+            return {"type": "Polygon", "coordinates": [
+                [[west, south], [east, south], [east, north], [west, north], [west, south]],
+            ]}
+
+        west_half = fc(square(99.9, 25.9, 100.0, 26.1))
+        east_half = fc(square(100.0, 25.9, 100.1, 26.1))
+        corner = fc(square(100.04, 25.94, 100.05, 25.95))
+        overlap = classification_stats.vector_overlap_ratio
+        # 矿区离所在 UTM 带的中央经线 1°，跨 0.2° 经度的东西向比例尺略有变化，半幅是 49.9% 而不是整 50%
+        self.assertAlmostEqual(overlap(west_half, west_half, ROI), 0.5, delta=0.002)  # 同一片：交集就是它自己
+        self.assertAlmostEqual(overlap(west_half, east_half, ROI), 0.0, places=6)  # 只挨着边：没有共同范围
+        self.assertAlmostEqual(overlap(east_half, corner, ROI), 0.0025, places=5)  # 0.01×0.01 / 0.2×0.2
+        self.assertAlmostEqual(overlap(west_half, corner, ROI), 0.0, places=6)
+        self.assertEqual(overlap(west_half, fc(), ROI), 0.0)  # 有一期没有图斑
+        self.assertIsNone(overlap(west_half, east_half, None))  # 缺矿界：不猜
+
+    def test_trend_falls_back_to_cached_overlap_when_the_matrix_has_no_coverage(self):
+        """2026-11-28 之前推理的矿山矩阵是旧版、没有覆盖统计（生产 576 份全是）：可比性取补算脚本
+        缓存的两期空间交集；缓存对不上当前两期时作废，回到未判定。"""
+        from applications.project_hub.project_map import get_project_trend_report
+
+        self._login()
+        project_id = self._create_project("趋势空间交集缓存项目")
+        _dir, results = self._seed_mine(project_id, 713)  # 两期都没修订，也没有矩阵文件
+        self._seed_two_trend_mines(project_id, (713,), 1_000_000.0)
+        refs = classification_stats.select_effective_result_refs(
+            [(results[2024].id, 2024, "ready", 0), (results[2023].id, 2023, "ready", 0)]
+        )
+        self.assertFalse((self.storage_root / "projects" / str(project_id) / "outputs" / "change_matrix").exists())
+        with patch.dict(os.environ, {"CHANGE_MATRIX_COVERAGE_WARN_RATIO": "0.8"}):
+            report = get_project_trend_report(project_id, None, class_name="water", direction="all")
+        self.assertIsNone(report["tables"]["selected_class_rows"][0]["comparable"])
+
+        # 补算脚本写出的缓存：端点就是这两期的有效成果（版本 0），交集 96% → 可比
+        classification_stats.write_overlap_cache(project_id, 713, refs, 0.96, 4.9e8)
+        with patch.dict(os.environ, {"CHANGE_MATRIX_COVERAGE_WARN_RATIO": "0.8"}):
+            report = get_project_trend_report(project_id, None, class_name="water", direction="all")
+        row = report["tables"]["selected_class_rows"][0]
+        self.assertTrue(row["comparable"])
+        self.assertEqual(row["common_valid_ratio"], 0.96)
+        self.assertAlmostEqual(row["common_valid_area_m2"], 0.96 * 4.9e8, delta=1)
+        self.assertEqual(report["coverage"]["comparable_count"], 1)
+
+        # 端点变了（比如后一期有了修订）：旧缓存不再被采信
+        stale = dict(refs)
+        stale[2024] = (results[2024].id, 7)
+        classification_stats.write_overlap_cache(project_id, 713, stale, 0.96, 4.9e8)
+        with patch.dict(os.environ, {"CHANGE_MATRIX_COVERAGE_WARN_RATIO": "0.8"}):
+            report = get_project_trend_report(project_id, None, class_name="water", direction="all")
+        self.assertIsNone(report["tables"]["selected_class_rows"][0]["comparable"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -273,13 +273,7 @@ def vector_coverage(feature_collection, roi_geometry):
     mine_area = geometry_area_m2(roi_geometry)
     if mine_area <= 0:
         return None
-    collection = _parse_feature_collection(feature_collection) or {}
-    geometries = []
-    for feature in collection.get("features") or []:
-        properties = (feature.get("properties") or {}) if isinstance(feature, dict) else {}
-        geometry = feature.get("geometry") if isinstance(feature, dict) else None
-        if isinstance(geometry, dict) and isinstance(properties.get("class_code"), int):
-            geometries.append(geometry)
+    geometries = _valid_feature_geometries(feature_collection)
     if not geometries:
         return {"interpreted_area_m2": 0.0, "mine_area_m2": round(mine_area, 2), "interpreted_ratio": 0.0}
     exact = _union_inside_roi_area_m2(geometries, roi_geometry)
@@ -291,6 +285,104 @@ def vector_coverage(feature_collection, roi_geometry):
         "interpreted_area_m2": round(min(covered, mine_area), 2),
         "mine_area_m2": round(mine_area, 2),
         "interpreted_ratio": round(min(exact[0] / exact[1], 1.0), 4),
+    }
+
+
+def _valid_feature_geometries(feature_collection):
+    """成果里带合法类别码的要素几何（GeoJSON 字典）列表。"""
+    collection = _parse_feature_collection(feature_collection) or {}
+    geometries = []
+    for feature in collection.get("features") or []:
+        properties = (feature.get("properties") or {}) if isinstance(feature, dict) else {}
+        geometry = feature.get("geometry") if isinstance(feature, dict) else None
+        if isinstance(geometry, dict) and isinstance(properties.get("class_code"), int):
+            geometries.append(geometry)
+    return geometries
+
+
+def vector_overlap_ratio(feature_collection_a, feature_collection_b, roi_geometry):
+    """两期图斑的空间交集占矿区的比例（0~1）：各自合并去重后求交，再与矿界求交。
+
+    趋势统计的可比性只看这个数。变化矩阵的覆盖统计里有它，但 2026-11-28 之前推理的
+    矿山矩阵是旧版（没有覆盖统计，生产 576 份全是）——直接从两期当前图斑精确求出，
+    不必为了判可比性重跑推理。算不出（缺矿界 / 几何修不好）返回 None；任一期没有图斑为 0。
+    """
+    if not isinstance(roi_geometry, dict):
+        return None
+    mine_area = geometry_area_m2(roi_geometry)
+    if mine_area <= 0:
+        return None
+    first = _valid_feature_geometries(feature_collection_a)
+    second = _valid_feature_geometries(feature_collection_b)
+    if not first or not second:
+        return 0.0
+    exact = _overlap_inside_roi_area_m2(first, second, roi_geometry)
+    if exact is None:
+        return None
+    return round(min(exact / mine_area, 1.0), 4)
+
+
+def _overlap_inside_roi_area_m2(first, second, roi_geometry):
+    """两期图斑合并后的交集与矿界的交集面积（m²，矿区所在 UTM 平面上量）；修不好返回 None。"""
+    for repair in (False, True):
+        try:
+            crs = _utm_crs_of(roi_geometry)
+            mine = _projected_faces([roi_geometry], crs)[0]
+            faces_a = _projected_faces(first, crs)
+            faces_b = _projected_faces(second, crs)
+            if repair:
+                mine = mine.buffer(0)
+                faces_a = [face.buffer(0) for face in faces_a]
+                faces_b = [face.buffer(0) for face in faces_b]
+            return float(unary_union(faces_a).intersection(unary_union(faces_b)).intersection(mine).area)
+        except Exception:  # noqa: BLE001 - 第一次失败就修复几何再试一次
+            continue
+    LOGGER.warning("两期图斑交集计算失败（几何无法修复），该矿山不判可比性", exc_info=True)
+    return None
+
+
+# 两期图斑空间交集的按矿山缓存：outputs/overlap/<fid>.json。只取决于矿山最近两期的
+# 「有效成果 + 版本号」，内容里记着这两个端点；端点变了（新推理 / 新修订）缓存自然作废
+OVERLAP_FILENAME = "overlap/{}.json"
+
+
+def _overlap_path(project_id, mine_fid):
+    return resolve_storage_path(
+        get_storage_root(),
+        Path("projects") / str(project_id) / "outputs" / OVERLAP_FILENAME.format(int(mine_fid)),
+    )
+
+
+def overlap_cache_endpoints(endpoints):
+    """把 {年份: (成果 id, 版本号)} 规范成缓存里存的形态。"""
+    return {str(int(year)): [int(result_id), int(revision or 0)] for year, (result_id, revision) in endpoints.items()}
+
+
+def write_overlap_cache(project_id, mine_fid, endpoints, common_valid_ratio, mine_area_m2):
+    path = _overlap_path(project_id, mine_fid)
+    payload = {
+        "mine_fid": int(mine_fid),
+        "endpoints": overlap_cache_endpoints(endpoints),
+        "common_valid_ratio": None if common_valid_ratio is None else round(float(common_valid_ratio), 4),
+        "mine_area_m2": round(float(mine_area_m2), 2),
+        "computed_at": datetime.now(timezone.utc).isoformat(),
+    }
+    _atomic_write_json(path.parent, path.name, payload)
+    return path
+
+
+def read_overlap_cache(project_id, mine_fid, endpoints=None):
+    """读一座矿山最近两期的空间交集比例；给了端点时，缓存对不上（或算不出）返回 None。"""
+    path = _overlap_path(project_id, mine_fid)
+    payload = _read_json_file(path)
+    if payload is None or payload.get("endpoints") != overlap_cache_endpoints(endpoints or {}):
+        return None
+    ratio = payload.get("common_valid_ratio")
+    if not isinstance(ratio, (int, float)) or not 0 <= ratio <= 1:
+        return None
+    return {
+        "common_valid_ratio": float(ratio),
+        "common_valid_area_m2": round(float(ratio) * float(payload.get("mine_area_m2") or 0.0), 1),
     }
 
 

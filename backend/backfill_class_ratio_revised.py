@@ -7,7 +7,10 @@
 - 为每条可用的成果（人工修订过的取当前版本，没修订过的取自动版本 0）补写派生统计 sidecar
   （outputs/classification-results/<result_id>/revisions/<版本号>.stats.json）；
   已存在、图斑数对得上且带解译范围（coverage）的跳过；
-- 为涉及人工修订的每座矿山按当前有效矢量重算一次审校变化矩阵。
+- 为涉及人工修订的每座矿山按当前有效矢量重算一次审校变化矩阵；
+- 为每座有两期以上有效成果的矿山算一次「两期图斑空间交集占矿区的比例」并缓存
+  （outputs/overlap/<fid>.json）。趋势统计靠它判可比；2026-11-28 之前推理的矿山矩阵是旧版、
+  没有覆盖统计，不补的话部署后这些矿山在趋势表里全是「可比性未判定」。
 
 两项都是幂等的派生缓存维护，可重复执行，不修改任何业务数据。平时不需要跑：
 新保存与新发布会自动写 sidecar，读取时发现缺解译范围也会现算并补写，溯源发现矩阵待重算会补请求；
@@ -25,10 +28,16 @@ from sqlalchemy.orm import load_only
 from applications import create_app
 from applications.extensions import db
 from applications.models.classification_result import ClassificationResult
+from applications.project_hub._geometry import geometry_area_m2
 from applications.project_hub.classification_stats import (
     _result_roi_geometry,
     compute_revised_change_matrix,
+    overlap_cache_endpoints,
+    read_overlap_cache,
     read_revision_stats,
+    select_effective_result_refs,
+    vector_overlap_ratio,
+    write_overlap_cache,
     write_revision_stats,
 )
 
@@ -48,9 +57,17 @@ def main() -> int:
         if args.project_id:
             query = query.filter(ClassificationResult.project_id == args.project_id)
         # 逐条取需要的列（含矢量大字段），不把整项目的矢量一次拉进内存
-        result_ids = [
-            row[0] for row in query.with_entities(ClassificationResult.id).order_by(ClassificationResult.id).all()
+        light_rows = [
+            tuple(row) for row in query.with_entities(
+                ClassificationResult.id,
+                ClassificationResult.project_id,
+                ClassificationResult.mine_fid,
+                ClassificationResult.year,
+                ClassificationResult.vector_status,
+                ClassificationResult.current_revision_no,
+            ).order_by(ClassificationResult.id).all()
         ]
+        result_ids = [row[0] for row in light_rows]
         columns = (
             ClassificationResult.id,
             ClassificationResult.project_id,
@@ -99,6 +116,44 @@ def main() -> int:
             if revision_no > 0 and (result.project_id, result.mine_fid) not in revised_mines:
                 revised_mines.append((result.project_id, result.mine_fid))
 
+        # 两期图斑空间交集：只取每座矿山最近两期的有效成果，逐座加载两份矢量
+        grouped = {}
+        for result_id, project_id, mine_fid, year, vector_status, revision_no in light_rows:
+            grouped.setdefault((project_id, mine_fid), []).append((result_id, year, vector_status, revision_no))
+        overlap_written = overlap_present = overlap_failed = 0
+        for (project_id, mine_fid), mine_rows in grouped.items():
+            refs = select_effective_result_refs(sorted(mine_rows, key=lambda row: row[0], reverse=True))
+            years = sorted(refs)
+            if len(years) < 2:
+                continue
+            endpoints = {years[0]: refs[years[0]], years[-1]: refs[years[-1]]}
+            if read_overlap_cache(project_id, mine_fid, endpoints) is not None:
+                overlap_present += 1
+                continue
+            vectors = []
+            roi_geometry = None
+            for year in (years[0], years[-1]):
+                result_id, revision_no = refs[year]
+                row = ClassificationResult.query.options(load_only(*columns)).filter_by(id=result_id).first()
+                if row is None:
+                    break
+                try:
+                    vectors.append(json.loads(row.current_feature_collection_json or row.auto_feature_collection_json or "null"))
+                except (TypeError, ValueError):
+                    break
+                roi_geometry = roi_geometry or _result_roi_geometry(row)
+            else:
+                ratio = vector_overlap_ratio(vectors[0], vectors[1], roi_geometry) if roi_geometry is not None else None
+                if ratio is None:
+                    overlap_failed += 1
+                    continue
+                if not args.dry_run:
+                    write_overlap_cache(project_id, mine_fid, endpoints, ratio, geometry_area_m2(roi_geometry))
+                overlap_written += 1
+                LOGGER.info("两期空间交集 mine_fid=%s years=%s/%s common=%.4f", mine_fid, years[0], years[-1], ratio)
+                continue
+            overlap_failed += 1
+
         matrix_ok = matrix_failed = 0
         if not args.dry_run:
             # 矩阵按"项目+矿山"整算一次：同一矿山两个年份都修订过时不必算两遍
@@ -118,6 +173,9 @@ def main() -> int:
             "stats_written": stats_written,
             "stats_already_present": stats_present,
             "stats_unreadable_vector": stats_unreadable,
+            "overlap_written": overlap_written,
+            "overlap_already_present": overlap_present,
+            "overlap_failed": overlap_failed,
             "mines_with_revisions": len(revised_mines),
             "matrix_rebuilt": matrix_ok,
             "matrix_not_written": matrix_failed,

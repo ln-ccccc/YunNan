@@ -13,9 +13,11 @@ from applications.models.inference_job import InferenceJob
 from applications.models.project import Project, ProjectMineBinding
 from applications.models.project_spatial import ProjectSpatialResource
 from applications.project_hub.classification_stats import (
+    _overlap_path,
     _revision_stats_path,
     effective_result_refs_by_project,
     load_revision_stats_by_ref,
+    overlap_cache_endpoints,
 )
 from applications.project_hub.spatial_service import resolve_mine_name, sanitize_public_geojson_value
 from applications.project_hub.spatial_state import serialize_project_spatial_state
@@ -596,6 +598,16 @@ def _build_trend_report_summary(project_id, class_name, direction):
         )
         if payload is not None
     }
+    # 旧版矩阵（2026-11-28 之前推理、没有覆盖统计）的矿山：两期空间交集取按矿山缓存的精确值
+    overlap_paths = {
+        binding.mine_fid: _overlap_path(project_id, binding.mine_fid) for binding in project.mines
+    } if output_root is not None else {}
+    overlap_items = list(overlap_paths.items())
+    overlap_cache = {
+        fid: payload
+        for (fid, _path), payload in zip(overlap_items, _read_json_files([path for _fid, path in overlap_items]))
+        if payload is not None
+    }
     for binding in project.mines:
         fid = binding.mine_fid
         doc = None
@@ -669,8 +681,21 @@ def _build_trend_report_summary(project_id, class_name, direction):
         end_coverage = _endpoint_coverage_ratio(end_year, end_stats, coverage)
         # 可比性只看两期解译范围的空间交集（共同有效范围）占矿区的比例。两期各自盖住了
         # 九成但不是同一片，交集照样可能很小——所以不能用两期覆盖率里较小的那个代替。
-        # 交集算不出来（没有矩阵覆盖统计）时不判，不猜；提醒值总有（未配置用默认 0.8）
+        # 交集先取矩阵的覆盖统计；旧版矩阵没有时取按矿山缓存的精确值（端点须与当前两期一致）；
+        # 都没有就不判，不猜。提醒值总有（未配置用默认 0.8）
         common_ratio = _finite_or_none(coverage.get("common_valid_ratio"))
+        common_area = coverage.get("common_valid_area_m2")
+        endpoints_now = {
+            year: (int(ref[0]), int(ref[1] or 0))
+            for year, ref in mine_refs.items() if year in (start_year, end_year)
+        }
+        if common_ratio is None and len(endpoints_now) == 2 and fid in overlap_cache:
+            cached = overlap_cache[fid]
+            if cached.get("endpoints") == overlap_cache_endpoints(endpoints_now) and isinstance(
+                cached.get("common_valid_ratio"), (int, float)
+            ) and 0 <= cached["common_valid_ratio"] <= 1:
+                common_ratio = float(cached["common_valid_ratio"])
+                common_area = round(common_ratio * float(cached.get("mine_area_m2") or 0.0), 1)
         if common_ratio is None:
             comparable = None
         else:
@@ -713,7 +738,7 @@ def _build_trend_report_summary(project_id, class_name, direction):
                 "end_coverage_ratio": end_coverage,
                 # 两期解译范围的空间交集（共同有效范围）占矿区的比例与面积；算不出来为 None
                 "common_valid_ratio": common_ratio,
-                "common_valid_area_m2": coverage.get("common_valid_area_m2"),
+                "common_valid_area_m2": common_area,
                 # True 可比 / False 不可比（交集占矿区低于提醒值）/ None 无从判断
                 "comparable": comparable,
                 "trend": trend,
