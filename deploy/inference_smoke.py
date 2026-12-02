@@ -83,7 +83,8 @@ def credentials(env_file):
 def upload(client, image):
     """与解译平台相同的分片上传协议，返回服务器上的原始 TIFF 路径。"""
     data = image.read_bytes()
-    upload_key = hashlib.sha256("%s:%d:%d" % (image.name, len(data), int(image.stat().st_mtime * 1000)).encode("utf-8")).hexdigest()
+    upload_key = hashlib.sha256(
+        ("%s:%d:%d" % (image.name, len(data), int(image.stat().st_mtime * 1000))).encode("utf-8")).hexdigest()
     status, body, _ = client.json("POST", "/api/file/upload/init", {
         "upload_key": upload_key, "filename": image.name, "total_size": len(data), "mime": "image/tiff", "chunk_size": CHUNK_BYTES})
     state = (body or {}).get("data") if status == 200 else None
@@ -140,8 +141,16 @@ def main(argv):
         reported = ((client.json("GET", "/api/system/version")[1] or {}).get("data") or {}).get("git_sha")
         rows.append(say(reported == args.expect_sha, "后端版本自述", "git_sha=%s，应当是 %s" % (reported, args.expect_sha)))
     capability = ((client.json("GET", "/api/inference/capabilities")[1] or {}).get("data") or {})
+    heartbeat = capability.get("updated_at")
+    age = "未知"
+    if heartbeat:
+        try:
+            moment = datetime.strptime(str(heartbeat)[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+            age = str(int((datetime.now(timezone.utc) - moment).total_seconds()))
+        except ValueError:
+            pass
     rows.append(say(capability.get("worker_status") == "ready" and bool(capability.get("effective_device")), "推理 Worker 能力心跳",
-                    "设备 %s，%s 秒前更新 %s" % (capability.get("effective_device"), "未知", "、".join(capability.get("warnings") or []))))
+                    "设备 %s，%s 秒前更新 %s" % (capability.get("effective_device"), age, "、".join(capability.get("warnings") or []))))
 
     try:
         tif_path = upload(client, image)
