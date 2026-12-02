@@ -29,6 +29,7 @@ from applications.inference.standalone import (
     NODATA_CLASS,
     RasterOutputs,
     compute_stretch,
+    context_window,
     plan_tiles,
     read_tile_rgb,
     roi_window,
@@ -67,6 +68,22 @@ def bbox_of(col_a, col_b, row_a, row_b):
 
 
 ROI_COLS, ROI_ROWS = (503.2, 1899.9), (700.9, 1599.9)    # 像元坐标：小数点落在像元中间
+
+
+def constant_logits_runner(*, model_dir, names, progress_offset=0, progress_total=None):
+    """顶替常驻模型的 logits 通道：每片都给全 0 类别（固定形状，流水线会按这片应有的成果尺寸重采样）。"""
+    for name in names:
+        yield name, one_hot(np.zeros((256, 256), np.uint8))
+
+
+class FakeDataset:
+    """RasterOutputs 只用到 crs 与窗口坐标换算。"""
+
+    crs = rasterio.crs.CRS.from_string("EPSG:3857")
+    transform = from_origin(*ORIGIN, PIXEL, PIXEL)
+
+    def window_transform(self, window):
+        return self.transform * Affine.translation(window.col_off, window.row_off)
 
 
 def constant_runner(*, model_id, data_path, out_dir, file_names, device, **_):
@@ -119,6 +136,24 @@ class RoiWindowTest(unittest.TestCase):
                 roi_window(src, self.bbox)
 
 
+class FakeSource:
+    """context_window 只用到影像的宽高。"""
+
+    def __init__(self, width, height):
+        self.width, self.height = width, height
+
+
+class RoiContextWindowTest(unittest.TestCase):
+    def test_context_window_extends_by_margin_and_stays_inside_the_image(self):
+        image = FakeSource(2600, 1900)
+        # 左、上被影像边缘截住，右、下各扩 512
+        self.assertEqual(Window(0, 188, 2412, 1712), context_window(image, Window(502, 700, 1398, 900), 512))
+        # 区域四周都够得着：四边各扩 512
+        self.assertEqual(Window(388, 8, 1824, 1824), context_window(image, Window(900, 520, 800, 800), 512))
+        # 影像比"区域 + 上下文"还小：就是整幅
+        self.assertEqual(Window(0, 0, 2600, 1900), context_window(image, Window(0, 0, 2600, 1900), 512))
+
+
 class RoiPipelineTest(unittest.TestCase):
     """整幅流程里只解译框选的区域：两条推理路径的成果定位与内容。"""
 
@@ -133,9 +168,11 @@ class RoiPipelineTest(unittest.TestCase):
         self.temp.cleanup()
 
     def _tiles(self, overlap):
-        # 流水线先按窗口大小排网格，再把起点换成影像里的绝对行列；这里照样算一遍
-        tiles = plan_tiles(int(EXPECTED_WINDOW.width), int(EXPECTED_WINDOW.height), overlap=overlap)
-        return [replace(tile, row_off=tile.row_off + 700, col_off=tile.col_off + 502) for tile in tiles]
+        # 流水线先按推理范围的大小排网格，再把起点换成影像里的绝对行列；这里照样算一遍。
+        # 融合时推理范围 = 窗口往外扩半个切片（不出影像）：Window(0, 188, 2412, 1712)；不重叠时就是窗口本身
+        frame = context_window(FakeSource(2600, 1900), EXPECTED_WINDOW, standalone.ROI_CONTEXT_MARGIN) if overlap else EXPECTED_WINDOW
+        tiles = plan_tiles(int(frame.width), int(frame.height), overlap=overlap)
+        return [replace(tile, row_off=tile.row_off + int(frame.row_off), col_off=tile.col_off + int(frame.col_off)) for tile in tiles]
 
     def test_blended_roi_run_is_georeferenced_to_the_window(self):
         tiles = self._tiles(overlap=0.125)
@@ -221,6 +258,76 @@ class RoiPipelineTest(unittest.TestCase):
             classes = label.read(1)
         self.assertEqual(NODATA_CLASS, int(classes[350, 350]))          # 影像 (800, 800) 在黑块里
         self.assertNotEqual(NODATA_CLASS, int(classes[100, 100]))       # 影像 (300, 300) 在黑块外
+
+    def test_blended_roi_with_context_equals_the_whole_run_on_the_same_grid(self):
+        """外扩后的切片网格与整幅推理的网格相同时，区域内的成果必须逐像元相同。
+
+        每片的 logits 只跟"这是哪一片"有关（与像元位置无关），融合结果取决于各片的中心权重——
+        推理范围、裁剪或偏移算错，都会让区域边缘的像元取到别的片的值。
+        区域取影像 (96, 200) 起 928×824 像元：外扩 512 后左、上被影像边缘截住，推理范围是 (0, 0) 起的 1536×1536，
+        切片起点 0、512，与整幅推理的网格重合。
+        """
+        def tile_class(tile):
+            return (tile.row * 7 + tile.col * 3) % CLASSES
+
+        def runner_of(tiles):
+            tile_by_name = {f"tile_{tile.row:05d}_{tile.col:05d}.png": tile for tile in tiles}
+
+            def logits_runner(*, model_dir, names, progress_offset=0, progress_total=None):
+                for name in names:
+                    tile = tile_by_name[name.split("_", 1)[1]]
+                    block_h, block_w = math.ceil(tile.height / 2), math.ceil(tile.width / 2)
+                    yield name, one_hot(np.full((block_h, block_w), tile_class(tile), np.uint8))
+            return logits_runner
+
+        def run(roi_bbox):
+            label_name = "out-whole" if roi_bbox is None else "out-roi"
+            result = standalone._classify_raster(
+                image_path=self.raster, out_dir=self.root / label_name, work_dir=self.root / ("work-" + label_name),
+                tile_runner=None, prehandle=0, denoise=0, device="cpu", overlap=0.5,
+                logits_runner=runner_of(plan_tiles(2600, 1900, overlap=0.5)), roi_bbox=roi_bbox)
+            with rasterio.open(self.root / label_name / "label.tif") as label:
+                return result, label.read(1)
+
+        whole_result, whole = run(None)
+        roi_bbox = bbox_of(200.4, 1023.6, 96.4, 1023.6)
+        roi_result, roi = run(roi_bbox)
+        self.assertEqual((464, 412), roi.shape, "成果只覆盖区域：928×824 源像元的 1/2")
+        np.testing.assert_array_equal(whole[48:512, 100:512], roi)
+        self.assertGreater(roi_result["tiles"], 1, "推理范围比区域大，切片不止一片")
+        metadata = json.loads((self.root / "out-roi" / "result.json").read_text(encoding="utf-8"))
+        self.assertEqual({"row_off": 96, "col_off": 200, "height": 928, "width": 824}, metadata["roi_window"])
+        self.assertEqual({"row_off": 0, "col_off": 0, "height": 1536, "width": 1536}, metadata["roi_inference_window"])
+        self.assertEqual(464 * 412, sum(metadata["class_counts"].values()), "类别计数只数区域内的像元")
+
+    def test_all_invalid_check_only_looks_inside_the_roi(self):
+        # 黑块只盖住区域外扩出来的左上角那一块、区域本身是好的：照常出成果，区域里没有无数据
+        black = self.root / "black-context.tif"
+        write_raster(black, width=2600, height=1900, nodata=255, black_box=(188, 700, 0, 502))
+        result = standalone._classify_raster(
+            image_path=black, out_dir=self.root / "out-context-black", work_dir=self.root / "work-context-black",
+            tile_runner=None, prehandle=0, denoise=0, device="cpu", overlap=0.5, logits_runner=constant_logits_runner, roi_bbox=self.bbox)
+        self.assertEqual(0, result["failed_tiles"])
+        with rasterio.open(self.root / "out-context-black" / "label.tif") as label:
+            classes = label.read(1)
+        self.assertEqual(0, int((classes == NODATA_CLASS).sum()), "区域外扩部分的无数据不该进入成果")
+
+    def test_write_block_only_writes_the_part_inside_the_output_grid(self):
+        (self.root / "blocks").mkdir()
+        outputs = RasterOutputs(self.root / "blocks", FakeDataset(), window=EXPECTED_WINDOW)
+        empty_rgb = np.zeros((40, 60, 3), np.uint8)
+        empty_invalid = np.zeros((40, 60), bool)
+        # 行带比成果大一圈：左上角各超出 10 个成果像元，只有右下 30×50 落在成果里
+        outputs.write_block(-10, -10, np.full((40, 60), 3, np.uint8), empty_rgb, empty_rgb, empty_invalid)
+        # 整块都在成果右下方之外：不写
+        outputs.write_block(outputs.height + 5, outputs.width + 5, np.full((40, 60), 4, np.uint8), empty_rgb, empty_rgb, empty_invalid)
+        self.assertIn("label.tif", outputs.finish())
+        with rasterio.open(self.root / "blocks" / "label.tif") as label:
+            classes = label.read(1)
+        self.assertEqual((450, 699), classes.shape)
+        np.testing.assert_array_equal(np.full((30, 50), 3, np.uint8), classes[:30, :50])
+        self.assertEqual(30 * 50, int((classes == 3).sum()))
+        self.assertEqual(0, int(outputs.class_counts[4]), "成果外的块不计入类别计数")
 
     def test_roi_only_applies_to_a_single_georeferenced_raster(self):
         second = self.root / "second.tif"
