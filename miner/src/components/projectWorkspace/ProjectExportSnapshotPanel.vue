@@ -72,6 +72,8 @@
               @click="$emit('restore-snapshot', item.id)"
             >恢复配置</button>
           </span>
+          <!-- 这份快照里有什么：指数数据带没带，在这里就看得见（2026-12-02） -->
+          <p class="snapshot-content">{{ formatSnapshotContent(item.content) }}</p>
         </article>
         <p v-if="!snapshots.length" class="empty-block">暂无项目配置快照</p>
       </div>
@@ -81,6 +83,7 @@
 
 <script setup>
 import { formatDateTime } from '../../utils/formatDate.js';
+import { snapshotContentText } from '../../projectWorkspace/snapshotContent.js';
 defineProps({
   exports: {
     type: Array,
@@ -109,6 +112,8 @@ defineProps({
 });
 
 defineEmits(['create-export', 'create-snapshot', 'restore-snapshot', 'download-export', 'download-snapshot']);
+
+const formatSnapshotContent = snapshotContentText;
 
 const exportFormats = ['geojson', 'csv', 'shp', 'xlsx', 'dxf'];
 
@@ -182,6 +187,13 @@ function formatTimestamp(value) {
 
 .snapshot-row {
   grid-template-columns: minmax(140px, 1fr) auto minmax(150px, 1fr) auto;
+}
+
+.snapshot-content {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 button {

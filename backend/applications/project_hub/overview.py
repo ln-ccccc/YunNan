@@ -258,6 +258,7 @@ ACTION_CODE_BY_EVENT_TYPE = {
     "backup_restored": "SNAPSHOT_RESTORED",
     "inference_result_published": "INFERENCE_RESULT_PUBLISHED",
     "inference_failed": "INFERENCE_FAILED",
+    "indices_imported": "INDICES_IMPORTED",
 }
 _FORBIDDEN_ACTIVITY_KEYS = {
     "file_path",

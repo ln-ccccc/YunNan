@@ -94,6 +94,9 @@ const formatNdviDelta = (value) => {
 };
 
 const ndviTrendUnit = computed(() => {
+  // 历史导入的两年均值按周期标注（"2017–2018→2025"）；接口没给周期标注时退回起始年
+  const periods = props.ndviStats?.trend_periods || [];
+  if (periods.length === 2) return `${periods[0]}→${periods[1]} 首末差值`;
   const years = props.ndviStats?.trend_years || [];
   if (years.length === 2) return `${years[0]}→${years[1]} 首末差值`;
   if (props.ndviStats?.status === 'single_period') return '仅一期，不计算趋势';

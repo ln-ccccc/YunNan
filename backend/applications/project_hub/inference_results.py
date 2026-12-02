@@ -22,6 +22,16 @@ from applications.project_hub.classification_stats import (
     _effective_result_refs_by_year,
     request_change_matrix_rebuild,
 )
+from applications.project_hub.index_series import (
+    COMPUTED_SOURCE_FILE,
+    INDEX_TYPES,
+    ORIGIN_COMPUTED,
+    make_entry,
+    normalize_point,
+    put_entry,
+    upsert_computed_entry,
+    write_mine_payload,
+)
 from applications.project_hub.spatial_storage import get_storage_root, resolve_storage_path
 
 
@@ -440,70 +450,26 @@ def publish_project_inference_result(project_id, request_payload, pipeline_summa
 
 
 def _index_summary(points):
-    # 缺失与真实零值必须可区分：无有效观测 → mean/trend 为 None；
-    # 仅一期 → 只给当期均值，趋势为 None（样本不足），不能把 0 当作另一期参与计算
-    points = [
-        point for point in points
-        if point.get("value") is not None and math.isfinite(float(point["value"]))
-    ]
-    if not points:
-        return {
-            "data": [],
-            "mean": None,
-            "trend": None,
-            "mk_trend": "no_data",
-            "available": False,
-            "source_file": "project_inference",
-            "reason": "no_valid_observation",
-            "message": "暂无有效观测",
-        }
-    values = [float(point["value"]) for point in points]
-    years = [int(point["year"]) for point in points]
-    mean = sum(values) / len(values)
-    if len(points) < 2:
-        return {
-            "data": points,
-            "mean": mean,
-            "trend": None,
-            "mk_trend": "insufficient_data",
-            "available": True,
-            "source_file": "project_inference",
-            "reason": "single_period",
-            "message": "仅一期有效观测，无法计算趋势",
-        }
-    else:
-        mean_year = sum(years) / len(years)
-        denominator = sum((year - mean_year) ** 2 for year in years)
-        trend = (
-            sum((year - mean_year) * (value - mean) for year, value in zip(years, values))
-            / denominator
-            if denominator
-            else 0.0
-        )
-    if trend > 1e-12:
-        mk_trend = "upward"
-    elif trend < -1e-12:
-        mk_trend = "downward"
-    else:
-        mk_trend = "stable"
-    return {
-        "data": points,
-        "mean": mean,
-        "trend": trend,
-        "mk_trend": mk_trend,
-        "available": True,
-        "source_file": "project_inference",
-        "reason": None,
-        "message": "",
-    }
+    """一组观测点的均值与趋势（口径见 index_series：点带来源与统计周期，两年均值落在周期中点）。"""
+    normalized = [normalize_point(point, ORIGIN_COMPUTED) for point in points]
+    entry = make_entry(
+        [point for point in normalized if point is not None],
+        source_file=COMPUTED_SOURCE_FILE, sources=[],
+        empty_reason="no_valid_observation", empty_message="暂无有效观测",
+    )
+    entry["reason"] = "single_period" if entry["available"] and entry["trend"] is None else entry["reason"]
+    entry["message"] = "仅一期有效观测，无法计算趋势" if entry["reason"] == "single_period" else entry["message"]
+    return entry
 
 
 def upsert_project_index_results(project_id, index_type, year, fid_stats):
+    """系统计算的光谱指数结果写入逐矿序列（口径见 index_series.write 规则三）：
+    只替换同一年的系统计算点，导入的历史数据不动。"""
     project = Project.query.filter_by(id=int(project_id), deleted_at=None).first()
     if project is None:
         raise ValueError("项目不存在")
     index_key = str(index_type or "").strip().lower()
-    if index_key not in {"ndvi", "ndbi", "ndwi", "ndsi"}:
+    if index_key not in INDEX_TYPES:
         raise ValueError("不支持的指数类型")
     year_value = _parse_year(year)
     bound_fids = {binding.mine_fid for binding in project.mines}
@@ -530,21 +496,11 @@ def upsert_project_index_results(project_id, index_type, year, fid_stats):
                 payload = json.loads(target.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as exc:
                 raise ValueError(f"FID {fid} 的项目指数文件无法读取") from exc
+            if not isinstance(payload, dict):
+                raise ValueError(f"FID {fid} 的项目指数文件无法读取")
         else:
             payload = {"fid": fid}
-        current = payload.get(index_key) or {}
-        by_year = {
-            int(point["year"]): float(point["value"])
-            for point in current.get("data") or []
-        }
-        by_year[year_value] = value
-        points = [
-            {"year": point_year, "value": by_year[point_year]}
-            for point_year in sorted(by_year)
-        ]
-        payload["fid"] = fid
-        payload[index_key] = _index_summary(points)
-        temporary = _write_json_temporary(output_root, payload)
-        os.replace(temporary, target)
+        entry = upsert_computed_entry(payload.get(index_key), index_key, year_value, value)
+        write_mine_payload(project.id, fid, put_entry(payload, fid, index_key, entry))
         synced_fids.append(fid)
     return {"synced_fids": sorted(set(synced_fids)), "index_type": index_key.upper(), "year": year_value}

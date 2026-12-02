@@ -191,13 +191,20 @@
           </template>
 
           <template v-else>
-            <div v-if="currentIndexData && currentIndexData.available === false" class="no-data">
-              {{ currentIndexData.message || `${selectedTab} 指数源文件缺失` }}
+            <!-- 指数页签（2026-12-02）：说清有没有真实数据、数据从哪来、统计周期是什么；
+                 历史导入（多为一期两年的均值）与系统计算（单年）分两条线画，不混成一条 -->
+            <div v-if="currentIndexData && currentIndexData.available === false" class="no-data index-no-data">
+              <p>{{ indexNoDataText(currentIndexData, selectedTab) }}</p>
+              <p class="index-definition">{{ describeIndexDefinition(currentIndexData, selectedTab) }}</p>
             </div>
-            <div v-else-if="!currentIndexData || !(currentIndexData.data || []).length" class="no-data">
-              暂无 {{ selectedTab }} 历史指标数据
+            <div v-else-if="!currentIndexData" class="no-data index-no-data">
+              <p>{{ indexNoDataText(null, selectedTab) }}</p>
             </div>
             <template v-else>
+              <div class="source-badge index-source">
+                数据来源：<b>{{ indexOriginLabel(currentIndexData) }}</b>
+                <span v-if="indexSourceText"> · {{ indexSourceText }}</span>
+              </div>
               <div class="trend-stats">
                 <div class="stat-box">
                   <span class="label">均值</span>
@@ -216,6 +223,10 @@
               </div>
 
               <div class="chart-container" ref="trendChartRef"></div>
+              <p class="index-definition">{{ describeIndexDefinition(currentIndexData, selectedTab) }}</p>
+              <p v-if="indexSharedPeriods" class="index-definition">
+                同一周期既有历史导入值又有系统计算值：图上两条线都画，均值与趋势采用系统计算值。
+              </p>
             </template>
           </template>
         </div>
@@ -229,6 +240,14 @@ import { computed, defineProps, defineEmits, ref, watch, nextTick, onUnmounted }
 import * as echarts from 'echarts';
 import { formatAreaKm2 } from '../utils/areaDisplay.js';
 import { formatFixedOrDash, toFiniteOrNull } from '../utils/displayHelpers.js';
+import {
+  buildIndexChart,
+  describeIndexDefinition,
+  hasSharedPeriods,
+  indexNoDataText,
+  indexOriginLabel,
+  indexSourceDetail,
+} from './indexDisplay.js';
 import {
   buildClassificationItems,
   buildMatrixCoverage,
@@ -316,6 +335,9 @@ const TREND_DIRECTION_LABELS = {
   no_data: '暂无数据',
 };
 const trendDirectionLabel = (value) => TREND_DIRECTION_LABELS[value] || value || '暂无数据';
+// 指数条目的来源说明（历史导入 / 系统计算 / 两者）与"同周期两种来源都有"的提示，逻辑在 indexDisplay.js
+const indexSourceText = computed(() => indexSourceDetail(currentIndexData.value));
+const indexSharedPeriods = computed(() => hasSharedPeriods(currentIndexData.value));
 const classificationItems = computed(() => buildClassificationItems(props.changeMatrixData));
 const matrixYearLabels = computed(() => buildMatrixYearLabels(props.changeMatrixData));
 const originalImageryItems = computed(() => buildOriginalImageryItems(props.originalImageryData));
@@ -374,33 +396,41 @@ const renderTrendChart = () => {
   trendChartInst = echarts.init(trendChartRef.value);
 
   const key = props.selectedTab.toLowerCase();
-  const data = dataset?.data || [];
-
-  const years = data.map(d => d.year);
-  const values = data.map(d => d.value);
-
-  const colorMap = { ndvi: '#246c59', ndbi: '#96611b', ndwi: '#286b9a', ndsi: '#a34e3e' };
-  const color = colorMap[key] || '#246c59';
+  const chart = buildIndexChart(dataset, key);
+  const single = chart.series.length === 1;
 
   trendChartInst.setOption({
     backgroundColor: 'transparent',
     animation: !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
     animationDuration: 240,
     animationDurationUpdate: 180,
-    tooltip: { trigger: 'axis', confine: true, backgroundColor: '#fcfdfd', borderColor: '#dbe5e2', textStyle: { color: '#16383c' } },
-    grid: { top: 30, bottom: 20, left: 40, right: 20 },
-    xAxis: { type: 'category', data: years, axisLabel: { color: '#61767b' }, axisLine: { lineStyle: { color: '#cadbd5' } } },
-    yAxis: { type: 'value', axisLabel: { color: '#61767b' }, splitLine: { lineStyle: { color: '#e3ece7' } }, axisLine: { lineStyle: { color: '#cadbd5' } } },
-    series: [{
-      data: values,
-      type: 'line',
-      smooth: true,
-      lineStyle: { color: color, width: 3 },
-      itemStyle: { color: color },
-      areaStyle: {
-        color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [{ offset: 0, color: color + '80' }, { offset: 1, color: color + '00' }])
-      }
-    }]
+    legend: single ? { show: false } : { bottom: 0, itemWidth: 18, textStyle: { color: '#425c5f', fontSize: 12 } },
+    tooltip: {
+      trigger: 'axis', confine: true, backgroundColor: '#fcfdfd', borderColor: '#dbe5e2', textStyle: { color: '#16383c' },
+      // 横轴是统计周期（"2017–2018" 这样的两年均值，或单个年份）
+      formatter: (params) => {
+        const lines = [params?.[0]?.axisValue || ''];
+        for (const item of params || []) {
+          if (item.value === null || item.value === undefined || Number.isNaN(item.value)) continue;
+          lines.push(`${item.marker}${item.seriesName}：${Number(item.value).toFixed(3)}`);
+        }
+        return lines.join('<br>');
+      },
+    },
+    grid: { top: 30, bottom: chart.series.length > 1 ? 44 : 20, left: 40, right: 20 },
+    xAxis: {
+      type: 'category', data: chart.labels, boundaryGap: true,
+      axisLabel: { color: '#61767b' }, axisLine: { lineStyle: { color: '#cadbd5' } },
+    },
+    yAxis: { type: 'value', scale: true, axisLabel: { color: '#61767b' }, splitLine: { lineStyle: { color: '#e3ece9' } }, axisLine: { lineStyle: { color: '#cadbd5' } } },
+    series: chart.series.map((item) => ({
+      ...item,
+      connectNulls: false,
+      symbolSize: 8,
+      areaStyle: single ? {
+        color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [{ offset: 0, color: item.lineStyle.color + '60' }, { offset: 1, color: item.lineStyle.color + '00' }])
+      } : undefined,
+    })),
   });
 };
 
@@ -498,6 +528,11 @@ watch(() => [props.visible, props.loading, props.selectedTab, props.indicesData]
 }
 .tabs button.active { background: #4ecdc4; color: #000; border-color: #4ecdc4; }
 
+.index-no-data p { margin: 0 0 8px; }
+.index-no-data p:first-child { color: #425c5f; }
+.index-definition { margin: 8px 0 0; font-size: 12px; line-height: 1.6; color: #7ba39a; }
+.index-source { display: block; line-height: 1.6; }
+.index-source b { color: #264b45; }
 .trend-stats { display: flex; justify-content: space-around; margin-bottom: 15px; background: rgba(0,0,0,0.2); padding: 10px; border-radius: 6px; }
 .stat-box { display: flex; flex-direction: column; align-items: center; }
 .stat-box .val { font-size: 16px; margin-top: 5px; }

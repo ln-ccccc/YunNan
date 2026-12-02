@@ -215,6 +215,25 @@ Response 至少包含：
 - 导出记录（2026-12-01）：公开响应除落盘名 `artifact_name`（`artifact.<扩展名>`，系统内部用）外，另给 `download_name`（`项目名_成果格式_时间.扩展名`），下载接口的附件名与它一致；Miner 保存文件用 `download_name`。
 - 资产清单（2026-12-01）：`inference_result` 在同矿山同年被更新成果取代时状态为 `superseded`；`vector_revision` 只列每条有效成果的当前版本（历史版本在矿山详情的修订时间线里看），名称带矿山与年份。
 
+### 光谱指数序列（2026-12-02）
+
+口径与实现集中在 `backend/applications/project_hub/index_series.py`，读写都走它，别处不得另写一份。
+
+- 数据：`projects/{project_id}/outputs/indices/{fid}.json`，每种指数一个条目。每个点是一个统计周期的一个值：`{year, year_end, value, origin, label}`；`year` 是周期起始年（时间轴用），单年数据 `year_end` 等于 `year`，`label` 是给人看的周期（`2017–2018` 或 `2024`）。条目带 `origin`（`imported` / `computed` / `mixed` / `missing`）、`sources`（来源记录：文件名、内容指纹、导入时间、周期；或系统计算说明）、`definition`（公式与读法）和统计量（`mean`、`trend` 最小二乘斜率、`mk_trend` 斜率正负号——不是 Mann-Kendall 检验）。
+- 来源只有两种：`imported` 历史导入（项目工作台「指数数据」，多为一期两年的均值）；`computed` 系统计算（解译平台「光谱指数计算」，矿山边界内有效像元均值，单年；写入函数 `inference_results.upsert_project_index_results`）。同一周期两种都有时都保留，统计只用系统计算值。2026-07 迁移进来的旧文件没有来源字段，读出时按条目 `source_file` 判断并标 `legacy`（原始周期未记录）。
+- 写入规则：导入不覆盖系统计算值；同周期、同为导入的值不同时要明确传 `overwrite=true` 才替换；系统计算只替换同一年的系统计算点。同一份文件重复导入不改动任何文件。读出时不改动文件里存下来的均值与趋势：有两期以上、存的是有效数字就原样沿用，缺的才按各期的值现算。
+- 旧数据（2026-07 迁移进项目 1 的那批）：点只有 `year`、`value`，没有周期结束年（"2017" 实际是 2017–2018 那一期）。落盘保持旧写法（模块内部用 `_legacy` 标记识别，读出接口和文件里都不出现这个键）；再导入同一份表、或快照里带着完整周期的同一个值时按起始年对上同一期：数值相同就补上周期与来源（计入 `points.relabeled`，数值不变），数值不同按冲突处理。没有这条规则，旧数据项目再导入一次就会把同一个值存成两个周期、统计量翻倍。导入写文件时其它指数的条目原样保留，不借机改写成规范形态。
+- 接口（均需登录，经 Miner BFF 转发）：`GET /api/projects/{project_id}/indices` 项目现状（每种指数多少座矿山有数、来源、周期；`sources` 同一份表只列一条）；`POST …/indices/preview` 请求体 `{filename, content_b64, index_type?, overwrite?}`，只校验与预览、不写文件；`POST …/indices/import` 同样的请求体加 `dry_run`（缺省 `true`）。预览与导入走同一个 `plan_import`，返回一致的差异统计（将新增 / 已存在 / 将覆盖 / 保留现有导入值 / 保留系统计算值、冲突清单、不属于本项目的矿山编号）。`periods` 是表里识别出的统计期列，`periods_written` 是实际会写进去的周期——只有不属于本项目的矿山有值的列（真实 NDVI 表的 `2022` 列只有编号 1 有值）算识别、不算写入，来源记录也只记写入的周期。归档项目拒绝导入。活动事件 `indices_imported`。BFF 这三条路由的超时放宽到 120 秒：缺省 15 秒会在后端写完之后才断开，界面看到 502。
+- Excel 格式：第一张工作表；表头一列矿山编号（`FID_1` 或 `FID`），其余列是统计期（`2017-2018`、`2024`）；指数类型按文件名或工作表名识别，识别不出时由请求指定。非数字、超出 [−1, 1] 的单元格忽略并逐类报告；编号不属于本项目的行跳过；重复行数值相同合并、不同保留先出现的。来源表原样存入 `projects/{project_id}/outputs/index_sources/` 并登记为 `mine_indices` 数据集（同名不同内容时加指纹后缀）。每座矿山的 `sources` 按文件去重：同一份表再导一次替换原记录，先后导入过多份表则都留着，界面把最近一次排最前。
+- 性能：逐矿文件是几百个小文件，宿主目录挂载上逐个串行读一遍 565 座要 10 秒以上。`index_series` 内部用线程池并发读写（`_read_many`），目录路径只解析一次；565 座矿山实测现状 0.5 秒、预览 0.6 秒、导入 0.6 秒。别在它外面再逐矿循环调用 `read_mine_payload`。
+- 项目级统计（`project_map._aggregate_project_indices`）：`yearly` 每一期带 `label`（周期标注），另有 `trend_periods`（首末两期的标注，如 `2017–2018` → `2025`）；`trend_years` 仍是起始年，地图右侧优先显示 `trend_periods`。
+- 指数定义以 `interface/analysis.py` 实际计算为准：(甲 − 乙) ÷ (甲 + 乙)，NDVI 近红外/红光，NDBI 短波红外/近红外，NDWI 绿光/近红外，NDSI 绿光/短波红外。NDSI 这条公式与通用的归一化雪被指数相同，它在矿山业务里的含义没有留档，界面只给公式不下业务结论。
+- 配置快照的清单多一段 `indices`（逐矿指数序列 + 来源表原文 base64），旧快照没有这一段。跨环境导入与恢复时 `merge_from_snapshot` 只补目标项目里没有的点、不改已有的点（"是不是同一期"与 Excel 导入共用 `_same_period`），并把来源表写回 `index_sources/`，使快照里的 `mine_indices` 登记指向真实文件；几百座矿山一次并发读写。成果台账导出不含指数数据（它是推理成果台账）。
+- 快照内容摘要：生成快照时在清单旁写 `content.json`（矿山数、数据登记数、指数数据：有数据的矿山数 / 种类 / 来源表份数、导出记录数、活动记录数），快照列表每条带 `content` 并在界面上显示"含：…；不含影像、瓦片和成果文件本身"。没有指数数据的快照明写"指数数据：无"。这项功能之前生成的快照没有这个文件，列表时按清单补算并落盘一次。要让迁移或恢复带上某类数据，先在这里把它显示出来。
+- 一次性迁移脚本 `backend/import_project_indices.py`（`--project-id --file … [--apply] [--overwrite]`，不带 `--apply` 只做 dry-run，输出一行 JSON 汇总），与界面走同一个 `apply_import`；日常更新走项目工作台「指数数据」。
+- 界面（`miner/src/components/indexDisplay.js`、`projectWorkspace/indexImport.js`）：横轴是统计周期；历史导入与系统计算分两条线；历史导入的点是周期均值，周期之间没有观测，用折线不用平滑曲线；矿山详情的来源行不重复写来源类型；指数卡片顺序与详情页签一致（NDVI、NDBI、NDWI、NDSI）；勾选「覆盖」后勾选框保留，才能取消勾选。
+- 没有数据时四种指数都明确写「暂无真实数据」及获得数据的途径；不得用样例数据或其他指数推算填充。
+
 ### 项目工作台验证
 
 Project Hub 改动需要同时验证 BFF、浏览器侧数据装配和后端 Read Model。Miner 侧执行：

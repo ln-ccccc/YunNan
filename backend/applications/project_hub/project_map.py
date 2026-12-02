@@ -20,6 +20,7 @@ from applications.project_hub.classification_stats import (
     load_revision_stats_by_ref,
     overlap_cache_endpoints,
 )
+from applications.project_hub.index_series import INDEX_TYPES, ORIGIN_COMPUTED, missing_entry, read_mine_payload
 from applications.project_hub.spatial_service import resolve_mine_name, sanitize_public_geojson_value
 from applications.project_hub.spatial_state import serialize_project_spatial_state
 from applications.project_hub.spatial_storage import get_storage_root, resolve_storage_path
@@ -218,6 +219,7 @@ def _aggregate_project_indices(project_id, fids):
     unavailable 的矿山按"缺失"计数，不进均值。返回 ndviStats 与趋势分布。
     """
     summary_years = {}
+    summary_labels = {}
     means = []
     trend_counter = {
         "upward": 0, "downward": 0, "stable": 0, "insufficient_data": 0, "no_data": 0,
@@ -234,30 +236,33 @@ def _aggregate_project_indices(project_id, fids):
     except ValueError:
         indices_dir = None
     for fid in fids:
-        payload = {"available": False}
         try:
             fid_value = int(fid)
         except (TypeError, ValueError):
             continue
-        path = indices_dir / f"{fid_value}.json" if indices_dir is not None else None
-        if path is not None and path.is_file():
-            try:
-                payload = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                payload = {"available": False}
+        # 读出口径见 index_series：点带来源（历史导入 / 系统计算）与统计周期
+        payload = read_mine_payload(project_id, fid_value) if indices_dir is not None else None
+        payload = payload or {}
         ndvi = payload.get("ndvi") or {}
         if not ndvi.get("available"):
             trend_counter["no_data"] += 1
             continue
         valid_points = []
+        by_year = {}
+        by_year_label = {}
         for point in ndvi.get("data") or []:
             try:
                 year = int(point.get("year"))
                 value = float(point.get("value"))
             except (TypeError, ValueError):
                 continue
-            if math.isfinite(value):
-                valid_points.append((year, value))
+            if not math.isfinite(value):
+                continue
+            # 历史导入的两年均值按起始年归桶；同一年又有系统计算值时用系统计算值，不重复计一期
+            if year not in by_year or point.get("origin") == ORIGIN_COMPUTED:
+                by_year[year] = value
+                by_year_label[year] = str(point.get("label") or year)
+        valid_points = sorted(by_year.items())
         if not valid_points:
             trend_counter["no_data"] += 1
             continue
@@ -278,10 +283,13 @@ def _aggregate_project_indices(project_id, fids):
             trend_counter[mk] += 1
         for year, value in valid_points:
             summary_years.setdefault(year, []).append(value)
+            # 一期的标注（"2017–2018" 两年均值 / "2024" 单年），同一期各矿山的标注一致，取先遇到的
+            summary_labels.setdefault(year, by_year_label[year])
 
     yearly = [
         {
             "year": year,
+            "label": summary_labels[year],
             "mean": round(sum(values) / len(values), 4),
             "sample_count": len(values),
         }
@@ -301,6 +309,8 @@ def _aggregate_project_indices(project_id, fids):
             "trend": trend,
             "status": status,
             "trend_years": [yearly[0]["year"], yearly[-1]["year"]] if len(yearly) >= 2 else [],
+            # 首末两期的周期标注：历史导入的两年均值写成 "2017–2018"，不只是起始年
+            "trend_periods": [yearly[0]["label"], yearly[-1]["label"]] if len(yearly) >= 2 else [],
             "available_mine_count": available,
             "mk_trend_counter": trend_counter,
             "yearly": yearly,
@@ -468,11 +478,14 @@ def get_project_mine_indices(project_id, fid):
     project = _project(project_id)
     if not any(binding.mine_fid == fid_value for binding in project.mines):
         raise ValueError("矿山不属于当前项目")
-    payload = _read_project_output(project_id, "indices", f"{fid_value}.json")
-    if isinstance(payload, dict):
-        for key in ("ndvi", "ndbi", "ndwi", "ndsi"):
-            if isinstance(payload.get(key), dict):
-                payload[key] = _normalize_index_entry(payload[key])
+    # 读出口径统一走 index_series（补齐旧文件缺的来源与周期字段）。
+    # 文件还没生成：四种指数都给「暂无真实数据」的说明，而不是一句泛泛的"暂无项目数据"（2026-12-02）
+    path = resolve_storage_path(get_storage_root(), Path("projects") / str(project_id) / "outputs" / "indices" / f"{fid_value}.json")
+    if not path.is_file():
+        return {"fid": fid_value, **{key: missing_entry(key) for key in INDEX_TYPES}}
+    payload = read_mine_payload(project_id, fid_value)
+    if payload is None:
+        raise ValueError("项目输出数据无法读取")
     return payload
 
 

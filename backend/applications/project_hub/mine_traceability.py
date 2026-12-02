@@ -9,7 +9,8 @@ GET /api/projects/<id>/mines/<fid>/traceability 一次返回：
   年份才退回掩膜占比（class_ratio_percent.json，推理发布重建）
 - change_matrix: 最近两期变化矩阵（outputs/change_matrix/<fid>.json），并附
   change_matrix_state 说明它相对当前有效成果是否现值；需要重算时顺手补一次后台请求
-- indices: NDVI 等指数时序（outputs/indices/<fid>.json）
+- indices: NDVI 等指数时序（outputs/indices/<fid>.json；每个点带来源——历史导入 / 系统计算——
+  与统计周期，口径见 index_series）
 - 原始影像引用复用 list_project_original_imagery（M2 已有）
 
 口径要点（2026-11-24 重构；2026-12-02 扩到自动版本）：有矢量成果的年份，占比不再
@@ -39,6 +40,7 @@ from applications.project_hub.classification_stats import (
     resolve_result_stats,
     select_effective_result_refs,
 )
+from applications.project_hub.index_series import normalize_payload
 from applications.project_hub.project_map import (
     list_project_original_imagery,
     _project as _get_project,
@@ -219,7 +221,9 @@ def build_mine_traceability(project_id, fid):
     years, ratio_doc, refs = _years_payload(project, fid_value)
     output_root = _project_output_root(project.id)
     change = _read_json_file(output_root / "change_matrix" / f"{fid_value}.json")
-    indices = _read_json_file(output_root / "indices" / f"{fid_value}.json")
+    # 指数序列读出口径见 index_series：点带来源与统计周期（旧文件缺的字段在读取时补齐）
+    raw_indices = _read_json_file(output_root / "indices" / f"{fid_value}.json")
+    indices = normalize_payload(raw_indices) if raw_indices is not None else None
     original_imagery = list_project_original_imagery(project_id, fid_value)
 
     # 变化矩阵相对当前有效成果的状态。待重算（保存后后台任务还没轮到、进程重启丢了任务、

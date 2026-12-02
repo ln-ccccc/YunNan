@@ -209,6 +209,12 @@ export function createProjectRoutes({
   router.get('/:projectId/mines/indices', relay('GET', () => '/mines/indices', { query: true }));
   router.get('/:projectId/mines/change-matrix', relay('GET', () => '/mines/change-matrix', { query: true }));
 
+  // 光谱指数数据（2026-12-02）：项目现状 / 历史 Excel 预览 / 导入（请求体是 JSON：filename + content_b64）
+  // 565 座矿山的项目预览/导入要读写几百个小文件：放宽到 2 分钟（默认 15 秒会在后端写完后才断开，前端看到 502）
+  router.get('/:projectId/indices', relay('GET', () => '/indices', { timeoutMs: 120000 }));
+  router.post('/:projectId/indices/preview', relay('POST', () => '/indices/preview', { body: true, timeoutMs: 120000 }));
+  router.post('/:projectId/indices/import', relay('POST', () => '/indices/import', { body: true, timeoutMs: 120000 }));
+
   // 地物分类原始影像溯源（列表 + 下载）：路径由后端按任务记录解析，BFF 只做转发
   router.get('/:projectId/mines/original-imagery', relay('GET', () => '/mines/original-imagery', { query: true }));
 

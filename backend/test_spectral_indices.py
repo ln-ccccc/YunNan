@@ -441,7 +441,11 @@ class TestSpectralIndicesAPI(unittest.TestCase):
         self.assertEqual(body["data"]["routing"]["synced_fids"], [9002])
         output = storage_root / f"projects/{project['id']}/outputs/indices/9002.json"
         payload = json.loads(output.read_text(encoding="utf-8"))
-        self.assertEqual(payload["ndvi"]["data"], [{"year": 2024, "value": 0.5}])
+        # 系统计算的点带来源与周期（2026-12-02 指数序列口径，见 index_series）
+        self.assertEqual(
+            payload["ndvi"]["data"],
+            [{"year": 2024, "year_end": 2024, "value": 0.5, "origin": "computed", "label": "2024"}],
+        )
 
 
 if __name__ == "__main__":

@@ -41,6 +41,7 @@ from applications.project_hub._foundation import (
     validate_project_text_lengths,
 )
 from applications.project_hub.assets import imagery_has_supported_format
+from applications.project_hub.index_series import INDEX_TYPES, export_for_snapshot, merge_from_snapshot
 from applications.project_hub.project_storage import (
     ProjectStorageValidationError,
     resolve_project_record_file,
@@ -50,6 +51,10 @@ from applications.project_hub.project_storage import (
 from applications.project_hub.spatial_storage import get_storage_root, resolve_storage_path
 
 LOGGER = logging.getLogger(__name__)
+
+# 快照内容摘要（矿山数、数据登记数、指数数据…）与清单放在同一目录，列表里逐条显示给使用人：
+# 迁移或恢复前就能看出这份快照带没带指数数据，不用等导进去才发现少了一块
+SNAPSHOT_CONTENT_FILE = "content.json"
 
 
 def _relative_storage_key(raw):
@@ -115,7 +120,57 @@ def _project_manifest(project, backup_id):
         "datasets": [_serialize_internal_dataset(dataset) for dataset in project.datasets],
         "exports": [_serialize_internal_export(record) for record in project.exports],
         "activities": [_serialize_internal_activity(activity) for activity in project.activities],
+        # 光谱指数序列与来源表（2026-12-02）：它们是体积很小的业务数据，不随快照走的话
+        # 迁移或恢复到别的项目后曲线会悄悄消失，只剩几条指向不存在文件的登记
+        "indices": export_for_snapshot(project.id),
     }
+
+def manifest_content_summary(manifest):
+    """快照里有什么：各部分的条数；指数数据单列有数据的矿山数、指数种类和来源表份数。"""
+    manifest = manifest if isinstance(manifest, dict) else {}
+    indices = manifest.get("indices") if isinstance(manifest.get("indices"), dict) else {}
+    index_mines = indices.get("mines") if isinstance(indices.get("mines"), dict) else {}
+    present = set()
+    for payload in index_mines.values():
+        for key, entry in (payload.items() if isinstance(payload, dict) else []):
+            if isinstance(entry, dict) and entry.get("available"):
+                present.add(key)
+    return {
+        "mines": len(manifest.get("mines") or []),
+        "datasets": len(manifest.get("datasets") or []),
+        "exports": len(manifest.get("exports") or []),
+        "activities": len(manifest.get("activities") or []),
+        "indices": {
+            "mines": len(index_mines),
+            "types": [key for key in INDEX_TYPES if key in present],
+            "sources": len(indices.get("sources") or []),
+        },
+    }
+
+
+def _backup_content(record):
+    """快照内容摘要：读同目录的 content.json。这项功能上线前生成的快照没有这个文件，
+    按清单补算一份并落盘（只补这一次），补不出来就返回 None，不影响列表。"""
+    if record.status != "completed":
+        return None
+    try:
+        content_path = resolve_project_record_file(
+            record.project_id, "snapshots", record.id, SNAPSHOT_CONTENT_FILE
+        )
+        if content_path.is_file():
+            return json.loads(content_path.read_text(encoding="utf-8"))
+        manifest_path = resolve_project_record_file(
+            record.project_id, "snapshots", record.id, "manifest.json", require_exists=True
+        )
+        content = manifest_content_summary(json.loads(manifest_path.read_text(encoding="utf-8")))
+        write_json_atomic(
+            content_path, content, area="snapshots", project_id=record.project_id, record_id=record.id
+        )
+        return content
+    except (ProjectStorageValidationError, ValueError, OSError) as exc:
+        LOGGER.warning("快照内容摘要读取失败 project_id=%s backup_id=%s: %s", record.project_id, record.id, exc)
+        return None
+
 
 def resolve_project_backup_manifest(project_id, backup_id):
     """配置快照清单下载解析：校验记录归属与完成态，返回 (record, 落盘路径)。"""
@@ -172,9 +227,17 @@ def create_backup(project_id, payload, actor="system"):
             backup_id,
             "manifest.json",
         )
+        manifest = _project_manifest(project, backup_id)
         write_json_atomic(
             manifest_path,
-            _project_manifest(project, backup_id),
+            manifest,
+            area="snapshots",
+            project_id=project_identifier,
+            record_id=backup_id,
+        )
+        write_json_atomic(
+            resolve_project_record_file(project_identifier, "snapshots", backup_id, SNAPSHOT_CONTENT_FILE),
+            manifest_content_summary(manifest),
             area="snapshots",
             project_id=project_identifier,
             record_id=backup_id,
@@ -203,7 +266,11 @@ def create_backup(project_id, payload, actor="system"):
 
 def list_backups(project_id):
     project = _get_project_or_404(project_id)
-    return {"items": ProjectBackupRecordSchema(many=True).dump(project.backups), "count": len(project.backups)}
+    records = list(project.backups)
+    items = ProjectBackupRecordSchema(many=True).dump(records)
+    for item, record in zip(items, records):
+        item["content"] = _backup_content(record)
+    return {"items": items, "count": len(records)}
 
 def _snapshot_manifest_path(project_id, backup_id, manifest_key):
     raw_key = str(manifest_key or "").strip()
@@ -257,11 +324,27 @@ def _validate_backup_manifest(manifest, project_id, backup_id):
         for item in items:
             if not isinstance(item, dict) or any(field not in item for field in fields):
                 raise ProjectStorageValidationError("配置快照内容不合法")
+    _validate_indices_section(manifest)
     try:
         validate_project_text_lengths(manifest["summary"])
     except ValueError as exc:
         raise ProjectStorageValidationError(f"配置快照内容不合法: {exc}") from exc
     return manifest
+
+def _validate_indices_section(manifest):
+    indices = manifest.get("indices")
+    if indices is None:
+        return
+    sources = indices.get("sources") if isinstance(indices, dict) else None
+    if (
+        not isinstance(indices, dict)
+        or not isinstance(indices.get("mines"), dict)
+        or any(not isinstance(payload, dict) for payload in indices["mines"].values())
+        or not isinstance(sources, list)
+        or any(not isinstance(item, dict) for item in sources)
+    ):
+        raise ProjectStorageValidationError("配置快照内容不合法")
+
 
 def _validate_import_manifest(manifest):
     """导入校验：结构同 _validate_backup_manifest，但不要求 project_id/backup_id 匹配
@@ -298,6 +381,7 @@ def _validate_import_manifest(manifest):
         validate_mine_bindings(manifest["mines"])
     except ValueError as exc:
         raise ProjectStorageValidationError(f"导入的配置快照内容不合法: {exc}") from exc
+    _validate_indices_section(manifest)
     return manifest
 
 def _dataset_ids_referenced_by_jobs():
@@ -451,6 +535,9 @@ def import_backup_manifest(project_id, manifest, actor="system"):
             if isinstance(source_id, int) and not isinstance(source_id, bool):
                 dataset_id_map[str(source_id)] = row.id
 
+        # 快照里的光谱指数序列与来源表一并带过来（只补目标项目里没有的点，不改已有的）
+        indices_result = merge_from_snapshot(project.id, manifest.get("indices"))
+
         # 导入的 manifest 原样存档（追溯导入来源），活动只记一条事件
         import_dir = resolve_storage_path(
             storage_root, Path("projects") / str(project.id) / "imports"
@@ -464,6 +551,7 @@ def import_backup_manifest(project_id, manifest, actor="system"):
                 "imported_at": datetime.now().isoformat(),
                 "dataset_id_map": dataset_id_map,
                 "retained_dataset_ids": sorted(retained_dataset_ids),
+                "indices": indices_result,
             },
         })
 
@@ -477,6 +565,7 @@ def import_backup_manifest(project_id, manifest, actor="system"):
                 "datasets": len(manifest["datasets"]),
                 "dataset_id_map": dataset_id_map,
                 "retained_dataset_ids": sorted(retained_dataset_ids),
+                "indices": indices_result,
             },
             actor=actor,
             target={"type": "project", "id": str(project.id)},
@@ -611,6 +700,9 @@ def restore_backup(project_id, backup_id, actor="system"):
         # 恢复一律不触碰 ProjectExportRecord；审计只追加：快照内活动本就留在
         # 库中，不删除也不重放
 
+        # 快照时有的光谱指数点，恢复后快照之后被删掉的补回来；已有的不动（口径见 index_series）
+        indices_result = merge_from_snapshot(project.id, manifest.get("indices"))
+
         _append_activity(
             project.id,
             "backup_restored",
@@ -619,6 +711,7 @@ def restore_backup(project_id, backup_id, actor="system"):
                 "restored": {"mines": mine_count, "datasets": restored_dataset_count},
                 "retained_referenced_datasets": sorted(retained_referenced),
                 "skipped_sections": skipped_sections,
+                "indices": indices_result,
             },
             actor=actor,
             target={"type": "snapshot", "id": str(backup.id)},

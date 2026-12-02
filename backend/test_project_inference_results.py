@@ -496,10 +496,12 @@ class TestProjectInferenceResults(unittest.TestCase):
             / f"projects/{project_id}/outputs/indices/101.json"
         )
         payload = json.loads(path.read_text(encoding="utf-8"))
+        # 每个点带来源（系统计算）与统计周期（单年：起止同年），口径见 index_series
         self.assertEqual(payload["ndvi"]["data"], [
-            {"year": 2022, "value": 0.3},
-            {"year": 2024, "value": 0.4},
+            {"year": 2022, "year_end": 2022, "value": 0.3, "origin": "computed", "label": "2022"},
+            {"year": 2024, "year_end": 2024, "value": 0.4, "origin": "computed", "label": "2024"},
         ])
+        self.assertEqual(payload["ndvi"]["origin"], "computed")
         self.assertAlmostEqual(payload["ndvi"]["mean"], 0.35)
         self.assertGreater(payload["ndvi"]["trend"], 0)
 

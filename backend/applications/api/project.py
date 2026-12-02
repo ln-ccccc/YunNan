@@ -24,7 +24,8 @@ from applications.project_hub.classification_results import (
     save_classification_revision,
 )
 from applications.project_hub.assets import ProjectAssetFilterError
-from applications.project_hub._foundation import ProjectNotFoundError
+from applications.project_hub.index_series import apply_import, preview_import, project_index_summary
+from applications.project_hub._foundation import ProjectNotFoundError, _get_project_or_404
 from applications.project_hub.project_storage import ProjectStorageValidationError
 from applications.project_hub.service import (
     DatasetDeleteNotAllowed,
@@ -790,6 +791,77 @@ def project_mines_search_api(project_id):
         return business_or_server_failure(
             exc, "项目数据读取失败", logger=LOGGER, business_status=404
         )
+
+
+def _index_workbook_upload(payload):
+    """指数 Excel 上传：JSON 体里的 filename + content_b64（与矿山边界导入同一套 JSON 传法）。"""
+    filename = Path(str(payload.get("filename") or "").strip()).name
+    if not filename:
+        raise ProjectStorageValidationError("缺少文件名")
+    encoded = payload.get("content_b64")
+    if not isinstance(encoded, str) or not encoded.strip():
+        raise ProjectStorageValidationError("缺少文件内容，请重新选择文件")
+    try:
+        content = base64.b64decode(encoded, validate=True)
+    except (ValueError, TypeError) as exc:
+        raise ProjectStorageValidationError("文件内容无法解码，请重新选择文件") from exc
+    index_type = payload.get("index_type") or None
+    if index_type is not None and not isinstance(index_type, str):
+        raise ProjectStorageValidationError("指数类型不合法")
+    return filename, content, index_type
+
+
+@project_api.get("/<int:project_id>/indices")
+@login_required
+def project_indices_api(project_id):
+    """项目里四种指数的现状（多少座矿山有数、来源、周期、来源表），给「指数数据」面板用。"""
+    try:
+        return success_api(data=project_index_summary(_get_project_or_404(project_id)))
+    except Exception as exc:
+        return _project_hub_failure_response(exc, "指数数据读取失败", project_id)
+
+
+@project_api.post("/<int:project_id>/indices/preview")
+@login_required
+def project_indices_preview_api(project_id):
+    """上传一份历史指数 Excel 做预览：字段校验、矿山匹配、将写入的点数、与现有数据的冲突。不写任何文件。"""
+    payload, error = _json_object_payload()
+    if error:
+        return error
+    try:
+        filename, content, index_type = _index_workbook_upload(payload)
+        overwrite = payload.get("overwrite", False)
+        if not isinstance(overwrite, bool):
+            raise ProjectStorageValidationError("overwrite 必须是布尔值")
+        project = _get_project_or_404(project_id)
+        return success_api(data=preview_import(project, content, filename, index_type, overwrite=overwrite))
+    except Exception as exc:
+        return _project_hub_failure_response(exc, "指数文件预览失败", project_id)
+
+
+@project_api.post("/<int:project_id>/indices/import")
+@login_required
+def project_indices_import_api(project_id):
+    """导入历史指数 Excel。dry_run 缺省为 true：不带 dry_run=false 就只返回差异统计，不写文件。"""
+    payload, error = _json_object_payload()
+    if error:
+        return error
+    try:
+        filename, content, index_type = _index_workbook_upload(payload)
+        project = _get_project_or_404(project_id)
+        if project.status == "archived":
+            raise ProjectStorageValidationError("项目已归档，不能导入指数数据；请先恢复项目")
+        dry_run = payload.get("dry_run", True)
+        if not isinstance(dry_run, bool):
+            raise ProjectStorageValidationError("dry_run 必须是布尔值")
+        overwrite = payload.get("overwrite", False)
+        if not isinstance(overwrite, bool):
+            raise ProjectStorageValidationError("overwrite 必须是布尔值")
+        return success_api(data=apply_import(
+            project, content, filename, index_type, overwrite=overwrite, dry_run=dry_run, actor=_request_actor(),
+        ))
+    except Exception as exc:
+        return _project_hub_failure_response(exc, "指数数据导入失败", project_id)
 
 
 @project_api.get("/<int:project_id>/mines/indices")

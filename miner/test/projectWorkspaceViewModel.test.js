@@ -32,6 +32,13 @@ test('formatActivityAction maps audit action codes without inferring business st
     SNAPSHOT_RESTORED: '恢复项目配置快照',
     INFERENCE_RESULT_PUBLISHED: '发布解译成果',
     INFERENCE_FAILED: '解译任务失败',
+    INDICES_IMPORTED: '导入光谱指数',
+    BASEMAP_REACTIVATED: '重新激活底图',
+    DATASET_DELETED: '删除数据登记',
+    PROJECT_UNDELETED: '恢复已删除项目',
+    LEGACY_INDICES_MIGRATED: '迁移历史指数数据',
+    LEGACY_DATA_MIGRATED: '迁移历史成果',
+    YUNNAN_PROJECT_SEEDED: '初始化云南示例项目',
     PROJECT_IMPORTED: '导入快照',
   });
   // 后端 service.py ACTION_CODE_BY_EVENT_TYPE 全集 + 回退码 PROJECT_IMPORTED 必须都有中文文案（审查 F2）
@@ -41,6 +48,9 @@ test('formatActivityAction maps audit action codes without inferring business st
     'SPATIAL_JOB_QUEUED', 'SPATIAL_JOB_RETRIED', 'SPATIAL_JOB_CANCEL_REQUESTED',
     'EXPORT_CREATED', 'SNAPSHOT_CREATED', 'SNAPSHOT_RESTORED', 'PROJECT_IMPORTED',
     'INFERENCE_RESULT_PUBLISHED', 'INFERENCE_FAILED',
+    'INDICES_IMPORTED', 'DATASET_DELETED', 'PROJECT_UNDELETED',
+    // 后端没有单独动作码、按事件名大写直接上屏的几种（2026-12-02 生产走查：BASEMAP_REACTIVATED 曾原样显示）
+    'BASEMAP_REACTIVATED', 'LEGACY_INDICES_MIGRATED', 'LEGACY_DATA_MIGRATED', 'YUNNAN_PROJECT_SEEDED',
   ];
   for (const code of backendCodes) {
     assert.ok(ACTIVITY_LABELS[code], `action_code ${code} 缺少中文文案`);

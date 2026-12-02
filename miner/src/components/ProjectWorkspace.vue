@@ -110,6 +110,13 @@
             @load-candidates="loadIncomingFiles"
           />
 
+          <ProjectIndexImportPanel
+            id="index-import"
+            :key="`indices-${currentProjectId}`"
+            :project-id="currentProjectId"
+            @imported="refreshCurrent(INVALIDATION.dataset)"
+          />
+
           <ProjectAssetsPanel
             id="project-assets"
             :items="assetItems"
@@ -185,6 +192,7 @@ import ProjectActivityPanel from './projectWorkspace/ProjectActivityPanel.vue';
 import ProjectAssetsPanel from './projectWorkspace/ProjectAssetsPanel.vue';
 import ProjectDatasetRegistrationPanel from './projectWorkspace/ProjectDatasetRegistrationPanel.vue';
 import ProjectExportSnapshotPanel from './projectWorkspace/ProjectExportSnapshotPanel.vue';
+import ProjectIndexImportPanel from './projectWorkspace/ProjectIndexImportPanel.vue';
 import ProjectArchivePanel from './projectWorkspace/ProjectArchivePanel.vue';
 import ParcelPanel from './projectWorkspace/ParcelPanel.vue';
 import ProjectForm from './projectWorkspace/ProjectForm.vue';
@@ -441,6 +449,7 @@ const DETAIL_ANCHORS = [
   { id: 'project-overview', label: '概览' },
   { id: 'spatial-resources', label: '空间资源' },
   { id: 'dataset-registration', label: '影像登记' },
+  { id: 'index-import', label: '指数数据' },
   { id: 'project-assets', label: '资产' },
   { id: 'project-activity', label: '活动' },
   { id: 'project-export', label: '导出快照' },
