@@ -10,14 +10,26 @@ import contextlib
 import importlib
 import sys
 import unittest
+from pathlib import Path
 
-# Worker 执行一个项目推理任务或独立分类任务时会导入的模块（项目流水线、成果发布、独立分类）
+BACKEND_ROOT = Path(__file__).resolve().parent
+
+
+def _module_exists(name):
+    path = BACKEND_ROOT.joinpath(*name.split("."))
+    return path.with_suffix(".py").is_file() or (path / "__init__.py").is_file()
+
+
+# Worker 执行一个项目推理任务或独立分类任务时会导入的模块（项目流水线、成果发布、独立分类）。
+# 只检查当前代码里有的：独立分类的两个模块随它自己的功能分支进入主线
 WORKER_PATH_MODULES = [
-    "applications.project_hub.index_series",
-    "applications.project_hub.inference_results",
-    "applications.kml_roi.pipeline",
-    "applications.interface.standalone_results",
-    "applications.inference.standalone",
+    name for name in (
+        "applications.project_hub.index_series",
+        "applications.project_hub.inference_results",
+        "applications.kml_roi.pipeline",
+        "applications.interface.standalone_results",
+        "applications.inference.standalone",
+    ) if _module_exists(name)
 ]
 # 只属于 Web 端、Worker 镜像里没有的包
 WEB_ONLY_PACKAGES = ["openpyxl", "marshmallow"]
@@ -74,16 +86,16 @@ class TestWorkerPathImports(unittest.TestCase):
             self.assertEqual(loaded_web_only, [], "导入过程中不应加载只属于 Web 端的包")
 
     def test_context_manager_restores_modules_and_parent_attributes(self):
-        # 这个测试会改动导入状态：先证明它放得回去，否则会连累后面的测试
-        import applications.inference.standalone as before
+        # 这个上下文管理器会改动导入状态：先证明它放得回去，否则会连累后面的测试
+        module_name = WORKER_PATH_MODULES[0]
+        parent_name, _, child_name = module_name.rpartition(".")
+        before = importlib.import_module(module_name)
 
         with _reimport_without(WORKER_PATH_MODULES, WEB_ONLY_PACKAGES):
-            inside = importlib.import_module("applications.inference.standalone")
+            inside = importlib.import_module(module_name)
             self.assertIsNot(inside, before, "块里应当是重新导入的新模块")
-        self.assertIs(sys.modules["applications.inference.standalone"], before)
-        import applications.inference
-
-        self.assertIs(applications.inference.standalone, before, "父包属性也要还原")
+        self.assertIs(sys.modules[module_name], before)
+        self.assertIs(getattr(sys.modules[parent_name], child_name), before, "父包属性也要还原")
         with _reimport_without(["not.a.real.module"], WEB_ONLY_PACKAGES):
             pass
 
