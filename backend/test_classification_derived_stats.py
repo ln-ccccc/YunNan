@@ -123,8 +123,13 @@ class TestClassificationDerivedStats(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
         return self._json(response)["data"]["id"]
 
-    def _seed_mine(self, project_id, fid=713, years=(2023, 2024), extra_2024_result=False):
-        """推理占比文件 + 两期 label + 自动基线成果（修订号 0）。"""
+    def _seed_mine(self, project_id, fid=713, years=(2023, 2024), extra_2024_result=False,
+                   auto_by_year=None, with_baseline_stats=False):
+        """推理占比文件 + 两期 label + 自动基线成果（修订号 0）。
+
+        auto_by_year={年份: (FeatureCollection, 图斑数)}：让某一年的自动矢量与别的年份不同。
+        with_baseline_stats：像推理发布那样写出自动版本（版本 0）的派生统计 sidecar。
+        """
         db.session.add(ProjectMineBinding(project_id=project_id, mine_fid=fid))
         db.session.commit()
         fid_dir = self.storage_root / "projects" / str(project_id) / "outputs" / "inference" / str(fid)
@@ -153,22 +158,27 @@ class TestClassificationDerivedStats(unittest.TestCase):
         fc_json = json.dumps(_left_right_fc(0), ensure_ascii=False)
         results = {}
         for year in years:
+            year_fc, year_count = (auto_by_year or {}).get(year) or (_left_right_fc(0), 2)
+            fc_json = json.dumps(year_fc, ensure_ascii=False)
             result = ClassificationResult(
                 project_id=project_id, mine_fid=fid, year=year,
                 inference_job_id=f"job-{fid}-{year}", model_id="cc-ln/CUGRS", mine_resource_id=1,
                 roi_geometry_json=json.dumps(ROI), current_feature_collection_json=fc_json,
                 auto_feature_collection_json=fc_json, current_revision_no=0,
-                feature_count=2, vector_status="ready",
+                feature_count=year_count, vector_status="ready",
             )
             db.session.add(result)
             db.session.flush()
             db.session.add(ClassificationRevision(
-                result_id=result.id, revision_no=0, source="auto", author="system", feature_count=2,
+                result_id=result.id, revision_no=0, source="auto", author="system", feature_count=year_count,
                 snapshot_path=f"classification-results/{result.id}/auto.geojson",
                 feature_collection_json=fc_json,
             ))
+            if with_baseline_stats:
+                classification_stats.write_revision_stats(project_id, result.id, 0, year_fc, ROI)
             results[year] = result
         if extra_2024_result:
+            fc_json = json.dumps(_left_right_fc(0), ensure_ascii=False)
             # 同年第二条成果（id 更大 → 有效成果是它）
             newer = ClassificationResult(
                 project_id=project_id, mine_fid=fid, year=years[-1],
@@ -255,16 +265,39 @@ class TestClassificationDerivedStats(unittest.TestCase):
         self.assertAlmostEqual(year_2024["class_ratio_percent"]["building"], 50.0, places=1)
         self.assertEqual(year_2024["class_ratio_area_source"], "vector_shoelace")
         year_2023 = self._year(payload, 2023)
-        # 未修订年份读推理占比原值
-        self.assertAlmostEqual(year_2023["class_ratio_percent"]["grassland"], 30.0, places=1)
-        self.assertEqual(year_2023["class_ratio_area_source"], "inference_mask")
-        # 序列视图与逐年条目一致：2024 位是审校值、2023 位是推理值
+        # 未修订年份读自动版本（版本 0）的矢量统计：左草右裸各一半，不是掩膜占比文件里的 30%
+        self.assertAlmostEqual(year_2023["class_ratio_percent"]["grassland"], 50.0, places=1)
+        self.assertEqual(year_2023["class_ratio_area_source"], "vector_auto")
+        ratio_file = _fid_dir / "class_ratio_percent.json"
+        self.assertAlmostEqual(json.loads(ratio_file.read_text(encoding="utf-8"))["series_percent"]["grassland"][0], 30.0)
+        # 序列视图与逐年条目一致：2024 位是审校值、2023 位是自动版本的矢量值
         series = payload["ratio_series"]
         self.assertAlmostEqual(series["series_percent"]["building"][1], 50.0, places=1)
-        self.assertAlmostEqual(series["series_percent"]["grassland"][0], 30.0, places=1)
-        self.assertEqual(series["area_source"], "mixed")
+        self.assertAlmostEqual(series["series_percent"]["grassland"][0], 50.0, places=1)
+        self.assertEqual(series["area_source"], "vector_shoelace")
         self.assertEqual(payload["change_matrix_state"], MATRIX_STATE_REVISED)
         self.assertIsNone(payload["change_matrix_note"])
+
+    def test_year_without_vectors_falls_back_to_mask_ratio(self):
+        """矢量化失败的年份没有矢量统计：占比退回掩膜占比文件，并如实标注口径。"""
+        self._login()
+        project_id = self._create_project("矢量化失败项目")
+        _fid_dir, results = self._seed_mine(project_id, with_baseline_stats=True)
+        failed = results[2023]
+        failed.vector_status = "vector_failed"
+        failed.current_feature_collection_json = None
+        db.session.commit()
+
+        payload = self._traceability(project_id, 713)
+        year_2023 = self._year(payload, 2023)
+        self.assertAlmostEqual(year_2023["class_ratio_percent"]["grassland"], 30.0, places=1)
+        self.assertEqual(year_2023["class_ratio_area_source"], "inference_mask")
+        year_2024 = self._year(payload, 2024)
+        self.assertEqual(year_2024["class_ratio_area_source"], "vector_auto")
+        series = payload["ratio_series"]
+        self.assertAlmostEqual(series["series_percent"]["grassland"][0], 30.0, places=1)
+        self.assertAlmostEqual(series["series_percent"]["grassland"][1], 50.0, places=1)
+        self.assertEqual(series["area_source"], "mixed")
 
     def test_revising_second_year_keeps_first_year_values(self):
         """审计复现：两个年份先后保存，后一次不得冲掉前一年份的人工值。"""
@@ -300,8 +333,8 @@ class TestClassificationDerivedStats(unittest.TestCase):
         year_2024 = self._year(payload, 2024)
         self.assertEqual(year_2024["result_id"], newer.id, "溯源取有效成果（较新那条）")
         self.assertEqual(year_2024["current_revision_no"], 0)
-        self.assertEqual(year_2024["class_ratio_area_source"], "inference_mask")
-        self.assertAlmostEqual(year_2024["class_ratio_percent"]["grassland"], 40.0, places=1)
+        self.assertEqual(year_2024["class_ratio_area_source"], "vector_auto")
+        self.assertAlmostEqual(year_2024["class_ratio_percent"]["grassland"], 50.0, places=1)
         # 矩阵不受历史成果的修订影响：有效成果都没有人工修订 → 推理口径即正确口径
         self.assertEqual(payload["change_matrix_state"], MATRIX_STATE_INFERENCE)
         self.assertIsNone(self._matrix(fid_dir), "没有有效人工修订时不该产生审校矩阵")
@@ -576,9 +609,17 @@ class TestClassificationDerivedStats(unittest.TestCase):
         # 旧算法：100% × 1 km² = 1.0；新算法取图斑自身面积 ≈ 0.0123 km²
         self.assertLess(row["end_area_km2"], 0.02)
         self.assertGreater(row["end_area_km2"], 0.01)
-        # 未修订年份仍为推理占比 × 矿山面积（水体 20% → 0.2 km²）
+        # 未修订年份还没有版本统计：退回掩膜占比 × 矿山面积（水体 20% → 0.2 km²）
+        self.assertAlmostEqual(row["start_percent"], 20.0, places=3)
         self.assertAlmostEqual(row["start_area_km2"], 0.2, places=3)
         self.assertEqual(fid_dir.joinpath("class_ratio_percent.json").is_file(), True)
+        # 发布/补算写出自动版本的统计后：这一年取矢量值（自动矢量里没有水体），不再用掩膜占比
+        classification_stats.write_revision_stats(project_id, results[2023].id, 0, _left_right_fc(0), ROI)
+        report = get_project_trend_report(project_id, None, class_name="water", direction="all")
+        row = next(item for item in report["tables"]["selected_class_rows"] if item["fid"] == 713)
+        self.assertAlmostEqual(row["start_percent"], 0.0, places=3)
+        self.assertAlmostEqual(row["start_area_km2"], 0.0, places=6)
+        self.assertAlmostEqual(row["end_percent"], 100.0, places=2)
 
     # ---------------------------------------------------------------- 解译范围
 
@@ -764,6 +805,71 @@ class TestClassificationDerivedStats(unittest.TestCase):
         self.assertEqual(report["coverage"]["comparable_count"], 2)
 
 
+
+    def test_trend_reads_unrevised_years_from_the_auto_revision_stats(self):
+        """2026-12-02 生产核对：未修订年份的占比此前取掩膜 PNG 算出的 class_ratio_percent.json，
+        那份占比把瓦片补边上的预测也算进了分母（659 个矿-年里 405 个与矢量统计相差超过
+        5 个百分点，最大 60）。自动版本（版本 0）有自己的矢量统计，趋势表与修订年份一样取它；
+        面积取图斑自身面积，不再是「掩膜占比 × 矿山面积」。"""
+        from applications.project_hub.project_map import get_project_trend_report
+
+        self._login()
+        project_id = self._create_project("趋势自动版本口径项目")
+        auto_2024 = (_single_fc(5), 1)  # 2024 年的自动矢量只剩一个小水体面
+        fid_dir, results = self._seed_mine(
+            project_id, auto_by_year={2024: auto_2024}, with_baseline_stats=True,
+        )
+        self._seed_two_trend_mines(project_id, (713,), 1_000_000.0)  # 矿山面积 1 km²
+        matrix_dir = self.storage_root / "projects" / str(project_id) / "outputs" / "change_matrix"
+        matrix_dir.mkdir(parents=True, exist_ok=True)
+        (matrix_dir / "713.json").write_text(json.dumps({
+            "has_change_matrix": True, "old_year": 2023, "new_year": 2024,
+            "coverage": {
+                "old_year": 2023, "new_year": 2024, "common_valid_area_m2": 0.96 * 493e6,
+                "old_valid_ratio": 0.99, "new_valid_ratio": 0.98, "common_valid_ratio": 0.96,
+            },
+        }), encoding="utf-8")
+        mask_ratio = json.loads((fid_dir / "class_ratio_percent.json").read_text(encoding="utf-8"))
+        self.assertEqual(mask_ratio["series_percent"]["water"], [20.0, 10.0])
+
+        with patch.dict(os.environ, {"CHANGE_MATRIX_COVERAGE_WARN_RATIO": "0.8"}):
+            report = get_project_trend_report(project_id, None, class_name="water", direction="all")
+        row = report["tables"]["selected_class_rows"][0]
+        # 矢量值：2023 年没有水体 → 2024 年只剩水体（掩膜文件写的是 20% → 10%，下降）
+        self.assertAlmostEqual(row["start_percent"], 0.0, places=2)
+        self.assertAlmostEqual(row["end_percent"], 100.0, places=2)
+        self.assertEqual(row["trend"], "upward")
+        self.assertEqual(
+            report["class_trends"]["selected_class"], {"upward_count": 1, "downward_count": 0, "stable_count": 0},
+        )
+        self.assertAlmostEqual(row["start_area_km2"], 0.0, places=6)
+        self.assertLess(row["end_area_km2"], 0.02)  # 小水体面自身的面积，不是 100% × 1 km²
+        with patch.dict(os.environ, {"CHANGE_MATRIX_COVERAGE_WARN_RATIO": "0.8"}):
+            upward = get_project_trend_report(project_id, None, class_name="water", direction="up")
+        self.assertEqual([item["fid"] for item in upward["tables"]["selected_class_rows"]], [713])
+
+        # 没有矢量统计的端点（这里删掉 2024 年自动版本的 sidecar）才退回掩膜占比 × 矿山面积
+        classification_stats._revision_stats_path(project_id, results[2024].id, 0).unlink()
+        with patch.dict(os.environ, {"CHANGE_MATRIX_COVERAGE_WARN_RATIO": "0.8"}):
+            report = get_project_trend_report(project_id, None, class_name="water", direction="all")
+        row = report["tables"]["selected_class_rows"][0]
+        self.assertAlmostEqual(row["start_percent"], 0.0, places=2)
+        self.assertAlmostEqual(row["end_percent"], 10.0, places=3)
+        self.assertAlmostEqual(row["end_area_km2"], 0.1, places=3)
+
+    def test_traceability_series_follows_each_year_entry(self):
+        """多年序列的每一年都与逐年条目同值：自动版本与修订年份都按矢量统计覆盖掩膜序列。"""
+        self._login()
+        project_id = self._create_project("序列口径项目")
+        _fid_dir, results = self._seed_mine(project_id, with_baseline_stats=True)
+        payload = self._traceability(project_id, 713)
+        series = payload["ratio_series"]
+        self.assertEqual(series["area_source"], "vector_auto")
+        for entry in payload["years"]:
+            index = series["years"].index(entry["year"])
+            for name, value in entry["class_ratio_percent"].items():
+                self.assertAlmostEqual(series["series_percent"][name][index], value, places=6)
+        self.assertAlmostEqual(series["series_percent"]["bareground"][0], 50.0, places=1)
 
     def test_vector_overlap_ratio_measures_the_shared_footprint(self):
         def fc(*geometries):

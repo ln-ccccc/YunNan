@@ -151,7 +151,7 @@ Response 至少包含：
 
 方向根据所选地类首末年占比之差划分：大于 0.5 个百分点为上升，小于 −0.5 个百分点为下降，两端边界均计入稳定。覆盖计数的历史字段 `matrix_ready_count` 与 `matrix_missing_count` 分别表示具备、缺少两期有效分类占比的矿山数。筛选仅作用于明细行；汇总计数覆盖所有可统计矿山。明细中的 `mine_area_m2` 为可空的矿山面积。
 
-趋势统计必须来自真实 `class_ratio_percent.json` 等结果文件；无数据时返回空表和覆盖率信息，不伪造全 0 趋势。地类面积的口径（2026-11-24）：未修订年份 = 推理占比 × 矿山面积；人工修订过的年份 = 图斑绝对面积（占比的分母是"已绘图斑"，不能拿它乘整矿面积）。
+趋势统计必须来自真实结果文件；无数据时返回空表和覆盖率信息，不伪造全 0 趋势。地类占比与面积的口径（2026-11-24；2026-12-02 扩到未修订年份）：有矢量成果的年份（人工修订或自动版本）一律取该版本自己的派生统计——占比的分母是"已绘图斑"，面积为图斑绝对面积（不能拿占比乘整矿面积）；只有掩膜占比、没有矢量统计时才用 `推理占比 × 矿山面积`。**未修订年份不再采信 `class_ratio_percent.json` 的占比**：它由掩膜 PNG 算出，把瓦片补边、黑边上的预测也算进了分母（生产 659 个矿-年里 405 个与矢量统计相差超过 5 个百分点，中位 6.7、最大 60；新推理的数据同样偏，中位 2.7）。自动版本（版本 0）的 sidecar 由推理发布和 `backfill_class_ratio_revised.py` 写出，所以补算脚本没跑过的环境，未修订年份仍会退回掩膜占比。
 
 解译范围与可比性（2026-12-01，同日按负责人决定改为剔除）：地类占比的分母是图斑自身，某一期影像只盖住矿区一角时，那一年的占比只描述这一角，两期占比相减没有意义。可比性只看**两期解译范围的空间交集**（变化矩阵覆盖统计里的 `common_valid_ratio`，即两期共同有效范围占矿区的比例；两期各自覆盖率再高、不是同一片也不算可比）：低于 `CHANGE_MATRIX_COVERAGE_WARN_RATIO`（生产编排默认 0.8）为不可比，没有矩阵覆盖统计为「未判定」，不拿两期覆盖率估算。提醒值未配置时用代码默认 0.8（生产的后端容器里没有这个环境变量，不能因此把所有矿山判成未判定）。**上升 / 下降 / 稳定只统计可比矿山**；不可比与未判定的矿山在「全部」里列出（`comparable` 为 `false` / `null`）并单独计数（`coverage.incomparable_count`、`coverage.comparability_unknown_count`），按方向筛选时不出现。界面与 CSV 对不可比矿山不给占比变化与面积。明细行带 `start_coverage_ratio` / `end_coverage_ratio`（0~1，可空）：取该版本派生统计里的精确值（见下），缺失时取矩阵覆盖统计里对应年份的 `old_valid_ratio` / `new_valid_ratio`，都没有为空，不估算。变化分析只在共同有效范围内成立（`common_valid_area_m2`、`common_valid_ratio` 随行给出）。共同有效范围先取矩阵的覆盖统计；2026-11-28 之前推理的矿山矩阵是旧版、没有覆盖统计（生产 576 份全是），这时取按矿山缓存的精确值 `outputs/overlap/<fid>.json`（两期当前图斑各自合并后求交再与矿界求交，`classification_stats.vector_overlap_ratio`；缓存里记着两个端点的成果与版本号，对不上即作废），由 `backfill_class_ratio_revised.py` 一次性算好——**部署后必须跑这个脚本**，否则这些矿山在趋势表里全是「未判定」。
 
@@ -161,8 +161,8 @@ Response 至少包含：
 - 逐修订的地类占比/面积：保存修订时写出 `projects/{project_id}/outputs/classification-results/{result_id}/revisions/{revision_no}.stats.json`（`percent`、`area_m2`、`feature_count`，带 `result_id`/`revision_no`）。文件不可变、按（成果, 版本号）寻址；缺失时读端按当前矢量现算同一个纯函数。`class_ratio_percent.json` 只属于推理发布，任何保存都不再改写它——旧文件里残留的 `revised` 块不再被任何读端采信。
 - 变化矩阵：`outputs/change_matrix/{fid}.json` 是整矿派生缓存，另有一份重算回执 `.{fid}.rebuild.json`（记录针对哪组有效成果、结果如何、矩阵内容摘要）。重算不在保存请求里同步等待（进程内后台队列，幂等）；重算期间若又有新修订落地，本次结果丢弃重算。
 - `GET /api/projects/{project_id}/mines/{fid}/traceability`：
-  - `years[].class_ratio_percent`：修订年份取自修订统计（`class_ratio_area_source=vector_shoelace`），未修订年份取推理占比（`inference_mask`）；人工清空的年份为全 0。
-  - `ratio_series.area_source`：序列里两种口径混有时为 `mixed`。
+  - `years[].class_ratio_percent`：有矢量成果的年份都取该版本自己的派生统计——修订年份 `class_ratio_area_source=vector_shoelace`，未修订年份（自动版本）`vector_auto`；矢量化失败的年份退回掩膜占比（`inference_mask`）；人工清空的年份为全 0。
+  - `ratio_series`：多年序列的每一年都与逐年条目同值（有矢量统计的年份覆盖掩膜序列）。`ratio_series.area_source`：全部为自动版本是 `vector_auto`，含修订年份是 `vector_shoelace`，只有掩膜占比是 `inference_mask`，矢量与掩膜混有时为 `mixed`。
   - `years[].coverage`（2026-12-01）：这一年图斑盖住矿区的比例 `interpreted_ratio`（0~1）、`interpreted_area_m2`、`mine_area_m2`。图斑合并后与成果冻结的矿界求交，在矿界所在 UTM 平面上量（`classification_stats.vector_coverage`），一律精确叠加，不按图斑数退回估算（正式统计口径）；缺矿界为 `null`，图斑为空为 0，几何无法修复为 `null`。性能靠缓存而不是降精度：`coverage` 随该版本的派生统计 sidecar 落盘（`revisions/<版本号>.stats.json`），每个版本只算一次——保存时写当前版本、推理发布时写自动版本（版本 0），之前的旧 sidecar 与老数据在首次读取时现算并补写；补算脚本 `python backfill_class_ratio_revised.py` 一次性补齐（部署后跑一次）。实测（r02 宿主）7200 个 80 顶点图斑约 2 秒、36000 个约 12 秒，只在第一次算时付出。
   - `change_matrix_state`：`revised`（已按人工修订重算）/ `inference`（矩阵涉及的年份没有人工修订，推理矩阵即正确口径）/ `revised_empty`（有一期图斑为空，无转移数据）/ `unavailable`（不足两期、缺 label 等）/ `pending`（待重算；本次读取会补一次重算请求，稍后刷新即可）。`change_matrix_note` 是给用户看的说明。
 - 保存一条已被更新成果取代的历史成果，只改变该成果自己的修订与统计，不影响任何按矿山聚合的视图（溯源、矩阵、趋势只认有效成果）。

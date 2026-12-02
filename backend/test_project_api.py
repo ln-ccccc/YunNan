@@ -681,8 +681,9 @@ class TestProjectAPI(unittest.TestCase):
         self.assertAlmostEqual(year_2024["class_ratio_percent"]["building"], 50.0, places=1)
         self.assertEqual(year_2024["class_ratio_area_source"], "vector_shoelace")
         year_2023 = next(entry for entry in years if entry["year"] == 2023)
-        self.assertEqual(year_2023["class_ratio_area_source"], "inference_mask")
-        self.assertAlmostEqual(year_2023["class_ratio_percent"]["grassland"], 30.0, places=1)
+        # 未修订年份取自动版本（版本 0）的矢量统计（左草右裸各一半），不是掩膜占比文件里的 30%
+        self.assertEqual(year_2023["class_ratio_area_source"], "vector_auto")
+        self.assertAlmostEqual(year_2023["class_ratio_percent"]["grassland"], 50.0, places=1)
         self.assertEqual(payload["change_matrix_state"], "revised")
 
         response = self.client.get(f"/api/projects/{project_id}/mines/change-matrix?fid=713")

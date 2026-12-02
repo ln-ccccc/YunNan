@@ -72,8 +72,8 @@ class TraceabilityBase(TestProjectAPI):
 
 class TestMineTraceability(TraceabilityBase):
     def test_aggregates_years_with_ratio_and_image_urls(self):
-        # 修订号 0 = 未人工修订 → 占比取推理占比序列（修订过的年份取修订自己的
-        # 派生统计，见 test_classification_derived_stats.py）
+        # 修订号 0 = 未人工修订 → 占比取自动版本自己的矢量统计（这里五个面全是草地 → 100%），
+        # 不是掩膜占比文件里的 30%——那份占比把瓦片补边上的预测也算了进去（2026-12-02）
         self._make_result(2023, feature_count=2, revision_no=0)
         self._make_result(2024, feature_count=5, revision_no=0)
         self._write_ratio([2023, 2024], {"grassland": [50.0, 30.0], "water": [50.0, 70.0]})
@@ -86,23 +86,50 @@ class TestMineTraceability(TraceabilityBase):
         y2024 = data["years"][1]
         self.assertEqual(y2024["feature_count"], 5)
         self.assertIn(f"/api/projects/{self.project_id}/outputs/inference/713/713+2024.png", y2024["result_image_url"])
-        self.assertEqual(y2024["class_ratio_percent"]["grassland"], 30.0)
-        self.assertEqual(y2024["class_ratio_area_source"], "inference_mask")
+        self.assertEqual(y2024["class_ratio_percent"]["grassland"], 100.0)
+        self.assertEqual(y2024["class_ratio_percent"]["water"], 0.0)
+        self.assertEqual(y2024["class_ratio_area_source"], "vector_auto")
+        # 多年序列的每一年都与逐年条目同值
         self.assertEqual(data["ratio_series"]["years"], [2023, 2024])
-        self.assertEqual(data["ratio_series"]["area_source"], "inference_mask")
+        self.assertEqual(data["ratio_series"]["series_percent"]["grassland"], [100.0, 100.0])
+        self.assertEqual(data["ratio_series"]["series_percent"]["water"], [0.0, 0.0])
+        self.assertEqual(data["ratio_series"]["area_source"], "vector_auto")
         # 文件缺失的维度降级为 None 而非报错
         self.assertIsNone(data["change_matrix"])
         self.assertIsNone(data["indices"])
 
+    def test_vector_failed_year_falls_back_to_mask_ratio(self):
+        # 矢量化失败的年份没有矢量统计：退回掩膜占比序列，并如实标注口径
+        failed = self._make_result(2023, feature_count=0, revision_no=0)
+        failed.vector_status = "vector_failed"
+        failed.current_feature_collection_json = None
+        self._write_ratio([2023], {"grassland": [30.0], "water": [70.0]})
+        db.session.commit()
+
+        data = self._get().get_json()["data"]
+        self.assertEqual(data["years"][0]["class_ratio_percent"]["grassland"], 30.0)
+        self.assertEqual(data["years"][0]["class_ratio_area_source"], "inference_mask")
+        self.assertEqual(data["ratio_series"]["area_source"], "inference_mask")
+
     def test_baseline_year_preserves_same_ratio_precision_as_series(self):
-        self._make_result(2025, revision_no=0)
+        # 四个等大的面：三个草地、一个水体 → 水体 25%
+        collection = {"type": "FeatureCollection", "features": [_feature(0)] * 3 + [_feature(5)]}
+        result = ClassificationResult(
+            project_id=self.project_id, mine_fid=713, year=2025,
+            inference_job_id=str(uuid.uuid4())[:35] + "a", model_id="mmseg:test", mine_resource_id=1,
+            current_feature_collection_json=json.dumps(collection),
+            current_revision_no=0, vector_status="ready", feature_count=4,
+            create_time=datetime(2026, 9, 1, 10, 0, 0),
+        )
+        db.session.add(result)
+        # 掩膜占比文件里写的是另一个数（9.95%）：未修订年份不再采信它
         self._write_ratio([2025], {"water": [9.951237752205365]})
         db.session.commit()
 
         data = self._get().get_json()["data"]
         annual = data["years"][0]["class_ratio_percent"]["water"]
         series = data["ratio_series"]["series_percent"]["water"][0]
-        self.assertEqual(series, 9.951237752205365)
+        self.assertEqual(series, 25.0)
         self.assertEqual(annual, series)
 
     def test_same_year_multi_job_takes_latest_result(self):

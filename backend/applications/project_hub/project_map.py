@@ -516,8 +516,12 @@ def get_project_trend_report(project_id, fid, class_name="bareground", direction
 
 
 def _build_trend_report_summary(project_id, class_name, direction):
-    """趋势报告汇总（现场聚合）：数据源为推理管线逐矿写出的
-    outputs/inference/<fid>/class_ratio_percent.json（首末年占比/变化）。
+    """趋势报告汇总（现场聚合）：每座矿山取首末两期的地类占比与变化。
+
+    占比来源（2026-12-02 起）：有矢量成果的年份（修订或自动版本）用该版本自己的派生
+    统计；只有推理占比文件、没有矢量统计时才退回 outputs/inference/<fid>/
+    class_ratio_percent.json。那份占比由掩膜 PNG 算出，把瓦片补边上的预测也算了进去，
+    与矢量成果对不上（生产 659 个矿-年里 405 个相差超过 5 个百分点）。
     历史死结：trend_reports/ 目录无任何生成方，接口长期恒不可用——
     2026-10-27 改为现场聚合后激活；若该目录存在 legacy 文件仍优先。"""
     legacy = _read_project_output(project_id, "trend_reports", "summary.json")
@@ -584,7 +588,7 @@ def _build_trend_report_summary(project_id, class_name, direction):
         if output_root is not None else {}
     )
     matrix_coverage = _read_matrix_coverage(matrix_paths)
-    # 未修订年份的解译范围在自动版本（版本 0）的派生统计里：发布时写、历史数据由补算脚本写。
+    # 未修订年份的占比与解译范围都在自动版本（版本 0）的派生统计里：发布时写、历史数据由补算脚本写。
     # 与矩阵文件同样并发预读，汇总里不逐矿串行读盘
     baseline_stats = {
         int(result_id): payload
@@ -629,8 +633,7 @@ def _build_trend_report_summary(project_id, class_name, direction):
         mine_area_m2 = meta.get("area_m2")
 
         def estimated_area_km2(percent):
-            # 未修订年份的面积估计：推理占比 × 矿山面积（占比的分母是矿界内有效像元，
-            # 近似铺满矿界；矿界面积缺失时不出面积）
+            # 只有掩膜占比的年份：面积估计 = 占比 × 矿山面积；矿界面积缺失时不出面积
             if not mine_area_m2 or percent is None:
                 return None
             return round(mine_area_m2 * percent / 100.0 / 1e6, 6)
@@ -638,37 +641,47 @@ def _build_trend_report_summary(project_id, class_name, direction):
         # 逐端点取值（2026-11-24 审计，面积分母口径）。此前一律"占比序列 × 整矿面积"：
         # 审校占比的分母是"已绘图斑面积"，图斑不铺满矿界时会把整矿算成某个地类
         # （删到只剩一个小水体面 → 整矿皆水）。
-        # - 未修订年份：推理占比，面积 = 占比 × 矿山面积（有效像元近似铺满矿界）；
-        # - 修订年份：该修订自己的派生统计——审校占比 + 图斑绝对面积。
-        # 第三个元素是该端点的修订统计（未修订年份为 None），用来给出解译范围
+        # - 有矢量统计的年份（修订或自动版本）：该版本自己的占比 + 图斑绝对面积；
+        # - 只有掩膜占比的年份（矢量化失败、库里没有成果行）：占比 × 矿山面积。
+        # 第三个元素是该端点的版本统计（没有矢量统计时为 None），用来给出解译范围
         endpoints = []
         mine_refs = refs_by_fid.get(fid) or {}
         for year in (start_year, end_year):
             ref = mine_refs.get(year)
             index = years.index(year)
-            if ref is None or int(ref[1] or 0) <= 0:
-                totals = doc.get("totals")
-                if totals is not None and (index >= len(totals) or not totals[index]):
+            auto_stats = baseline_stats.get(int(ref[0])) if ref else None
+            if ref is not None and int(ref[1] or 0) > 0:
+                stats = load_revision_stats_by_ref(project_id, ref)
+                if stats is None:
+                    # 汇总期间这条成果被删/被替换：本次跳过该矿山，下一次汇总自然恢复
                     break
-                raw_series = (doc.get("series_percent") or {}).get(class_name) or []
-                try:
-                    percent = float(raw_series[index])
-                except (IndexError, ValueError, TypeError):
-                    break
-                if not math.isfinite(percent) or not 0 <= percent <= 100:
-                    break
-                # 只有推理占比文件、库里没有成果行的老数据：没有版本统计，解译范围留空
-                endpoints.append((percent, estimated_area_km2(percent), baseline_stats.get(int(ref[0])) if ref else None))
+                endpoints.append((
+                    float((stats.get("percent") or {}).get(class_name, 0.0)),
+                    round(float((stats.get("area_m2") or {}).get(class_name, 0.0)) / 1e6, 6),
+                    stats,
+                ))
                 continue
-            stats = load_revision_stats_by_ref(project_id, ref)
-            if stats is None:
-                # 汇总期间这条成果被删/被替换：本次跳过该矿山，下一次汇总自然恢复
+            if auto_stats is not None:
+                # 自动版本（未修订）的矢量统计：与修订年份同一种算法。掩膜占比把补边上的预测
+                # 也算进了分母，只在没有矢量统计时才退回它
+                endpoints.append((
+                    float((auto_stats.get("percent") or {}).get(class_name, 0.0)),
+                    round(float((auto_stats.get("area_m2") or {}).get(class_name, 0.0)) / 1e6, 6),
+                    auto_stats,
+                ))
+                continue
+            totals = doc.get("totals")
+            if totals is not None and (index >= len(totals) or not totals[index]):
                 break
-            endpoints.append((
-                float((stats.get("percent") or {}).get(class_name, 0.0)),
-                round(float((stats.get("area_m2") or {}).get(class_name, 0.0)) / 1e6, 6),
-                stats,
-            ))
+            raw_series = (doc.get("series_percent") or {}).get(class_name) or []
+            try:
+                percent = float(raw_series[index])
+            except (IndexError, ValueError, TypeError):
+                break
+            if not math.isfinite(percent) or not 0 <= percent <= 100:
+                break
+            # 只有掩膜占比、没有矢量统计：解译范围留空
+            endpoints.append((percent, estimated_area_km2(percent), None))
         available_classes.update(doc.get("class_names") or [])
         if len(endpoints) < 2:
             continue

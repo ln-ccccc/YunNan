@@ -11,8 +11,12 @@
       - 没有共享写方，不存在「后一年份冲掉前一年份」；
       - 不需要合并、失效或锁；
       - 推理发布只重建 outputs/inference/，碰不到它。
-    读端口径：修订过的年份（修订号 > 0）读修订自己的统计；未修订年份读推理占比
-    class_ratio_percent.json（整文件由推理发布重建，是纯推理产物，保存不再改写它）。
+    读端口径：修订过的年份（修订号 > 0）读修订自己的统计；未修订年份读自动版本
+    （版本 0）自己的统计——同一个来源、同一种算法（2026-12-02 起）。
+    此前未修订年份读 class_ratio_percent.json（掩膜 PNG 算出）。那份占比把瓦片补边、黑边
+    上的预测也算进了分母：生产 659 个矿-年里 405 个与矢量统计相差超过 5 个百分点
+    （中位 6.7、最大 60），新推理的数据同样偏（中位 2.7）。现在只有矢量化失败、没有矢量
+    统计的年份才退回它。
     sidecar 缺失（本次改造之前保存的历史修订）时按当前矢量现算——与写 sidecar 是
     同一个纯函数，结果同源。
 
@@ -61,7 +65,12 @@ LOGGER = logging.getLogger(__name__)
 REVISION_STATS_SCHEMA = 1
 REVISION_STATS_FILENAME = "revisions/{}.stats.json"
 _AREA_SOURCE_REVISED = "vector_shoelace"
+# 自动版本（未修订）的矢量统计：算法与修订年份相同，区别只在版本来源
+_AREA_SOURCE_AUTO = "vector_auto"
+# 掩膜 PNG 算出的占比：只在没有矢量统计（矢量化失败）时使用
 _AREA_SOURCE_INFERENCE = "inference_mask"
+# 有矢量成果的状态：占比可以按矢量统计给出
+VECTORIZED_STATUSES = ("ready", "ready_empty")
 
 # 变化矩阵相对「当前有效成果」的状态（溯源 DTO 的 change_matrix_state）
 MATRIX_STATE_INFERENCE = "inference"          # 无人工修订：推理矩阵即正确口径
