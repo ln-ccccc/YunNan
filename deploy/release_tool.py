@@ -545,7 +545,15 @@ def cmd_prebuild(args):
     for kind, target in PREBUILD_TARGETS:
         dist = release / target["dist"]
         dist.mkdir(parents=True, exist_ok=True)
-        run_arguments = ["--rm", "--memory", target["memory"], "--workdir", target["workdir"]]
+        # 运行镜像的入口是 `sleep infinity`（compose 里每个服务自己指定 entrypoint）。
+        # 不显式换成 bash，容器实际执行的是 `sleep /bin/bash -c …`，立刻以非法选项退出——
+        # 2026-12-02 生成发布目录时才发现：此前每次都在这一步失败，生产发布目录里从未有过
+        # 预构建产物，前端容器每次启动都现场编译
+        run_arguments = ["--rm", "--memory", target["memory"], "--workdir", target["workdir"],
+                         "--entrypoint", "/bin/bash",
+                         # 构建产物必须落回发布目录（compose 也是从这里挂 dist）：不挂的话写在
+                         # 容器自己的可写层里，容器一退出就没了
+                         "--volume", "%s:/app/%s" % (dist.as_posix(), target["dist"])]
         for relative, read_only in target["mounts"]:
             suffix = ":ro" if read_only else ""
             run_arguments += ["--volume", "%s:/app/%s%s" % ((release / relative).as_posix(), relative, suffix)]
@@ -554,9 +562,11 @@ def cmd_prebuild(args):
         for item in env_files:
             run_arguments += ["--env-file", item.as_posix()]
         print("[prebuild/%s] 构建 %s（内存上限 %s）" % (kind, target["dist"], target["memory"]))
-        process = docker("run", *run_arguments, image, "/bin/bash", "-c", target["command"], timeout=PREBUILD_TIMEOUT)
+        process = docker("run", *run_arguments, image, "-c", target["command"], timeout=PREBUILD_TIMEOUT)
         if process.returncode != 0:
+            # npm/webpack 的报错在 stderr：只打印 stdout 的话失败时什么都看不到
             print(text(process)[-2000:], file=sys.stderr)
+            print(process.stderr.decode("utf-8", "replace").strip()[-4000:], file=sys.stderr)
             sys.exit("预构建 %s 失败（退出码 %s）。发布目录不要交付：先解决再重新生成。"
                      % (kind, process.returncode))
         if not (dist / "index.html").is_file():

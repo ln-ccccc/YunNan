@@ -17,6 +17,7 @@ import sys
 import tempfile
 import types
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -582,6 +583,49 @@ class ManifestFlowTest(TempDirTestCase):
         code, output = self.tool(release_tool.cmd_untracked_check, repo=str(self.repo), asset_root=str(self.assets))
         self.assertEqual(1, code)
         self.assertIn("backend/model/object_detection", output)
+
+
+class PrebuildCommandTest(TempDirTestCase):
+    """预构建的 docker 命令（2026-12-02 生成发布目录时发现这一步此前从未成功过）：
+    运行镜像的入口是 `sleep infinity`，必须显式换成 bash；发布目录里的 dist 必须挂进容器，
+    否则产物落在容器可写层、容器一退出就没了。"""
+
+    def test_prebuild_replaces_the_sleep_entrypoint_and_mounts_the_release_dist(self):
+        calls = []
+        release = self.root / "rel"
+        for relative in release_tool.DIST_DIRS:
+            write(release / relative / "index.html", "<html></html>")
+
+        def fake_docker(*arguments, stdin=None, timeout=None):
+            calls.append(list(arguments))
+            return subprocess.CompletedProcess(arguments, 0, b"", b"")
+
+        def fake_run(arguments, stdin=None, timeout=None):
+            return subprocess.CompletedProcess(arguments, 0, b"", b"")
+
+        env_file = write(self.root / ".env", "X=1\n")
+        args = types.SimpleNamespace(release=str(release), image=None, env_file=[str(env_file)])
+        with unittest.mock.patch.object(release_tool, "docker", fake_docker),                 unittest.mock.patch.object(release_tool, "run", fake_run),                 contextlib.redirect_stdout(io.StringIO()):
+            release_tool.cmd_prebuild(args)
+        self.assertEqual(len(calls), len(release_tool.PREBUILD_TARGETS))
+        for arguments, (_kind, target) in zip(calls, release_tool.PREBUILD_TARGETS):
+            self.assertEqual(arguments[arguments.index("--entrypoint") + 1], "/bin/bash")
+            # 镜像名之后只能是「-c 命令」：旧的写法「镜像 /bin/bash -c 命令」被入口的 sleep 接走
+            self.assertEqual(arguments[-2], "-c")
+            self.assertEqual(arguments.count("/bin/bash"), 1)
+            dist_mount = "%s:/app/%s" % ((release / target["dist"]).as_posix(), target["dist"])
+            self.assertIn(dist_mount, arguments)
+
+    def test_prebuild_refuses_to_trust_a_build_that_left_no_index_html(self):
+        release = self.root / "rel"
+        for relative in release_tool.DIST_DIRS:
+            (release / relative).mkdir(parents=True)
+        env_file = write(self.root / ".env", "X=1\n")
+        args = types.SimpleNamespace(release=str(release), image=None, env_file=[str(env_file)])
+        done = subprocess.CompletedProcess([], 0, b"", b"")
+        with unittest.mock.patch.object(release_tool, "docker", lambda *a, **k: done),                 unittest.mock.patch.object(release_tool, "run", lambda *a, **k: done),                 contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as stopped:
+            release_tool.cmd_prebuild(args)
+        self.assertIn("构建产物不可信", str(stopped.exception))
 
 
 if __name__ == "__main__":
