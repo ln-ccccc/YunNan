@@ -270,7 +270,7 @@ import {
   sourceImageryCoverageState,
   sourceImagerySpec,
 } from '@/utils/editorSourceImagery.mjs';
-import { beyondNativeHint, defaultLocateMaxZoom, effectiveMetersPerPixel, formatMeters, isBeyondNative } from '@/utils/editorZoom.mjs';
+import { beyondNativeHint, defaultLocateZoom, effectiveMetersPerPixel, effectiveResolution, formatMeters, isBeyondNative } from '@/utils/editorZoom.mjs';
 import {
   createSimplifiedRegistry,
   createValidationCoordinator,
@@ -464,7 +464,7 @@ export default {
       const base = describeSourceImagery(this.sourceImagery);
       if (!this.beyondNative) return base;
       // 超过原生分辨率的提示写在这条说明里：一句、常驻、随缩放出现或消失，不弹窗、不重复
-      const hint = beyondNativeHint(this.effectiveNativeMeters());
+      const hint = beyondNativeHint(this.effectiveNativeMeters(), this.effectiveNativeLayer());
       return base ? `${base} · ${hint}` : hint;
     },
     sourceImageryCoverage() {
@@ -844,6 +844,10 @@ export default {
     effectiveNativeMeters() {
       return effectiveMetersPerPixel(this.zoomContext());
     },
+    // 原生分辨率取自哪一层（影像 / 底图）：提示文案据此说"影像"还是"底图"
+    effectiveNativeLayer() {
+      return effectiveResolution(this.zoomContext())?.layer;
+    },
     updateBeyondNative() {
       if (!this.map) return;
       const native = this.effectiveNativeMeters();
@@ -912,17 +916,21 @@ export default {
       const contentBounds = resolveFocusBounds(featureCollection, this.result?.roi_geometry, null);
       const focus = contentBounds || (validBounds(manifestBounds) ? manifestBounds : null);
       if (!focus) return;
-      // 图斑与 ROI 是"要看的内容"：打开时让它铺满画布，但最多放到接近影像原生分辨率的那一级
-      // （2026-12-03，见 utils/editorZoom.mjs：有当年原始影像时按它的分辨率，否则按项目底图金字塔的最高级别）。
-      // 此前封顶 20 级——生产的矿山只有 60 ~ 320 米，一打开就把底图像元拉大几十倍，满屏马赛克。
+      // 图斑与 ROI 是"要看的内容"：打开时让它铺满画布，但最多放到接近影像原生分辨率的那一级（utils/editorZoom.mjs）。
+      // 原生分辨率按盖住矿区面积更大的那一层算：当年原始影像盖住一半以上按它，否则按项目底图——影像只盖住
+      // 矿区一小块时若按影像放到 17 级，占画面九成的底图就被放大 4 倍多（2026-12-03 沙盒 2025 年成果实测）。
+      // 原生那一级太远时（生产的小矿山只有 60 ~ 320 米，按 15 级底图定位整座矿只有十几个像素）最多比铺满
+      // 退 1.5 级，内容仍看得清。此前封顶 20 级——小矿山一打开就把底图像元拉大几十倍，满屏马赛克；
       // 封顶 16 级的更早版本则让整座矿只占几十个像素（2026-11-24 真实数据）。
       // 这里只是默认定位：用户仍可继续放大（人工编辑需要更大的显示比例），超过原生分辨率时说明栏给一句提示。
       // manifest 只是底图范围，保持原参数
-      const locateZoom = defaultLocateMaxZoom(this.zoomContext((focus[1] + focus[3]) / 2));
+      const fitOptions = { padding: 64, duration: 0 };
+      const fitCamera = this.map.cameraForBounds([[focus[0], focus[1]], [focus[2], focus[3]]], fitOptions);
+      const locateZoom = defaultLocateZoom({ ...this.zoomContext((focus[1] + focus[3]) / 2), fitZoom: fitCamera ? fitCamera.zoom : null });
       this.map.fitBounds(
         [[focus[0], focus[1]], [focus[2], focus[3]]],
         contentBounds
-          ? { padding: 64, maxZoom: locateZoom === null ? 20 : locateZoom, duration: 0 }
+          ? { ...fitOptions, maxZoom: locateZoom === null ? 20 : locateZoom }
           : { padding: 64, maxZoom: 15, duration: 0 },
       );
       this.updateBeyondNative();

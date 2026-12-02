@@ -6,6 +6,13 @@
 
 const TILE_METERS_AT_ZOOM_0 = 156543.03392804097;
 
+// 高清影像盖住矿区的面积达到这个比例，画面上"看得清的最小地物"才按它算；只盖一小半时按项目底图算——
+// 默认定位若按影像放到 17 级，占画面九成以上的底图就被放大了 4 倍多（2026-12-03 沙盒 2025 年成果实测）
+export const IMAGERY_DOMINANT_COVERAGE = 0.5;
+// 默认定位离"原生分辨率那一级"最多退到比"铺满画布"小这么多级：生产的小矿山只有 60 ~ 320 米，
+// 只按底图原生级别定位（15 级，约 4.8 米/像素）时整座矿只有十几个像素；退 1.5 级后内容仍占铺满时的三分之一以上
+export const MAX_LEVELS_BELOW_FIT = 1.5;
+
 function toNumber(value) {
   if (value === null || value === undefined || value === '') return null;
   const number = Number(value);
@@ -27,39 +34,53 @@ export function zoomForGroundResolution(meters, latitude) {
   return Math.log2((TILE_METERS_AT_ZOOM_0 * Math.cos((lat * Math.PI) / 180)) / Number(meters));
 }
 
+/** 正在显示的高清影像的显示分辨率（米/像素）：概览长边封顶 4096，降采样后 display 比原生粗；没有 display 用原生。 */
+function imageryMetersPerPixel(sourceImagery) {
+  if (!sourceImagery?.available) return null;
+  const displayed = toNumber(sourceImagery.display_resolution_m) ?? toNumber(sourceImagery.native_resolution_m);
+  return displayed !== null && displayed > 0 ? displayed : null;
+}
+
 /**
- * 画面上能看清的最小地物尺度（米/像素）：取"正在显示的图层"里最细的那个。
- * - 高清影像勾选显示时用它的显示分辨率（概览长边封顶 4096，降采样后 display 比原生粗；没有 display 用原生）
- * - 项目底图按金字塔的最大级别换算
+ * 画面上能看清的最小地物尺度：取"盖住矿区面积更大的那一层"的原生分辨率（米/像素）。
+ * - 高清影像盖住矿区一半以上（或没有覆盖比例这个信息）：影像与底图里较细的那个，layer 指明是哪一个
+ * - 影像只盖住一小半、被隐藏或不可用：项目底图按金字塔的最大级别换算
  * 两样都没有（没有底图、影像信息未到）返回 null。
  */
-export function effectiveMetersPerPixel({ sourceImagery, sourceImageryVisible = true, basemapMaxZoom, latitude } = {}) {
-  const candidates = [];
-  if (sourceImageryVisible && sourceImagery?.available) {
-    const displayed = toNumber(sourceImagery.display_resolution_m) ?? toNumber(sourceImagery.native_resolution_m);
-    if (displayed !== null && displayed > 0) candidates.push(displayed);
-  }
+export function effectiveResolution({ sourceImagery, sourceImageryVisible = true, basemapMaxZoom, latitude } = {}) {
+  const imagery = sourceImageryVisible ? imageryMetersPerPixel(sourceImagery) : null;
   const maxZoom = toNumber(basemapMaxZoom);
-  if (maxZoom !== null) {
-    const basemap = groundResolutionAtZoom(maxZoom, latitude);
-    if (basemap !== null && basemap > 0) candidates.push(basemap);
-  }
-  return candidates.length ? Math.min(...candidates) : null;
+  const basemap = maxZoom === null ? null : groundResolutionAtZoom(maxZoom, latitude);
+  const coverage = toNumber(sourceImagery?.coverage_ratio);
+  const imageryDominates = imagery !== null && (basemap === null || coverage === null || coverage >= IMAGERY_DOMINANT_COVERAGE);
+  if (imageryDominates && basemap !== null && basemap < imagery) return { meters: basemap, layer: 'basemap' };
+  if (imageryDominates) return { meters: imagery, layer: 'imagery' };
+  if (basemap !== null && basemap > 0) return { meters: basemap, layer: 'basemap' };
+  return null;
+}
+
+/** effectiveResolution 的米/像素；算不出来为 null。 */
+export function effectiveMetersPerPixel(context) {
+  return effectiveResolution(context)?.meters ?? null;
 }
 
 /**
- * 默认定位的最大缩放级别：取最接近"画面分辨率 = 影像原生分辨率"的那一级（与原生相差不到 1.4 倍）。
- * 算不出来（没有底图也没有影像信息）返回 null，由调用方沿用自己的上限。
+ * 默认定位的缩放级别（小数）：内容铺满画布时是 fitZoom；原生分辨率那一级（nativeZoom）比它近就停在原生那一级；
+ * 原生那一级太远（小矿山）时最多比铺满退 MAX_LEVELS_BELOW_FIT 级，保证内容在画面里看得清。
+ * fitZoom 或原生分辨率算不出来时返回 null，由调用方沿用自己的做法。
  */
-export function defaultLocateMaxZoom({ sourceImagery, basemapMaxZoom, latitude } = {}) {
-  const meters = effectiveMetersPerPixel({ sourceImagery, sourceImageryVisible: true, basemapMaxZoom, latitude });
-  const zoom = zoomForGroundResolution(meters, latitude);
-  return zoom === null ? null : Math.max(0, Math.round(zoom));
+export function defaultLocateZoom({ fitZoom, ...context } = {}) {
+  const fit = toNumber(fitZoom);
+  if (fit === null) return null;
+  const nativeZoom = zoomForGroundResolution(effectiveMetersPerPixel(context), context?.latitude);
+  if (nativeZoom === null) return null;
+  return Math.max(0, Math.min(fit, Math.max(nativeZoom, fit - MAX_LEVELS_BELOW_FIT)));
 }
 
 /**
- * 当前画面是否已放大超过影像原生分辨率。tolerance：画面分辨率不到原生的这个比例才算超过——
- * 默认 0.7，即放大超过约 1.4 倍才提示，默认定位那一级（与原生相差不到 1.4 倍）不会一上来就提示。
+ * 当前画面是否已放大超过原生分辨率。tolerance：画面分辨率不到原生的这个比例才算超过——
+ * 默认 0.7，即放大超过约 1.4 倍才提示。默认定位停在原生那一级时不提示；小矿山的保底定位明显超过原生时，
+ * 提示从打开起就写在说明栏里（一句、常驻，不弹窗）。
  */
 export function isBeyondNative({ zoom, latitude, nativeMeters, tolerance = 0.7 } = {}) {
   const resolution = groundResolutionAtZoom(zoom, latitude);
@@ -75,8 +96,9 @@ export function formatMeters(meters, digits = 2) {
   return value >= 1 ? value.toFixed(digits) : value.toFixed(digits + 1);
 }
 
-/** 超过原生分辨率时的那一句提示（原生分辨率未知时省略括号）。 */
-export function beyondNativeHint(nativeMeters) {
+/** 超过原生分辨率时的那一句提示（原生分辨率未知时省略括号）。layer 是 effectiveResolution 给出的 'imagery' | 'basemap'。 */
+export function beyondNativeHint(nativeMeters, layer = 'imagery') {
   const native = formatMeters(nativeMeters);
-  return `已放大超过影像原生分辨率${native ? `（约 ${native} 米/像素）` : ''}，再放大只是插值、不会更清晰`;
+  const subject = layer === 'basemap' ? '底图' : '影像';
+  return `已放大超过${subject}原生分辨率${native ? `（约 ${native} 米/像素）` : ''}，再放大只是插值、不会更清晰`;
 }

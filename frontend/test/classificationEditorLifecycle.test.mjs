@@ -412,21 +412,26 @@ test('focus bounds fall back from features to ROI to manifest (E1)', () => {
   const fit = sliceBetween('fitToCurrentFeatures(manifestBounds = null) {', 'resetDrawing() {');
   assert.match(fit, /resolveFocusBounds\(featureCollection, this\.result\?\.roi_geometry, null\)/);
   // 图斑与 ROI 用 64/接近影像原生分辨率的那一级（2026-12-03：此前封顶 20 级，60 ~ 320 米的生产矿山一打开
-  // 就满屏马赛克），算不出原生分辨率时沿用 20；manifest 保持 64/15
+  // 就满屏马赛克）。原生级别由"铺满画布的级别"与 effectiveResolution 共同决定：算不出来时沿用 20；manifest 保持 64/15
   assert.match(
     fit,
-    /defaultLocateMaxZoom\(this\.zoomContext\(\(focus\[1\] \+ focus\[3\]\) \/ 2\)\)/,
-    '默认定位的上限按影像原生分辨率换算',
+    /this\.map\.cameraForBounds\(\[\[focus\[0\], focus\[1\]\], \[focus\[2\], focus\[3\]\]\], fitOptions\)/,
+    '先算"内容铺满画布"的级别（不移动地图）',
   );
   assert.match(
     fit,
-    /contentBounds\s*\? \{ padding: 64, maxZoom: locateZoom === null \? 20 : locateZoom, duration: 0 \}\s*: \{ padding: 64, maxZoom: 15, duration: 0 \}/,
+    /defaultLocateZoom\(\{ \.\.\.this\.zoomContext\(\(focus\[1\] \+ focus\[3\]\) \/ 2\), fitZoom: fitCamera \? fitCamera\.zoom : null \}\)/,
+    '默认定位的级别按影像原生分辨率与铺满级别换算',
+  );
+  assert.match(
+    fit,
+    /contentBounds\s*\? \{ \.\.\.fitOptions, maxZoom: locateZoom === null \? 20 : locateZoom \}\s*: \{ padding: 64, maxZoom: 15, duration: 0 \}/,
     '图斑与 ROI 用 64/原生分辨率级别，manifest 保持 64/15',
   );
-  // 超过原生分辨率的提示写进影像说明栏，一句常驻，不弹窗
+  // 超过原生分辨率的提示写进影像说明栏，一句常驻，不弹窗；说"影像"还是"底图"看原生分辨率取自哪一层
   const imageryText = sliceBetween('sourceImageryText() {', 'sourceImageryCoverage() {');
   assert.match(imageryText, /if \(!this\.beyondNative\) return base;/);
-  assert.match(imageryText, /beyondNativeHint\(this\.effectiveNativeMeters\(\)\)/);
+  assert.match(imageryText, /beyondNativeHint\(this\.effectiveNativeMeters\(\), this\.effectiveNativeLayer\(\)\)/);
   assert.doesNotMatch(imageryText, /\$message|\$confirm|ElMessage/, '超过原生分辨率不弹窗');
   assert.doesNotMatch(source, /featureBounds\(|LngLatBounds/, '旧的"无图斑即回退整张底图"定位已移除');
 });
