@@ -93,9 +93,21 @@ class PlanTilesTest(unittest.TestCase):
         shifted = sorted({tile.col_off for tile in plan_tiles(6144, 6144, overlap=0.125, shift=448)})
         self.assertEqual([0, 448, 1344, 2240, 3136, 4032, 4928, 5120], shifted)
 
+    def test_half_overlap_covers_every_pixel_with_a_tile_core(self):
+        # 50%：步长 512，起点 0、512、…、5120，每个像元离某一片的边都至少 256 个源像元
+        tiles = plan_tiles(6144, 6144, overlap=0.5)
+        self.assertEqual(121, len(tiles))
+        self.assertEqual(list(range(0, 5121, 512)), sorted({tile.col_off for tile in tiles}))
+        self.assertEqual(0, tiles[-1].col_off + tiles[-1].width - 6144)
+        self.assertEqual(standalone.DEFAULT_TILE_OVERLAP, 0.5)
+        from applications.inference import jobs
+
+        self.assertEqual(standalone.OVERLAP_CHOICES, jobs.STANDALONE_OVERLAP_CHOICES)
+        self.assertEqual(jobs.DEFAULT_TILE_OVERLAP, standalone.DEFAULT_TILE_OVERLAP)
+
     def test_unknown_overlap_is_rejected(self):
         with self.assertRaises(ValueError):
-            plan_tiles(100, 100, overlap=0.5)
+            plan_tiles(100, 100, overlap=0.4)
 
 
 class BlendWeightsTest(unittest.TestCase):
@@ -273,7 +285,7 @@ class BlendedRasterFlowTest(unittest.TestCase):
     def test_overlap_needs_a_logits_runner_and_a_known_ratio(self):
         with self.assertRaises(ValueError):
             standalone.run_standalone_segmentation(
-                image_paths=["x.tif"], work_dir=Path("w"), tile_runner=None, tile_overlap=0.5, logits_runner=lambda **_: ())
+                image_paths=["x.tif"], work_dir=Path("w"), tile_runner=None, tile_overlap=0.4, logits_runner=lambda **_: ())
         with tempfile.TemporaryDirectory() as temp:
             image_path = Path(temp) / "small.tif"
             with rasterio.open(image_path, "w", driver="GTiff", width=64, height=48, count=3, dtype="uint8",

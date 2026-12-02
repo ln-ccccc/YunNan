@@ -197,6 +197,22 @@ def _load_or_render(project_id, result):
     return meta, png_path
 
 
+def render_raster_overview(path):
+    """整幅栅格的概览图：与编辑器高清底图同一套渲染（重投影到 EPSG:3857，长边封顶 _MAX_EDGE_PX）。
+
+    独立地物分类「框选解译区域」用它把上传的影像铺在地图上（见 inference/standalone_overview.py）。
+    返回 (PNG 字节, {coordinates 四角经纬度, width, height, native_resolution_m, display_resolution_m})；
+    影像没有坐标系时抛 EditorImageryUnavailable。
+    """
+    with rasterio.open(path) as src:
+        if src.crs is None:
+            raise EditorImageryUnavailable("影像缺少坐标系")
+        bounds_4326 = transform_bounds(src.crs, "EPSG:4326", *src.bounds, densify_pts=21)
+    png_bytes, meta = _render(path, bounds_4326)
+    meta.pop("coverage_ratio", None)
+    return png_bytes, meta
+
+
 def get_result_source_imagery(project_id, result_id):
     """返回编辑器高清底图描述；没有可用影像时 available=False 并给出原因。"""
     from applications.project_hub.classification_results import _result_for_project

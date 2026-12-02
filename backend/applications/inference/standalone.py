@@ -19,13 +19,26 @@
 重叠切片融合（2026-12-03）：切片各自独立推理时，切片边界处缺少一侧的上下文，边界像元的类别与相邻片对不上
 （真实影像实测边界处相邻像元类别不同约 30%，切片内部约 2%）。tile_overlap > 0 时相邻切片重叠、最后一片贴着
 影像边缘，各片的 logits 按中心权重（中心 1、边缘趋近 0，两方向线性相乘）加权求和后再取最大类——相邻两片
-重叠区的权重之和是常数，拼接处不再有台阶。默认 0，成果与此前逐像元相同。
+重叠区的权重之和是常数，拼接处不再有台阶。
+
+重叠率怎么选（2026-12-03 真实 GPU 实验，6144×6144 宾川影像，无标注、只看稳定性；数据见验收目录
+standalone-gpu/overlap-20261203/out/metrics.md）：
+  - 接缝与矩形伪影：12.5% 起就基本消失（切片线上类别变化率 30.5% → 2.1%，贴线矩形图斑 4.4‰ → 0）
+  - 换切片起点后整幅一致率：不重叠 86.7%，12.5% 89.7%，25% 90.3%，50% 94.6%。前三种在离切片线约 128 个成果
+    像元以内仍有 10% 上下不一致（切片边缘缺上下文），50% 时每个像元都落在某一片的中心区域，这部分才消掉
+  - 代价：片数 36 → 49 / 64 / 121，GPU 前向 14 → 19 / 24 / 46 秒，显存不变
+  - 各类面积占比各档相差 ≤ 0.7 个百分点（面积统计对重叠率不敏感）
+所以请求未指定时默认 50%（DEFAULT_TILE_OVERLAP）；要复现旧成果选 0。
+
+自定义解译区域（2026-12-03）：页面在地图上框选一块（WGS84 外包框），这里按空间坐标从原始影像上取像元窗口，
+只对这块做切片推理；成果的坐标范围就是这块窗口（仍是 1/2 分辨率）。拉伸端点仍按整幅影像统计，所以同一像元
+不论整幅还是框选，模型输入相同。不框选时整幅推理（默认）。
 """
 
 import json
 import math
 import shutil
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
@@ -33,7 +46,9 @@ import cv2
 import numpy as np
 import rasterio
 from affine import Affine
-from rasterio.windows import Window
+from rasterio.transform import array_bounds
+from rasterio.warp import transform_bounds
+from rasterio.windows import Window, from_bounds
 
 from applications.common.path_global import fun_type_2, fun_type_3, fun_type_4, fun_type_5
 from applications.common.utils.raster_formats import is_supported_raster
@@ -53,7 +68,9 @@ DENOISE_CHOICES = {0, fun_type_3, fun_type_5}     # 0 不处理 / 3 平滑（中
 PREVIEW_MAX_SIDE = 2048         # 历史卡片里的预览图长边上限
 PREVIEW_JPEG_QUALITY = 88       # 预览图存 JPEG 的质量（只在列表里看个大概；精确结果在 label.tif / overlay.tif）
 MAX_TILES_PER_IMAGE = 2500      # 单幅影像的切片上限（每片的中间文件约 0.5~1 MB，防止撑满磁盘）
-OVERLAP_CHOICES = (0.0, 0.125, 0.25)   # 相邻切片的重叠比例（占切片边长）
+OVERLAP_CHOICES = (0.0, 0.125, 0.25, 0.5)   # 相邻切片的重叠比例（占切片边长）
+DEFAULT_TILE_OVERLAP = 0.5        # 请求没指定时的取值；流水线函数自己的默认值仍是 0（旧调用方只有 tile_runner）
+MIN_ROI_PIXELS = 32              # 自定义解译区域每边至少这么多个源像元
 PICTURE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
 NODATA_CLASS = 255
 HISTOGRAM_DTYPES = {np.dtype("uint8"), np.dtype("uint16"), np.dtype("int16")}
@@ -150,12 +167,15 @@ class BandBlender:
     一条带 = 起始行相同的那几片。每带的各片按中心权重累加；带与带之间重叠的行先留着，
     与下一条带一起算完再交出去。内存只与一条带有关，影像再大也只占几倍的 6×512×影像宽。
     推理失败的片不参与（由相邻片的重叠部分补上）；没有任何片覆盖到的像元是无数据。
+
+    origin 是成果左上角在源影像里的 (行, 列)：自定义解译区域时切片起点是影像里的绝对行列，成果行列为相对值。
     """
 
-    def __init__(self, tiles: Sequence[Tile], out_width: int, out_height: int, classes: int):
+    def __init__(self, tiles: Sequence[Tile], out_width: int, out_height: int, classes: int, origin: Tuple[int, int] = (0, 0)):
         self.out_width = out_width
         self.out_height = out_height
         self.classes = classes
+        self.origin_row, self.origin_col = int(origin[0]), int(origin[1])
         self.bands: List[List[Tile]] = []
         for tile in tiles:          # plan_tiles 按行优先给出，同一行起始的片连在一起
             if not self.bands or self.bands[-1][0].row_off != tile.row_off:
@@ -165,15 +185,15 @@ class BandBlender:
 
     def finish_band(self, band, logits_list, invalid_list, source_list, next_row_off=None):
         """算完一条带，交出已经定稿的行：(起始输出行, 类别, 叠加图, 原图, 无效区)。next_row_off 是下一条带的起始行。"""
-        top = band[0].row_off // 2
+        top = (band[0].row_off - self.origin_row) // 2
         height = math.ceil(band[0].height / 2)
         weighted = np.zeros((self.classes, height, self.out_width), dtype=np.float32)
         weights = np.zeros((height, self.out_width), dtype=np.float32)
         invalid = np.zeros((height, self.out_width), dtype=bool)
         source = np.zeros((height, self.out_width, 3), dtype=np.uint8)
         for tile, logits, tile_invalid, tile_source in zip(band, logits_list, invalid_list, source_list):
-            row = tile.row_off // 2 - top
-            column = tile.col_off // 2
+            row = (tile.row_off - self.origin_row) // 2 - top
+            column = (tile.col_off - self.origin_col) // 2
             tile_height, tile_width = tile_invalid.shape
             if logits is not None:
                 weight = blend_weights(tile_height, tile_width)
@@ -187,11 +207,12 @@ class BandBlender:
             offset = carry_top - top
             weighted[:, offset:offset + rows] += carry_weighted
             weights[offset:offset + rows] += carry_weights
-        tail = 0 if next_row_off is None else max(0, top + height - next_row_off // 2)
+        next_top = None if next_row_off is None else (next_row_off - self.origin_row) // 2
+        tail = 0 if next_top is None else max(0, top + height - next_top)
         keep = height - tail
         self._carry = None
         if tail:
-            self._carry = (next_row_off // 2, weighted[:, keep:].copy(), weights[keep:].copy())
+            self._carry = (next_top, weighted[:, keep:].copy(), weights[keep:].copy())
         source_keep, invalid_keep = source[:keep], invalid[:keep]
         label, overlay = self._materialize(weighted[:, :keep], weights[:keep], invalid_keep, source_keep)
         if self.out_width >= 2 and not weights[:keep, -1].any():
@@ -231,6 +252,35 @@ def tile_window(tile: Tile) -> Window:
 def mosaic_tile_shape(tile: Tile) -> Tuple[int, int]:
     """切片在成果里的 (高, 宽)：成果是原影像的 1/2 分辨率。"""
     return math.ceil(tile.height / 2), math.ceil(tile.width / 2)
+
+
+def roi_window(src, bbox_4326) -> Window:
+    """自定义解译区域（WGS84 外包框 [西经, 南纬, 东经, 北纬]）→ 影像上的像元窗口（绝对行列）。
+
+    只取落在影像范围内的部分；起点向外落到偶数（成果是 1/2 分辨率，奇数起点会错开半个成果像元），终点向外取整。
+    影像没有坐标系、带旋转、区域不在影像内或太小时报 ValueError。
+    """
+    west, south, east, north = (float(value) for value in bbox_4326)
+    if src.crs is None:
+        raise ValueError("影像缺少坐标系，无法按经纬度框选区域")
+    if src.transform.b != 0 or src.transform.d != 0:
+        raise ValueError("带旋转的影像暂不支持按经纬度框选区域")
+    minx, miny, maxx, maxy = transform_bounds("EPSG:4326", src.crs, west, south, east, north, densify_pts=21)
+    minx, miny = max(minx, src.bounds.left), max(miny, src.bounds.bottom)
+    maxx, maxy = min(maxx, src.bounds.right), min(maxy, src.bounds.top)
+    if maxx <= minx or maxy <= miny:
+        raise ValueError("所选区域不在影像范围内")
+    window = from_bounds(minx, miny, maxx, maxy, transform=src.transform)
+    col_off = math.floor(window.col_off)
+    row_off = math.floor(window.row_off)
+    col_off -= col_off % 2
+    row_off -= row_off % 2
+    col_end = min(math.ceil(window.col_off + window.width), src.width)
+    row_end = min(math.ceil(window.row_off + window.height), src.height)
+    col_off, row_off = max(col_off, 0), max(row_off, 0)
+    if col_end - col_off < MIN_ROI_PIXELS or row_end - row_off < MIN_ROI_PIXELS:
+        raise ValueError(f"所选区域太小（不足 {MIN_ROI_PIXELS} 像元见方），请框选更大的范围")
+    return Window(col_off, row_off, col_end - col_off, row_end - row_off)
 
 
 def _iter_windows(width: int, height: int, size: int):
@@ -430,14 +480,18 @@ def _place_preview(canvas: np.ndarray, patch: np.ndarray, row0: int, col0: int, 
 class RasterOutputs:
     """一幅影像的成果：分类栅格与叠加图按切片逐块写出（不在内存里攒整幅），外加两张预览。
 
-    网格覆盖整幅影像，每片恰好写一次（推理失败的片写无数据 + 原图），所以文件里没有未写的块。
+    网格覆盖整幅影像（或自定义解译区域），每片恰好写一次（推理失败的片写无数据 + 原图），所以文件里没有未写的块。
+    window 给出时成果只覆盖这块像元窗口（自定义解译区域），坐标从窗口左上角起算。
     """
 
-    def __init__(self, out_dir: Path, src):
+    def __init__(self, out_dir: Path, src, window: Optional[Window] = None):
         self.out_dir = out_dir
-        self.transform = src.transform * Affine.scale(2, 2)
-        self.width = math.ceil(src.width / 2)
-        self.height = math.ceil(src.height / 2)
+        source_width = int(window.width) if window is not None else src.width
+        source_height = int(window.height) if window is not None else src.height
+        base_transform = src.window_transform(window) if window is not None else src.transform
+        self.transform = base_transform * Affine.scale(2, 2)
+        self.width = math.ceil(source_width / 2)
+        self.height = math.ceil(source_height / 2)
         self.crs = src.crs
         self.preview_w, self.preview_h, self.preview_factor = preview_geometry(self.width, self.height)
         self.preview = np.zeros((self.preview_h, self.preview_w, 3), dtype=np.uint8)
@@ -515,13 +569,14 @@ def _resize_logits(logits: np.ndarray, height: int, width: int) -> np.ndarray:
 
 
 def _blend_tiles(logits_runner, model_dir: Path, tiles: Sequence[Tile], tile_names: Sequence[str], model_names: Sequence[str],
-                 tiles_dir: Path, invalid_by_name: Dict[str, np.ndarray], outputs: "RasterOutputs"):
+                 tiles_dir: Path, invalid_by_name: Dict[str, np.ndarray], outputs: "RasterOutputs", window: Optional[Window] = None):
     """重叠切片融合：逐行带取 logits、加权融合、写出。返回 (失败的模型输入名, {名: 原因})。"""
     if logits_runner is None:
         raise ValueError("重叠切片融合需要推理 Worker 提供 logits")
     name_of = {id(tile): tile_name for tile, tile_name in zip(tiles, tile_names)}
     model_name_of = dict(zip(tile_names, model_names))
-    blender = BandBlender(tiles, outputs.width, outputs.height, len(PALETTE))
+    origin = (int(window.row_off), int(window.col_off)) if window is not None else (0, 0)
+    blender = BandBlender(tiles, outputs.width, outputs.height, len(PALETTE), origin=origin)
     failed: List[str] = []
     tile_errors: Dict[str, str] = {}
     done = 0
@@ -552,32 +607,44 @@ def _blend_tiles(logits_runner, model_dir: Path, tiles: Sequence[Tile], tile_nam
 
 
 def _classify_raster(*, image_path: Path, out_dir: Path, work_dir: Path, tile_runner, prehandle: int, denoise: int, device: str,
-                     overlap: float = 0.0, logits_runner=None) -> dict:
+                     overlap: float = 0.0, logits_runner=None, roi_bbox=None) -> dict:
+    """roi_bbox（WGS84 外包框）给出时只解译这块自定义区域，见 roi_window；不给就是整幅。"""
     tiles_dir = work_dir / "tiles"
     model_dir = work_dir / "model"
     mmseg_out_dir = work_dir / "mmseg_out"
     for directory in (tiles_dir, model_dir, mmseg_out_dir, out_dir):
         directory.mkdir(parents=True, exist_ok=True)
     with rasterio.open(image_path) as src:
-        tiles = plan_tiles(src.width, src.height, overlap=overlap)
+        window = roi_window(src, roi_bbox) if roi_bbox is not None else None
+        source_width = int(window.width) if window is not None else src.width
+        source_height = int(window.height) if window is not None else src.height
+        tiles = plan_tiles(source_width, source_height, overlap=overlap)
         if len(tiles) > MAX_TILES_PER_IMAGE:
             raise ValueError(
-                f"影像 {src.width}×{src.height} 像元需切 {len(tiles)} 片，超过单幅上限 {MAX_TILES_PER_IMAGE} 片，请先裁剪后再分类"
+                f"影像 {source_width}×{source_height} 像元需切 {len(tiles)} 片，超过单幅上限 {MAX_TILES_PER_IMAGE} 片，请先裁剪后再分类"
             )
+        if window is not None:
+            # 切片起点换成影像里的绝对行列：读片、查黑边掩膜都按绝对位置；成果里的行列由 BandBlender 的 origin 换算
+            tiles = [replace(tile, row_off=tile.row_off + int(window.row_off), col_off=tile.col_off + int(window.col_off))
+                     for tile in tiles]
         stretch, fallback_mask = compute_stretch(src)
-        outputs = RasterOutputs(out_dir, src)
         tile_names = [f"tile_{tile.row:05d}_{tile.col:05d}.png" for tile in tiles]
         invalid_by_name = {}
         for tile, name in zip(tiles, tile_names):
             rgb, invalid = read_tile_rgb(src, tile, stretch, fallback_mask)
             cv2.imwrite(str(tiles_dir / name), np.ascontiguousarray(rgb[:, :, ::-1]))
             invalid_by_name[name] = invalid
+        if window is not None and all(invalid.all() for invalid in invalid_by_name.values()):
+            # 框到了黑边/掩膜里：读片时就拦下，不白跑一遍模型，也不留空的成果文件
+            raise ValueError("所选区域全是无数据（黑边或掩膜），请重新框选")
+        outputs = RasterOutputs(out_dir, src, window=window)
         crs_text = str(src.crs) if src.crs is not None else None
-        raster_size = (int(src.width), int(src.height))
+        raster_size = (source_width, source_height)
     try:
         model_names = prepare_model_inputs(tiles_dir, model_dir, tile_names, prehandle, denoise)
         if overlap:
-            failed, tile_errors = _blend_tiles(logits_runner, model_dir, tiles, tile_names, model_names, tiles_dir, invalid_by_name, outputs)
+            failed, tile_errors = _blend_tiles(
+                logits_runner, model_dir, tiles, tile_names, model_names, tiles_dir, invalid_by_name, outputs, window)
         else:
             failed, tile_errors = _run_inference(tile_runner, model_dir, mmseg_out_dir, model_names, device)
             failed_set = set(failed)
@@ -600,11 +667,18 @@ def _classify_raster(*, image_path: Path, out_dir: Path, work_dir: Path, tile_ru
         CLASS_NAMES_EN[i]: (round(float(outputs.class_counts[i]) * 100 / valid_total, 2) if valid_total else 0.0)
         for i in range(len(PALETTE))
     }
+    roi = None if window is None else {
+        "row_off": int(window.row_off), "col_off": int(window.col_off), "height": int(window.height), "width": int(window.width),
+    }
     metadata = {
         "kind": "raster",
         "width": raster_size[0], "height": raster_size[1], "crs": crs_text,
         "resolution_ratio": 0.5, "tiles": len(tiles), "failed_tiles": len(failed),
         "tile_overlap": overlap,
+        # 自定义解译区域：所框的经纬度范围与影像上实际取的像元窗口（向外取整到偶数）；成果范围 = bounds（影像坐标系）
+        "roi_bbox": None if roi_bbox is None else [float(value) for value in roi_bbox],
+        "roi_window": roi,
+        "bounds": [round(float(value), 6) for value in array_bounds(outputs.height, outputs.width, outputs.transform)],
         "stretch": {"low": [float(v) for v in stretch.low], "high": [float(v) for v in stretch.high]},
         "prehandle": prehandle, "denoise": denoise, "model": MODEL_ID,
         "class_counts": {CLASS_NAMES_EN[i]: int(outputs.class_counts[i]) for i in range(len(PALETTE))},
@@ -622,6 +696,7 @@ def _classify_raster(*, image_path: Path, out_dir: Path, work_dir: Path, tile_ru
         "output_dir": str(out_dir),
         "files": files + ["result.json"],
         "class_ratio_percent": class_ratio,
+        "roi_bbox": None if roi_bbox is None else [float(value) for value in roi_bbox],
     }
 
 
@@ -664,16 +739,24 @@ def run_standalone_segmentation(
     tile_runner: Callable,
     tile_overlap: float = 0.0,
     logits_runner: Optional[Callable] = None,
+    roi_bbox: Optional[Sequence[float]] = None,
 ) -> dict:
     """独立地物分类流水线入口：逐幅准备模型输入 → 推理 → 拼成果。不碰数据库，不碰项目存储。
 
-    tile_overlap>0 时走重叠切片融合，要有 logits_runner（推理 Worker 提供，逐片给出 softmax 前的输出）。"""
+    tile_overlap>0 时走重叠切片融合，要有 logits_runner（推理 Worker 提供，逐片给出 softmax 前的输出）。
+    roi_bbox（WGS84 外包框 [西经, 南纬, 东经, 北纬]）给出时只解译这块自定义区域：仅限单幅带坐标的影像。"""
     if prehandle not in PREHANDLE_CHOICES or denoise not in DENOISE_CHOICES:
         raise ValueError("增强/降噪参数只支持 0、2、4 与 0、3、5")
     if tile_overlap not in OVERLAP_CHOICES:
         raise ValueError(f"切片重叠比例只支持 {OVERLAP_CHOICES}")
     if not image_paths:
         raise ValueError("缺少影像")
+    if roi_bbox is not None:
+        single = Path(image_paths[0])
+        if len(image_paths) != 1:
+            raise ValueError("自定义解译区域只支持单幅影像")
+        if not is_supported_raster(single.name):
+            raise ValueError("自定义解译区域只适用于带坐标的 tif/tiff 影像")
     images: List[dict] = []
     errors: Dict[str, str] = {}
     for index, raw_path in enumerate(image_paths):
@@ -691,7 +774,8 @@ def run_standalone_segmentation(
         if suffix in PICTURE_EXTENSIONS and not is_supported_raster(image_path.name):
             result = _classify_picture(image_path=image_path, **common)
         else:
-            result = _classify_raster(image_path=image_path, overlap=tile_overlap, logits_runner=logits_runner, **common)
+            result = _classify_raster(
+                image_path=image_path, overlap=tile_overlap, logits_runner=logits_runner, roi_bbox=roi_bbox, **common)
         errors.update(result.pop("tile_errors"))
         images.append(result)
     images_root = work_dir / "images"

@@ -114,7 +114,7 @@ def _default_inference_fn(
 
 
 def _default_standalone_runner(*, payload, work_dir, tile_runner, logits_runner=None):
-    from applications.inference.standalone import run_standalone_segmentation
+    from applications.inference.standalone import DEFAULT_TILE_OVERLAP, run_standalone_segmentation
 
     return run_standalone_segmentation(
         image_paths=payload["image_paths"],
@@ -123,8 +123,9 @@ def _default_standalone_runner(*, payload, work_dir, tile_runner, logits_runner=
         device=payload.get("device") or "auto",
         work_dir=work_dir,
         tile_runner=tile_runner,
-        tile_overlap=float(payload.get("tile_overlap") or 0),
+        tile_overlap=float(payload["tile_overlap"]) if payload.get("tile_overlap") is not None else DEFAULT_TILE_OVERLAP,
         logits_runner=logits_runner,
+        roi_bbox=payload.get("roi_bbox"),
     )
 
 

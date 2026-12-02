@@ -116,6 +116,7 @@ class TestStandaloneSegmentationAPI(unittest.TestCase):
         self.assertEqual(job["request"]["prehandle"], 2)
         self.assertEqual(job["request"]["denoise"], 5)
         self.assertEqual(job["request"]["display_names"], [self.picture.name])
+        self.assertEqual(0.5, job["request"]["tile_overlap"], "请求没指定切片重叠率时用实验定下的默认值")
         self.assertNotIn("image_paths", job["request"])
         self.assertNotIn(str(self.upload_root), json.dumps(job))
         stored = json.loads(InferenceJob.query.one().request_payload_json)
@@ -147,6 +148,15 @@ class TestStandaloneSegmentationAPI(unittest.TestCase):
                 self.assertEqual(response.status_code, 400)
                 self.assertIn(expected, self._json(response)["msg"])
         self.assertEqual(InferenceJob.query.count(), 0)
+
+    def test_tile_overlap_accepts_known_ratios_and_rejects_others(self):
+        base = {"image_paths": [str(self.picture)]}
+        for value, expected in ((None, 0.5), ("", 0.5), (0, 0.0), ("0.25", 0.25), (0.5, 0.5)):
+            request = normalize_standalone_request({**base, "tile_overlap": value}, upload_root=self.upload_root, output_root=self.out_root)
+            self.assertEqual(expected, request["tile_overlap"], repr(value))
+        for value in (0.4, "abc", [0.5]):
+            with self.assertRaises(ValueError, msg=repr(value)):
+                normalize_standalone_request({**base, "tile_overlap": value}, upload_root=self.upload_root, output_root=self.out_root)
 
     def test_normalizer_rejects_paths_outside_upload_root(self):
         outside = self.root / "outside.png"

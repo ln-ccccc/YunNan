@@ -4,6 +4,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from flask import Blueprint, request, send_from_directory
+from rasterio.errors import RasterioError
 from sqlalchemy import desc
 
 from applications.api.error_responses import business_or_server_failure
@@ -233,6 +234,40 @@ def semantic_segmentation_api():
         # 异常原文可能含服务器物理路径，不回显给客户端
         return business_or_server_failure(error, "创建分类任务失败", logger=LOGGER)
     return success_api(data={"mode": "standalone", "job": serialize_job(job)}), 201
+
+
+@analysis_api.get('/standalone_overview')
+def standalone_overview_api():
+    """框选解译区域用的影像概览：图片地址（只用缓存键，不带服务器路径）+ 四角经纬度。
+
+    影像渲染不出来（没有坐标系、文件损坏）时 available=False 并给出原因，页面提示后仍可整幅解译。
+    """
+    from applications.inference.interpretation import _upload_root
+    from applications.inference.standalone_overview import StandaloneOverviewUnavailable, get_overview
+
+    try:
+        tif_path = resolve_uploaded_tiff(request.args.get("path"))
+    except (ValueError, FileNotFoundError) as error:
+        return fail_api(str(error)), 400
+    try:
+        return success_api(data=get_overview(tif_path, _upload_root()))
+    except StandaloneOverviewUnavailable as error:
+        return success_api(data={"available": False, "reason": str(error)})
+    except (OSError, RasterioError) as error:
+        # 异常原文可能含服务器物理路径，不回显给客户端
+        return business_or_server_failure(error, "读取影像概览失败", logger=LOGGER)
+
+
+@analysis_api.get('/standalone_overview/<key>.png')
+def standalone_overview_png_api(key):
+    from applications.inference.interpretation import _upload_root
+    from applications.inference.standalone_overview import get_overview_png
+
+    try:
+        target = get_overview_png(key, _upload_root())
+    except FileNotFoundError as error:
+        return fail_api(str(error) or "概览图不存在", status=404)
+    return send_from_directory(str(target.parent), target.name, mimetype="image/png", max_age=86400)
 
 
 @analysis_api.get('/standalone_output/<job_id>/<key>/<filename>')

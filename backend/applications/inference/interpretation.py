@@ -116,8 +116,11 @@ def prepare_geoview_interpretation(payload):
     source = dict(payload or {})
     tif_path = resolve_uploaded_tiff(source.get("new_tif_path") or source.get("old_tif_path"))
     scope = resolve_interpretation_scope(source.get("project_id"), tif_path)
+    if scope["mode"] != "standalone" and source.pop("roi_bbox", None):
+        # 匹配到矿山时范围由矿山边界决定，页面上框选的自定义区域不生效：说明白，不悄悄丢掉
+        scope["warnings"] = [*(scope.get("warnings") or []), "已匹配到矿山，按矿山范围解译，所选自定义区域不生效"]
     if scope["mode"] == "standalone":
-        # 没有匹配到矿山：整幅影像做独立分类，同样走推理 Worker（旧版这里返回 job=None，
+        # 没有匹配到矿山：整幅影像（或框选的自定义区域）做独立分类，同样走推理 Worker（旧版这里返回 job=None，
         # 前端转而调同步接口——那条路在后端镜像里因 mmcv 版本不兼容早已跑不通）
         return {**scope, "job": create_standalone_job(source, [tif_path])}
 
