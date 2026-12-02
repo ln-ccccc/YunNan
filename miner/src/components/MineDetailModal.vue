@@ -88,7 +88,7 @@
                     <strong>{{ row.year ?? '未知年份' }}</strong>
                     <span class="trace-meta">图斑 {{ row.featureCount }} 个 · {{ row.vectorStatusText }}<template v-if="row.revisionCount"> · 修订 {{ row.revisionCount }} 次</template></span>
                   </div>
-                  <div v-if="row.coverage" class="trace-coverage" :data-warn="row.coverage.warn ? 'true' : 'false'">{{ row.coverage.text }}</div>
+                  <div v-if="row.coverage" class="trace-coverage" :data-warn="row.coverage.warn ? 'true' : 'false'" title="这一年图斑覆盖的矿区范围占比；只说明解译范围，不代表解译准确率">{{ row.coverage.text }}</div>
                   <div class="trace-images">
                     <div class="trace-img-box">
                       <img v-if="row.resultImage" :src="row.resultImage" class="trace-img" :alt="`${row.year} 成果`" />
@@ -122,7 +122,7 @@
                   </thead>
                   <tbody>
                     <tr v-if="ratioCoverageRow" class="ratio-coverage-row">
-                      <td class="row-label">{{ ratioCoverageRow.label }}</td>
+                      <td class="row-label" title="这一年图斑覆盖的矿区范围占比；只说明解译范围，不代表解译准确率">{{ ratioCoverageRow.label }}</td>
                       <td v-for="(cell, i) in ratioCoverageRow.cells" :key="i" class="coverage-cell" :data-warn="ratioCoverageRow.warns[i] ? 'true' : 'false'">{{ cell }}</td>
                     </tr>
                     <tr v-for="row in ratioSeriesRows" :key="row.name">

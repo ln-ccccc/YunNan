@@ -13,6 +13,7 @@ from applications.models.inference_job import InferenceJob
 from applications.models.project import Project, ProjectMineBinding
 from applications.models.project_spatial import ProjectSpatialResource
 from applications.project_hub.classification_stats import (
+    DEFAULT_COVERAGE_WARN_RATIO,
     _overlap_path,
     _revision_stats_path,
     effective_result_refs_by_project,
@@ -848,11 +849,6 @@ def get_project_change_matrix(project_id, fid):
         payload["alignment"] = "legacy_unaligned"
     payload["coverage_warn_ratio"] = _coverage_warn_ratio()
     return payload
-
-
-# 两期共同有效范围占矿区的提醒值：低于它的矿山在变化矩阵页签被提醒，2026-12-01 起也不再进入
-# 趋势统计的上升 / 下降 / 稳定。与 docker-compose.prod.yml、离线部署指南里的默认值一致
-DEFAULT_COVERAGE_WARN_RATIO = 0.8
 
 
 def _coverage_warn_ratio():

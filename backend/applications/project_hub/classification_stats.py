@@ -341,6 +341,11 @@ def _overlap_inside_roi_area_m2(first, second, roi_geometry):
     return None
 
 
+# 两期共同有效范围占矿区的提醒值：低于它的矿山在变化矩阵页签被提醒，也不进入趋势统计的
+# 上升 / 下降 / 稳定。与 docker-compose.prod.yml、离线部署指南里的默认值一致；部署可用
+# CHANGE_MATRIX_COVERAGE_WARN_RATIO 覆盖（project_map._coverage_warn_ratio 负责读取）
+DEFAULT_COVERAGE_WARN_RATIO = 0.8
+
 # 两期图斑空间交集的按矿山缓存：outputs/overlap/<fid>.json。只取决于矿山最近两期的
 # 「有效成果 + 版本号」，内容里记着这两个端点；端点变了（新推理 / 新修订）缓存自然作废
 OVERLAP_FILENAME = "overlap/{}.json"
