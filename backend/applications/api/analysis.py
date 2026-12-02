@@ -1,6 +1,5 @@
 import json
 import logging
-import threading
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -15,9 +14,19 @@ from applications.common.utils import type_utils
 from applications.common.utils.http import fail_api, success_api, table_api
 from applications.common.utils.type_utils import items_handle
 from applications.common.utils.upload import img_url_handle
-from applications.interface.analysis import handle, spectral_index_calculation, terrain_classification
-from applications.inference.paths import resolve_output_file
-from applications.inference.interpretation import prepare_geoview_interpretation, resolve_uploaded_tiff
+from applications.interface.analysis import handle, spectral_index_calculation
+from applications.inference.paths import (
+    MINER_OUTPUT_ROOT,
+    REPO_ROOT,
+    resolve_output_file,
+    resolve_standalone_output_file,
+)
+from applications.inference.interpretation import (
+    create_standalone_job,
+    prepare_geoview_interpretation,
+    resolve_uploaded_image,
+    resolve_uploaded_tiff,
+)
 from applications.inference.jobs import serialize_job
 from applications.inference.routing import resolve_interpretation_scope
 from applications.models.analysis import Analysis
@@ -29,21 +38,14 @@ from applications.schemas import AnalysisSchema
 
 analysis_api = Blueprint('analysis_api', __name__, url_prefix='/api/analysis')
 LOGGER = logging.getLogger(__name__)
-repo_root = Path(__file__).resolve().parents[3]
-miner_change_output_root = repo_root / 'miner' / 'change_matrix_outputs'
+repo_root = REPO_ROOT
+miner_change_output_root = MINER_OUTPUT_ROOT
 
 # standalone 光谱计算的受控 vector 根：默认矿山 KML（miner/yunnan.kml）所在目录。
 spectral_vector_root = repo_root / 'miner'
 # 矢量白名单不含 .json：受控根就是 miner/ 目录（内含 package.json 等 MB 级
 # JSON），放行 .json 会允许把它们当矢量喂给解析器浪费 CPU
 SPECTRAL_VECTOR_SUFFIXES = {'.kml', '.geojson'}
-
-# 同步推理并发闸（2026-11-13 风险复盘）：semantic_segmentation 在请求线程内
-# 直接执行推理（分钟级），gunicorn 2 worker × 4 线程下 8 个并发慢请求即可占满
-# 线程池，其余 API 全部无响应。每 worker 进程同时只放行 1 个，占满时快速失败
-# 而非排队挂线程。彻底解法是异步化（迁移审查 P1-2，涉及 API 契约另行设计）。
-_sync_inference_slots = threading.BoundedSemaphore(1)
-
 
 def _safe_int(value, default):
     """分页等数值查询参数容错：非数字/空值回退默认值，不进全局异常处理器。"""
@@ -200,6 +202,12 @@ def show_result(analysis_type):
 
 @analysis_api.post('/semantic_segmentation')
 def semantic_segmentation_api():
+    """地物分类——普通图片（裁剪框裁出来的图等）：创建独立分类任务，由推理 Worker 执行。
+
+    旧版在请求线程里同步起子进程推理：后端镜像环境（mmcv 2.2.0）与随库 mmseg（要求 <2.2.0）
+    不兼容，一导入就断言失败，还会占满 gunicorn 线程池（2026-11-13 风险复盘）。现在与整幅
+    影像走同一个推理 Worker：本接口只创建任务，前端轮询 /api/inference/jobs/<id>。
+    """
     req_json = request.json or {}
     model_path = req_json.get("model_path") or "mmseg:cc-ln/CUGRS"
     if not str(model_path).startswith("mmseg:"):
@@ -209,20 +217,34 @@ def semantic_segmentation_api():
     if not img_list:
         return fail_api("请上传图片", status=400)
 
-    step1_ = req_json.get("prehandle")
-    step2_ = req_json.get("denoise")
+    step1_ = req_json.get("prehandle") or 0
+    step2_ = req_json.get("denoise") or 0
     if step1_ not in (0, fun_type_2, fun_type_4) or step2_ not in (0, fun_type_3, fun_type_5):
         return fail_api("参数异常", status=400)
 
-    if not _sync_inference_slots.acquire(blocking=False):
-        return fail_api("已有推理任务正在执行中，请稍后重试", status=429)
     try:
-        terrain_classification(model_path, up_dir, generate_dir, img_list, step1_, step2_, type_=3)
-        return success_api()
-    except Exception as e:
-        return business_or_server_failure(e, "推理失败", logger=LOGGER)
-    finally:
-        _sync_inference_slots.release()
+        paths = [resolve_uploaded_image(item) for item in img_list]
+        job = create_standalone_job(
+            {**req_json, "prehandle": step1_, "denoise": step2_}, paths,
+        )
+    except (ValueError, FileNotFoundError) as error:
+        return fail_api(str(error)), 400
+    except Exception as error:
+        # 异常原文可能含服务器物理路径，不回显给客户端
+        return business_or_server_failure(error, "创建分类任务失败", logger=LOGGER)
+    return success_api(data={"mode": "standalone", "job": serialize_job(job)}), 201
+
+
+@analysis_api.get('/standalone_output/<job_id>/<key>/<filename>')
+def standalone_output_file(job_id, key, filename):
+    """独立地物分类的成果文件（预览图、分类栅格 GeoTIFF、叠加图 GeoTIFF、result.json）。"""
+    try:
+        target = resolve_standalone_output_file(job_id, key, filename)
+    except ValueError as error:
+        return fail_api(str(error)), 400
+    if not target.is_file():
+        return fail_api("结果文件不存在", status=404)
+    return send_from_directory(str(target.parent), target.name)
 
 @analysis_api.post('/image_pre')
 def image_pre_api():

@@ -84,7 +84,8 @@ import "vue-cropper/dist/index.css";
 import { VueCropper } from "vue-cropper";
 import {
   createSrc,
-  imgUpload
+  imgUpload,
+  runSegmentationJob
 } from "@/api/upload";
 import { upload, goCompress } from "@/utils/getUploadImg";
 import { getImgArrayBuffer, atchDownload } from "@/utils/download";
@@ -174,6 +175,7 @@ export default {
   methods: {
     createSrc,
     imgUpload,
+    runSegmentationJob,
     upload,
     goCompress,
     getImgArrayBuffer,
@@ -207,11 +209,12 @@ export default {
             return item.src;
           });
           if (funtype === "地物分类") {
-            this.imgUpload(this.uploadSrc,'semantic_segmentation').then((res) => {
+            // 推理改为异步任务（与整幅影像共用推理 Worker）：这里等到任务终态再刷新历史
+            this.runSegmentationJob(this.uploadSrc).then(() => {
               this.fileList = [];
-              this.$message.success("上传成功！");
+              this.$message.success("分类完成，结果已放入历史记录");
               this.$emit('child-refresh')
-            }).catch((rej)=>{ if (rej?.silent !== false) this.$message.error(rej?.message || '上传失败，请重试'); })
+            }).catch((rej)=>{ if (rej?.silent !== false) this.$message.error(rej?.message || '分类失败，请重试'); })
           } else if (funtype === "目标检测") {
             this.imgUpload(this.uploadSrc,'object_detection').then((res) => {
               this.fileList = [];

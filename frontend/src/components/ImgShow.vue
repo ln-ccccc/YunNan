@@ -57,6 +57,29 @@
                     "
                   ><i class="iconfont icon-xiazai" /></span>
                 </div>
+                <!-- 独立地物分类：影像名、切片数，以及可在 GIS 里打开的 GeoTIFF -->
+                <div
+                  v-if="item.data && item.data.standalone"
+                  class="spectral-stat"
+                >
+                  <div>{{ item.data.standalone.name }}</div>
+                  <div v-if="item.data.standalone.tiles">
+                    共 {{ item.data.standalone.tiles }} 个切片<span v-if="item.data.standalone.failed_tiles">，{{ item.data.standalone.failed_tiles }} 个失败</span>
+                  </div>
+                  <div
+                    v-if="item.data.standalone.files"
+                    class="standalone-downloads"
+                  >
+                    <span
+                      v-if="item.data.standalone.files.label"
+                      @click="downloadimgWithWords(-1, backendUrl(item.data.standalone.files.label), '地物分类-分类栅格.tif')"
+                    ><i class="iconfont icon-xiazai" />分类栅格（GeoTIFF）</span>
+                    <span
+                      v-if="item.data.standalone.files.overlay"
+                      @click="downloadimgWithWords(-1, backendUrl(item.data.standalone.files.overlay), '地物分类-叠加图.tif')"
+                    ><i class="iconfont icon-xiazai" />叠加图（GeoTIFF）</span>
+                  </div>
+                </div>
                 <div
                   v-if="item.data && item.data.index_type"
                   class="spectral-stat"
@@ -116,6 +139,7 @@
 <script>
 import { downloadimgWithWords } from "@/utils/download.js";
 import { buildClassificationResultRoute } from "@/utils/classificationResultContext.mjs";
+import global from "@/global";
 
 export default {
   name: "Imgshow",
@@ -142,6 +166,10 @@ export default {
   },
   methods: {
     downloadimgWithWords,
+    // 历史记录里的成果地址是站内相对路径，下载时要拼上后端地址
+    backendUrl(path) {
+      return String(path || "").startsWith("http") ? path : `${global.BASEURL}${String(path || "").replace(/^\//, "")}`;
+    },
     canEditClassificationResult(item) {
       const data = item?.data || {};
       return Number.isSafeInteger(Number(data.project_id))
@@ -201,6 +229,11 @@ export default {
   text-align: left;
   font-size: 15px;
   color: #303133;
+}
+.standalone-downloads span {
+  cursor: pointer;
+  color: #409eff;
+  margin-right: 12px;
 }
 .vector-status {
   width: 210px;
