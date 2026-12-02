@@ -17,6 +17,7 @@ import {
   groupUploadSourcesByTiff
 } from "@/utils/interpretationContext.mjs";
 import { buildStandaloneResultCards, standaloneOutcomeMessage, summarizeStandaloneJobs } from "@/utils/standaloneInference.mjs";
+import { DEFAULT_TILE_OVERLAP } from "@/utils/roiGeometry.mjs";
 import { checkUploadLimits, isDisconnectError } from "@/utils/uploadGuards.mjs";
 
 function getUploadImg(type) {
@@ -204,6 +205,17 @@ function upload(type, funUrl) {
         const standaloneJobs = [];
         const standaloneSources = [];
         const total = rawTiffPaths.length;
+        // 框选解译区域（页面勾选了"只解译框选的区域"，且只有一张影像）：上传完成后弹出地图，用户拖出范围再建任务。
+        // 页面方法 pickRoi 的返回：false = 取消（不建任务）；null = 影像预览不出来，退回整幅；数组 = 所框的经纬度范围
+        let roiBbox = null;
+        if (this.roiMode && rawTiffPaths.length === 1 && typeof this.pickRoi === 'function') {
+          const picked = await this.pickRoi(rawTiffPaths[0]);
+          if (picked === false) {
+            this.$message.info('已取消框选，未创建解译任务');
+            return;
+          }
+          roiBbox = Array.isArray(picked) ? picked : null;
+        }
         // 推理进度通知：常驻展示第几张/任务号；取消走后端 cancel 端点
         // （置 cancel_requested 标记，worker 在切片间检查并终止落 cancelled 终态），
         // 轮询观察到 cancelled 即收尾，不再提交后续影像
@@ -252,7 +264,10 @@ function upload(type, funUrl) {
               prehandle: Number(this.uploadSrc.prehandle) || 0,
               denoise: Number(this.uploadSrc.denoise) || 0,
               display_names: [uploaded?.filename || ''],
-              ...(this.projectId ? { project_id: this.projectId } : {})
+              ...(this.projectId ? { project_id: this.projectId } : {}),
+              // 独立分类：切片重叠率（默认 50%，与后端一致）与框选的自定义区域；匹配到矿山时后端忽略区域并给出提示
+              tile_overlap: this.tileOverlap ?? DEFAULT_TILE_OVERLAP,
+              ...(roiBbox ? { roi_bbox: roiBbox } : {})
             });
             const routed = response?.data?.data || {};
             const isStandalone = routed.mode === 'standalone';

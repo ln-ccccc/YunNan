@@ -17,6 +17,8 @@ export function buildStandaloneResultCards(job, backendBaseUrl = '') {
         kind: item.kind ?? null,
         tiles: item.tiles ?? null,
         failed_tiles: item.failed_tiles ?? 0,
+        roi_bbox: Array.isArray(item.roi_bbox) ? item.roi_bbox : null,
+        tile_overlap: item.tile_overlap ?? null,
       };
       if (item.label_tif) {
         standalone.files = { label: item.label_tif, overlay: item.overlay_tif || null };

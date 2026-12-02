@@ -79,6 +79,18 @@ export function kmlRoiInfer(data){
     })
 }
 
+// 框选解译区域用的影像概览（2026-12-03）：四角经纬度 + 图片地址。path 是上传后的服务器路径（同 new_tif_path）。
+// 静默请求：失败原因由框选对话框自己展示；大影像渲染概览可能要几十秒
+export function getStandaloneOverview(tifPath){
+    return request({
+        method:'GET',
+        url:'/api/analysis/standalone_overview',
+        params: { path: tifPath },
+        silent: true,
+        timeout: 180000,
+    })
+}
+
 // ===== 分片续传（100GB 级影像，2026-09-22）=====
 // 单发 multipart 受 gunicorn 单请求超时约束；分片每块秒级完成，失败只重传
 // 单块，页面重开/失败重试经幂等 init 自动跳过已收分块（断点续传）。

@@ -66,6 +66,13 @@
                   <div v-if="item.data.standalone.tiles">
                     共 {{ item.data.standalone.tiles }} 个切片<span v-if="item.data.standalone.failed_tiles">，{{ item.data.standalone.failed_tiles }} 个失败</span>
                   </div>
+                  <!-- 框选区域的成果只覆盖所框范围：卡片上写明经纬度，免得被当成整幅成果 -->
+                  <div
+                    v-if="item.data.standalone.roi_bbox"
+                    :title="formatBbox(item.data.standalone.roi_bbox, 5)"
+                  >
+                    只解译框选区域：{{ formatBbox(item.data.standalone.roi_bbox, 3) }}
+                  </div>
                   <div
                     v-if="item.data.standalone.files"
                     class="standalone-downloads"
@@ -139,6 +146,7 @@
 <script>
 import { downloadimgWithWords } from "@/utils/download.js";
 import { buildClassificationResultRoute } from "@/utils/classificationResultContext.mjs";
+import { formatBbox } from "@/utils/roiGeometry.mjs";
 import global from "@/global";
 
 export default {
@@ -165,6 +173,7 @@ export default {
     this.childImgArr = this.imgArr
   },
   methods: {
+    formatBbox,
     downloadimgWithWords,
     // 历史记录里的成果地址是站内相对路径，下载时要拼上后端地址
     backendUrl(path) {

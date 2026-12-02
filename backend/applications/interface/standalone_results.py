@@ -46,6 +46,9 @@ def _record_data(job_id, image, display_name, payload, device):
             "crs": image.get("crs"),
             "tiles": image.get("tiles"),
             "failed_tiles": image.get("failed_tiles"),
+            # 切片重叠率与框选的自定义区域（[西, 南, 东, 北]；整幅时为 null）
+            "tile_overlap": payload.get("tile_overlap", 0),
+            "roi_bbox": image.get("roi_bbox"),
             "prehandle": payload.get("prehandle", 0),
             "denoise": payload.get("denoise", 0),
             "device": device,
@@ -125,6 +128,8 @@ def publish_standalone_results(job_id, payload, summary, *, effective_device=Non
             "kind": image.get("kind"),
             "tiles": image.get("tiles"),
             "failed_tiles": image.get("failed_tiles"),
+            "roi_bbox": image.get("roi_bbox"),
+            "tile_overlap": payload.get("tile_overlap", 0),
             "after_img": standalone_output_url(job_id, image["key"], "preview.jpg" if image.get("kind") == "raster" else "preview.png"),
         }
         if image.get("kind") == "raster":
