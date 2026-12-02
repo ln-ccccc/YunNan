@@ -44,8 +44,6 @@ from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 
-from openpyxl import load_workbook
-
 from applications.models.project import ProjectDataset
 
 from applications.project_hub.project_storage import ProjectStorageValidationError
@@ -490,6 +488,10 @@ def parse_index_workbook(content, filename, index_type=None):
         raise ProjectStorageValidationError("文件超过 20MB，无法导入")
     if not str(filename or "").lower().endswith(".xlsx"):
         raise ProjectStorageValidationError("只支持 .xlsx 格式的 Excel 文件")
+    # openpyxl 只在读 Excel 时用，所以放在函数里导入：推理 Worker 镜像没有这个包，而发布推理成果的
+    # 模块会导入本模块——放在模块顶层会让项目推理在发布阶段整任务失败（2026-12-02 隔离栈真实 GPU 验收发现）
+    from openpyxl import load_workbook
+
     try:
         workbook = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
     except Exception as exc:  # noqa: BLE001 - 损坏/加密/改了扩展名的文件都走这里
