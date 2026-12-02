@@ -101,8 +101,8 @@ export function estimateRoiPixels(bbox, overview) {
   };
 }
 
-// 切片重叠率（与后端 OVERLAP_CHOICES 一致）。默认 50%：真实 GPU 实验里换切片起点后整幅一致率 94.6%，
-// 25% / 12.5% 只有 90.3% / 89.7%，不重叠 86.7%；接缝与矩形伪影 12.5% 起即消失。
+// 切片重叠率（与后端 OVERLAP_CHOICES 一致）。默认 50%：真实 GPU 实验里换 4 个切片起点后整幅一致率平均 93.8%、最差 89.8%，
+// 25% / 12.5% 平均 91.1% / 90.1%（最差都是 88.2%），不重叠 86.7%；接缝与矩形伪影 12.5% 起即消失。
 export const TILE_OVERLAP_OPTIONS = [
   { value: 0.5, label: '50%（推荐：换切片位置结果最稳）' },
   { value: 0.25, label: '25%' },
