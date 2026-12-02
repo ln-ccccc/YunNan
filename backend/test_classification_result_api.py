@@ -1069,6 +1069,15 @@ class TestClassificationResultAPI(unittest.TestCase):
         )
         self.assertEqual(over_zoom.status_code, 200)
         self.assertTrue(over_zoom.data.startswith(b"\x89PNG"))
+        # 2026-12-02 生产走查：兜底图必须真的是透明的。此前那段被广泛复制的"透明 PNG"
+        # 解码出来是半透明蓝色像元，浏览器把 1×1 拉伸成整格色块
+        import cv2
+        import numpy as np
+
+        placeholder = cv2.imdecode(np.frombuffer(over_zoom.data, np.uint8), cv2.IMREAD_UNCHANGED)
+        self.assertEqual(placeholder.shape, (1, 1, 4))
+        self.assertEqual(int(placeholder[0, 0, 3]), 0, "兜底瓦片不是透明的")
+        over_zoom.close()
 
         self.basemap_resource.status = "retired"
         db.session.commit()

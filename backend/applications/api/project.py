@@ -1,3 +1,4 @@
+import base64
 import json
 import logging
 from io import BytesIO
@@ -202,17 +203,22 @@ def project_inference_output_api(project_id, fid, filename):
     return send_from_directory(str(target.parent), target.name)
 
 
+# 1×1 透明 PNG，与 BFF 瓦片路由（miner/routes/tiles.js 的 TRANSPARENT_TILE_PNG）同一张。
+# 2026-12-02 生产走查：此前两处用的都是网上广泛复制的那段"透明 PNG"，解码出来其实是半透明
+# 蓝色像元（B=255、A=127），浏览器把 1×1 拉伸成整格色块。下面这段按 PNG 规范生成，RGBA 全 0
+# （test_classification_result_api.py 会解回去核对 alpha）。
+TRANSPARENT_TILE_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII="
+)
+
+
 @project_api.get("/<int:project_id>/map-resources/<int:resource_id>/tiles/<int:z>/<int:x>/<int:y>.png")
 @login_required
 def project_map_tile_api(project_id, resource_id, z, x, y):
     # 与 BFF 瓦片路由（miner/routes/tiles.js）同款 1×1 透明 PNG：GeoView 编辑器
     # 直连本路由，超金字塔 maxZoom 的请求此前逐格 404 刷屏（地图渲染正常、纯
     # 控制台噪音，2026-10-28 发现）；对齐业界惯例以 200+透明兜底（2026-11-05）
-    import base64
-
-    transparent = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
-    )
+    transparent = TRANSPARENT_TILE_PNG
     resource = ProjectSpatialResource.query.filter_by(
         id=resource_id,
         project_id=project_id,
