@@ -115,6 +115,14 @@ CODE_MOUNTS = {
         ("/app/miner/vite.config.js", "miner/vite.config.js", True),
     ),
 }
+# 预构建的前端产物也是发布目录的一部分：(容器路径, 发布目录内的相对路径)。每个版本有自己的
+# dist，切换时必然换位置——对账时按「必须指向目标发布目录」核对，不能当成「不能变的数据挂载」。
+# 2026-12-02 从第一份带预构建的生产版本（91d6e97）再切换时，就是被数据挂载规则拦下的。
+# 不并入 CODE_MOUNTS：那套路径在预构建之前就记指纹，dist 是之后才生成的。
+DIST_MOUNTS = {
+    "frontend": (("/app/frontend/dist", "frontend/dist"),),
+    "miner-web": (("/app/miner/dist", "miner/dist"),),
+}
 # 各服务用的是哪个镜像（核对"发布时记的镜像"与"实际运行的镜像"是否同一个）
 SERVICE_IMAGE = {
     "backend": "app", "frontend": "app", "miner-api": "app", "miner-web": "app", "spatial-worker": "app",
@@ -847,12 +855,21 @@ def cmd_render_check(args):
                 problems.append("%s 的 %s 指向 %r，应当在 %s" % (service, target, volume["source"], expected[relative]))
             if bool(volume.get("read_only")) != read_only:
                 problems.append("%s 的 %s 读写属性变了（应为%s）" % (service, target, "只读" if read_only else "可写"))
+        dist_targets = set()
+        for target, relative in DIST_MOUNTS.get(service, ()):
+            volume = by_target.get(target)
+            if volume is None:
+                continue   # 这份 compose 不挂预构建产物
+            dist_targets.add(target)
+            expected_dist = under(release, relative)
+            if volume["type"] != "bind" or host_path(volume["source"]) != expected_dist:
+                problems.append("%s 的 %s 指向 %r，应当在 %s" % (service, target, volume["source"], expected_dist))
         container = config["services"][service].get("container_name")
         process = docker("inspect", container)
         if process.returncode != 0:
             continue   # 这个容器还不存在（首次上线），没有可比的现有挂载
         existing = {mount["Destination"]: mount for mount in json.loads(text(process))[0].get("Mounts", [])}
-        code_targets = {target for target, _, _ in mounts}
+        code_targets = {target for target, _, _ in mounts} | dist_targets
         volume_names = {key: definition.get("name", key) for key, definition in config.get("volumes", {}).items()}
         for target, volume in by_target.items():
             if target in code_targets:

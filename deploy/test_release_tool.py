@@ -423,6 +423,42 @@ class RenderCheckTest(TempDirTestCase):
         self.assertEqual(1, code)
         self.assertIn("读写属性变了", output)
 
+    def rendered_frontends(self, release, dist_root):
+        """GeoView 与 Miner 界面两个服务：源码挂载指向发布目录，预构建产物按 compose 的写法
+        挂在 <根>/./<dist>（可写，供回退现场构建写回）。"""
+        def bind(source, target, read_only=True):
+            return {"type": "bind", "source": source, "target": target, "read_only": read_only}
+
+        def service(dist, code_paths):
+            volumes = [bind(release + "\\config.yaml", "/app/config.yaml"), bind(release + "\\docker", "/app/docker")]
+            volumes += [bind(release + "\\" + path.replace("/", "\\"), "/app/" + path, not path.endswith("node_modules"))
+                        for path in code_paths]
+            volumes.append(bind(dist_root + "\\.\\" + dist.replace("/", "\\"), "/app/" + dist, False))
+            return {"container_name": "release-tool-test-nonexistent", "volumes": volumes}
+
+        return {"services": {
+            "frontend": service("frontend/dist", ("frontend/src", "frontend/package.json", "frontend/node_modules")),
+            "miner-web": service("miner/dist", ("miner/src", "miner/vite.config.js")),
+        }}
+
+    def test_prebuilt_dist_of_the_target_release_passes(self):
+        """2026-12-02：从第一份带预构建的生产版本再切换时，dist 被当成「数据挂载变了」拦下。
+        dist 是发布目录的一部分，指向目标发布目录就是对的位置。"""
+        write(self.root / "yunnan.env", "MYSQL_PASSWORD=x\n")
+        release = release_tool.host_path(str(self.root / "release"))
+        code, output = self.check(self.rendered_frontends(release, release))
+        self.assertEqual(0, code, output)
+        self.assertIn("对账通过", output)
+
+    def test_prebuilt_dist_left_on_another_release_is_caught(self):
+        write(self.root / "yunnan.env", "MYSQL_PASSWORD=x\n")
+        release = release_tool.host_path(str(self.root / "release"))
+        previous = release_tool.host_path(str(self.root / "previous-release"))
+        code, output = self.check(self.rendered_frontends(release, previous))
+        self.assertEqual(1, code)
+        self.assertIn("/app/frontend/dist", output)
+        self.assertIn("/app/miner/dist", output)
+
 
 @unittest.skipUnless(shutil.which("git"), "没有 git 命令")
 class ManifestFlowTest(TempDirTestCase):
