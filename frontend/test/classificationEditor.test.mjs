@@ -12,6 +12,7 @@ import {
   createStepBackDrawPolygon,
   describeVertexDeletionBlockers,
   draftExportFilename,
+  edgeMidpoint,
   isEditableVectorStatus,
   pickNearestPointTarget,
   resolveFocusBounds,
@@ -1080,4 +1081,70 @@ test('createGuardedDirectSelect syncs the selected coordinates after a midpoint 
   assert.deepEqual(guarded.ring, unguarded.ring, '几何行为与上游一致');
   assert.deepEqual(guarded.events, unguarded.events, '事件与上游一致');
   assert.deepEqual(guarded.synced, [['0.1']], '加顶点后把新顶点同步为库里的选中坐标');
+});
+
+test('edgeMidpoint gives the geographic midpoint of the edge a midpoint marker sits on', () => {
+  // 库的面模型：内部坐标不含闭合点，getCoordinates() 补上闭合点（与起点重合）
+  const internal = [[[100.0, 25.0], [100.002, 25.0], [100.002, 25.004], [100.0, 25.004]]];
+  const polygon = { getCoordinates: () => internal.map((ring) => ring.concat([ring[0]])) };
+  assert.deepEqual(edgeMidpoint(polygon, '0.1'), [100.001, 25.0]);
+  // 边的终点是闭合点（第 4 号，与起点重合）
+  assert.deepEqual(edgeMidpoint(polygon, '0.4'), [(100.0 + 100.0) / 2, (25.004 + 25.0) / 2]);
+  // 多面：'面.环.顶点'（getCoordinates 给出 面 → 环 → 点 三层）
+  const multi = { getCoordinates: () => [[internal[0].concat([internal[0][0]])]] };
+  assert.deepEqual(edgeMidpoint(multi, '0.0.2'), [(100.002 + 100.002) / 2, (25.0 + 25.004) / 2]);
+  // 中点不会插在 0 号顶点前面；路径不合法、环不存在、要素不支持时都不猜
+  assert.equal(edgeMidpoint(polygon, '0'), null);
+  assert.equal(edgeMidpoint(polygon, '0.x'), null);
+  assert.equal(edgeMidpoint(polygon, '3.1'), null);
+  assert.equal(edgeMidpoint({ addCoordinate() {} }, '0.1'), null);
+  assert.equal(edgeMidpoint(null, '0.1'), null);
+});
+
+test("createGuardedDirectSelect inserts the exact on-edge midpoint instead of the library's rounded one", () => {
+  // 库把中点舍入到 8 位小数（最多约 0.5 毫米），大于成果 ROI 的容差（1e-9 度，约 0.1 毫米）：
+  // 贴着矿山边界的边，舍入后的中点落到边界外，刚加上就被判"超出成果 ROI"、保存被拒
+  // （2026-12-03 真实数据走查：一个贴边界的图斑 223 条边里 16 条）
+  const upstream = MapboxDraw.modes.direct_select;
+  const A = [100.12345671, 25.0];
+  const B = [100.12345688, 25.0]; // 真实中点 100.123456795，库舍入成 100.1234568（偏 5e-9 度）
+  const libraryMidpoint = [Number(((A[0] + B[0]) / 2).toFixed(8)), 25.0];
+  assert.notEqual(libraryMidpoint[0], (A[0] + B[0]) / 2, '这组数据能区分"库舍入过的中点"和"精确中点"');
+  const run = (guarded) => {
+    const internal = [[A.slice(), B.slice(), [100.12345688, 25.002], [100.12345671, 25.002]]];
+    const feature = {
+      id: 'f1',
+      addCoordinate(path, lng, lat) {
+        internal[0].splice(Number(path.split('.')[1]), 0, [lng, lat]);
+      },
+      getCoordinates: () => internal.map((ring) => ring.concat([ring[0]])),
+      toGeoJSON: () => ({ id: 'f1', type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [internal[0].concat([internal[0][0]])] } }),
+    };
+    const state = { featureId: 'f1', feature, selectedCoordPaths: [], canDragMove: false, initialDragPanState: null, dragMoveLocation: null };
+    const events = [];
+    const synced = [];
+    const handler = Object.assign({
+      map: { dragPan: { isEnabled: () => true, disable() {}, enable() {} } },
+      fire: (name) => events.push(name),
+      getSelected: () => [feature],
+      setSelectedCoordinates(coords) {
+        synced.push(coords.map((coordinate) => coordinate.coord_path));
+      },
+    }, upstream);
+    const event = {
+      lngLat: { lng: libraryMidpoint[0], lat: 25.0 },
+      featureTarget: { properties: { meta: 'midpoint', coord_path: '0.1', lng: libraryMidpoint[0], lat: 25.0 } },
+    };
+    const mode = guarded ? createGuardedDirectSelect(upstream, () => assert.fail('加顶点不该触发删除拦截')) : upstream;
+    mode.onMidpoint.call(handler, state, event);
+    return { ring: internal[0], events, synced, selectedPaths: state.selectedCoordPaths };
+  };
+
+  const unguarded = run(false);
+  assert.deepEqual(unguarded.ring[1], libraryMidpoint, '上游插入的是库舍入过的中点');
+  const guarded = run(true);
+  assert.deepEqual(guarded.ring, [A, [(A[0] + B[0]) / 2, 25.0], B, [100.12345688, 25.002], [100.12345671, 25.002]], '插入的是这条边的精确中点');
+  assert.deepEqual(guarded.events, unguarded.events, '只发一次更新，与上游相同');
+  assert.deepEqual(guarded.selectedPaths, ['0.1']);
+  assert.deepEqual(guarded.synced, [['0.1']], '新顶点同步为库里的选中坐标');
 });

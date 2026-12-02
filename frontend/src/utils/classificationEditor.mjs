@@ -305,6 +305,26 @@ export function pickNearestPointTarget(candidates, point, hitRadius, { midpointC
 }
 
 /**
+ * 中点标记所在那条边的经纬度中点（给 onMidpoint 用，见 createGuardedDirectSelect）。
+ * coordPath 是库给中点标记的"这条边终点的坐标路径"（面：'环.顶点'；多面：'面.环.顶点'），
+ * 新顶点就插在它前面。feature.getCoordinates() 给出的环带闭合点。取不到时返回 null。
+ */
+export function edgeMidpoint(feature, coordPath) {
+  if (!feature || typeof feature.getCoordinates !== 'function') return null;
+  const steps = String(coordPath).split('.');
+  if (steps.some((step) => !/^\d+$/.test(step))) return null;
+  const index = Number(steps.pop());
+  if (!(index >= 1)) return null; // 中点只会插在 1 号及以后的顶点前面
+  let ring = feature.getCoordinates();
+  for (const step of steps) ring = ring ? ring[Number(step)] : null;
+  if (!Array.isArray(ring) || ring.length < 2) return null;
+  const from = ring[index - 1];
+  const to = ring[index] || ring[0];
+  if (!Array.isArray(from) || !Array.isArray(to)) return null;
+  return [(from[0] + to[0]) / 2, (from[1] + to[1]) / 2];
+}
+
+/**
  * 把经纬度几何投影到画布后用鞋带公式算屏幕面积（px²）：外环减去洞，MultiPolygon
  * 累加。只用来比较大小，不做任何地理换算。
  */
@@ -436,8 +456,8 @@ function preferSmallestPolygon(mode, event) {
  *   onMouseDown（顶点→onVertex、面主体→onFeature、中点→onMidpoint）；
  * - onClick / onTap——抬起时同样换成应当选中的面：顶点模式下点另一个（更小的）面
  *   要退回普通选择，而不是被当成点了当前面；
- * - onMidpoint——点中点加了顶点之后，把新顶点同步为库里的选中坐标（上游只改了
- *   state.selectedCoordPaths）。
+ * - onMidpoint——插入的顶点取这条边的经纬度中点而不是库舍入过的中点（见 edgeMidpoint）；
+ *   加完顶点之后，把新顶点同步为库里的选中坐标（上游只改了 state.selectedCoordPaths）。
  *
  * 模式方法被调用时 this 是 mapbox-gl-draw 的模式处理器（带 fireActionable /
  * deleteFeature / changeMode / map / drawConfig 等），因此放行时用 call(this) 复用上游逻辑。
@@ -463,6 +483,16 @@ export function createGuardedDirectSelect(baseDirectSelect, onBlocked) {
       return baseDirectSelect.onTap.call(this, state, e);
     },
     onMidpoint(state, e) {
+      // 库把中点坐标舍入到 8 位小数（最多约 0.5 毫米），比成果 ROI 的容差（1e-9 度，约 0.1 毫米）粗：
+      // 贴着矿山边界的图斑，一部分边的中点会落到边界外，刚点上就被判"超出成果 ROI"、保存被拒
+      // （2026-12-03 真实数据走查：一个贴边界的图斑 223 条边里 16 条）。这里把插入点换成这条边
+      // （经纬度直线）的中点：与用户点的位置相差不到 1 毫米，并且严格落在原来的边上，不改变几何
+      const about = e?.featureTarget?.properties;
+      const midpoint = about ? edgeMidpoint(state?.feature, about.coord_path) : null;
+      if (midpoint) {
+        about.lng = midpoint[0];
+        about.lat = midpoint[1];
+      }
       const result = baseDirectSelect.onMidpoint.call(this, state, e);
       // 上游只改了 state.selectedCoordPaths，没有同步库里的选中坐标（getSelectedPoints()
       // 仍为空）：新顶点在界面上是选中的，此刻按 Delete 却会先弹"请先点击选中某个顶点"
