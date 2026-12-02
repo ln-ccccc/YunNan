@@ -1,4 +1,3 @@
-import copy
 import json
 import os
 import uuid
@@ -17,9 +16,7 @@ from applications.extensions import db
 from applications.image_processing.CLAHE import CLAHE
 from applications.image_processing.gaussian_blur import gaussian_blur
 from applications.image_processing.median_blur import median_blur
-from applications.image_processing.resize import resize
 from applications.image_processing.sharpen import sharpen
-from applications.interface import semantic_segmentation as SS
 from applications.kml_roi.index_sync import sync_miner_index_rows
 from applications.kml_roi.kml import load_vector_features
 from applications.kml_roi.raster_ops import raster_bounds_4326
@@ -40,33 +37,6 @@ def save_analysis(type_, pic1, retPic, pic2="", data="{}", is_hole=False, checke
     analysis.checked = checked
     db.session.add(analysis)
     db.session.commit()
-
-
-def terrain_classification(model_path, data_path, out_dir, names, step1, step2, type_):
-    print("地物分类 -> start")
-    imgs = []
-    temp_names = copy.deepcopy(names)
-    for j, pair in enumerate(names):
-        names[j] = img_url_handle(pair)
-        imgs.append(names[j])
-
-    resizes = resize(data_path, data_path, imgs, mode=2)
-    for i in range(len(imgs)):
-        imgs[i] = resizes[i]
-
-    if step1 != 0:
-        imgs = handle(step1, imgs, data_path, data_path)
-    if step2 != 0:
-        imgs = handle(step2, imgs, data_path, data_path)
-
-    retPics = SS.execute(model_path, data_path, out_dir, imgs)
-
-    for i, pair in enumerate(resizes):
-        first_ = temp_names[i]
-        retPic = retPics[i]
-        save_analysis(type_, first_, retPic, pic2="", data="", checked=str(step1) + "," + str(step2))
-
-    print("地物分类 -> end")
 
 
 def _default_kml_path():

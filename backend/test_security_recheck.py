@@ -338,8 +338,12 @@ class TestGenericExceptionEcho(SecurityRecheckBase):
             "prehandle": 0,
             "denoise": 0,
         }
+        # 推理已改为异步任务：本接口只创建任务；创建过程中的内部异常同样不得回显
+        probe = Path(self.upload_tmp) / "probe.png"
+        probe.write_bytes(b"\x89PNG\r\n\x1a\n")
+        payload["list"] = [f"/_uploads/photos/{probe.name}"]
         with patch(
-            "applications.api.analysis.terrain_classification",
+            "applications.api.analysis.create_standalone_job",
             side_effect=RuntimeError(self.SECRET),
         ):
             response = self.client.post(
@@ -350,7 +354,7 @@ class TestGenericExceptionEcho(SecurityRecheckBase):
         self.assertNotIn("secret", response.data.decode("utf-8"))
 
         with patch(
-            "applications.api.analysis.terrain_classification",
+            "applications.api.analysis.create_standalone_job",
             side_effect=ValueError("仅支持多要素模型"),
         ):
             response = self.client.post(

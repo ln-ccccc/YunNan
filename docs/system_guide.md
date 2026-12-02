@@ -78,7 +78,8 @@ GET  /api/inference/capabilities
 Miner 从当前项目进入地物分类或光谱指数页面时，会在 URL 和请求中携带 `project_id`。后端只读取该项目最新的活动矿山矢量资源，并只处理已绑定到该项目的矿山 FID，不会扫描或写入其他项目。
 
 - TIFF 的有效像元与一个或多个矿山多边形相交：按命中的 FID 和年份发布到 `project_storage/projects/{project_id}/outputs`，矿山弹窗读取对应的地物分类、变化矩阵或光谱指数数据。
-- TIFF 未命中当前项目、缺少项目上下文或缺少可用 CRS：结果只保留在 GeoView 解译平台，不写项目矿山数据。
+- TIFF 未命中当前项目或没有项目上下文：转为**独立地物分类**（见 4.2），同样由推理 Worker 执行，结果只留在 GeoView 解译平台的历史记录里，不写项目矿山数据。
+- TIFF 缺少可用 CRS：无法做项目空间关联，按独立分类处理并给出提示。
 - 地物分类的变化矩阵使用同一 FID 最近两个已有年份计算；只有一个年份时仍显示分类结果，但不生成虚假的变化矩阵。
 - 光谱指数沿用同一项目匹配规则，并按 `FID + 指数类型 + 年份` 覆盖更新。
 
@@ -92,7 +93,25 @@ GET  /api/projects/{project_id}/outputs/inference/{fid}/{filename}
 
 浏览器的 CORS 预检 `OPTIONS` 请求不要求登录；实际业务请求仍经过会话鉴权。
 
-NVIDIA 兼容、自检和回滚见 `docs/inference_gpu_compatibility.md`。
+NVIDIA 兼容、自检和回退见 `docs/inference_gpu_compatibility.md`。
+
+### 4.2 独立地物分类（不建项目的快速解译）
+
+解译平台「地物分类」有两个入口，业务定位不同，推理引擎相同（同一个模型、同一个推理 Worker）：
+
+| | 独立地物分类 | 项目智能解译 |
+| --- | --- | --- |
+| 入口 | GeoView「智能解译 → 地物分类」，不需要项目 | Miner 项目工作台「智能解译」，项目已建档并有矿山边界 |
+| 输入 | 一幅临时影像（tif/tiff/img/jp2/ENVI），或浏览器里裁剪出来的图片 | 项目影像，可多年度 |
+| 范围 | 整幅影像；选了项目且影像与矿山相交时自动转为项目模式 | 每座矿山按边界裁剪 |
+| 预处理 | 提 RGB → 2%/98% 拉伸 → 1024×1024 切片 → 缩到 512×512；可选 CLAHE/锐化、平滑/滤波 | 矿山范围裁剪 → 拉伸 → 缩到 512×512；没有增强选项 |
+| 成果 | 预览图 + 分类栅格 `label.tif` + 叠加图 `overlay.tif`（GeoTIFF，带坐标，原影像 1/2 分辨率）；临时结果，可删除 | 带坐标的分类成果、变化矩阵、矢量化、人工修订、统计、导出、快照 |
+
+流程：`POST /api/analysis/kml_roi_inference`（整幅影像）或 `POST /api/analysis/semantic_segmentation`（裁剪图片）只创建任务并返回 `job`（`request.job_kind = standalone_segmentation`），前端轮询 `GET /api/inference/jobs/{id}`；推理 Worker 在 `applications/inference/standalone.py` 里完成切片、推理和拼接，发布到 `miner/change_matrix_outputs/standalone/{任务编号}/`（命名卷 `miner-outputs`），每幅影像登记一条历史记录（`Analysis` 表，类型「地物分类」）。成果文件经 `GET /api/analysis/standalone_output/{任务编号}/{序号}/{文件名}` 提供（要求登录）；删除历史记录时，同任务的记录删光后成果目录一并删除。
+
+与旧同步通道（容器化前可用、之后失效）的两处有意差别：拉伸端点只统计有效像元（旧版把黑边也算进去）；没有 nodata/掩膜元数据时，「与影像边缘连通的黑区」在 1/8 分辨率掩膜上判断。单幅影像最多 2500 个切片。
+
+已知限制（2026-12-02 真实 GPU 验收实测，旧版相同）：切片之间独立推理、没有重叠，切片边界处可能出现类别台阶——边界处相邻像元类别不同的比例约 30%，切片内部约 2%；每片最外圈一个像元是模型输出的固有复制。坐标与拼接位置已核对无错位（见 `standalone-gpu/alignment_check.py`）。成果为原影像 1/2 分辨率；历史卡片里的两张预览图是 JPEG。
 
 ## 5. 离线底图
 
