@@ -197,10 +197,11 @@ GET /api/projects/{project_id}/assets?type=imagery
 GET /api/projects/{project_id}/assets?status=failed
 ```
 
-首期固定 asset type：
+首期固定 asset type（2026-12-02 新增 `index_source`：光谱指数来源表，来自 `project_dataset.dataset_kind = mine_indices`；
+同一指数类型只有最新登记的为 `ready`，其余为 `superseded`）：
 
 ```text
-mine_boundary | basemap | imagery | inference_result |
+mine_boundary | basemap | imagery | index_source | inference_result |
 vector_revision | report | export | backup_snapshot
 ```
 

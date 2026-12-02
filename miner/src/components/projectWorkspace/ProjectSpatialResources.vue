@@ -76,7 +76,7 @@
         <p v-if="uploadError" class="error-text">{{ uploadError }}</p>
 
         <article v-if="latestTerminalJob" class="job-item">
-          <p>上次任务：阶段 {{ latestTerminalJob.stage || '--' }} · 状态 {{ latestTerminalJob.status || '--' }}</p>
+          <p>上次任务：阶段 {{ formatSpatialStage(latestTerminalJob.stage) }} · 状态 {{ formatJobStatus(latestTerminalJob.status) }}</p>
           <p class="error-text">失败原因：{{ latestTerminalJob.error_message || '未提供' }}</p>
           <button
             class="secondary-btn"
@@ -124,7 +124,7 @@
         <p v-if="spatial?.map_ready" class="success-text">矿山和底图均已激活，项目地图可用。</p>
         <template v-else-if="spatialJobs.length">
           <article v-for="job in spatialJobs" :key="job.id" class="job-item">
-            <p>阶段：{{ job.stage || '--' }} · 状态：{{ job.status || '--' }}</p>
+            <p>阶段：{{ formatSpatialStage(job.stage) }} · 状态：{{ formatJobStatus(job.status) }}</p>
             <template v-if="isRunningJob(job)">
               <progress :value="progressValue(job.progress)" max="100"></progress>
               <span>{{ progressValue(job.progress).toFixed(1) }}%</span>
@@ -170,7 +170,7 @@
         <article v-for="item in retainedBasemaps" :key="item.id" class="mine-item">
           <div>
             <strong>底图 v{{ item.version }}</strong>
-            <small>status: {{ item.status }} · zoom {{ item.min_zoom }}-{{ item.max_zoom }}</small>
+            <small>状态：{{ formatSpatialResourceStatus(item.status) }} · 层级 {{ item.min_zoom }}-{{ item.max_zoom }}</small>
             <!-- 不可重激活的原因由后端判定（切片任务未成功结束 / 某缩放级别缺瓦片）：
                  置灰并说明，不让用户点了才知道不行 -->
             <small v-if="item.reactivatable === false" class="blocked-reason">
@@ -215,6 +215,7 @@
 import { computed, ref, watch } from 'vue';
 import { resolveSpatialWizardStep } from '../../projectWorkspace/projectWorkspaceViewModel.js';
 import { exceedsChunkedUploadLimit } from '../../utils/basemapChunking.js';
+import { formatJobStatus, formatSpatialResourceStatus, formatSpatialStage } from '../../utils/projectStatusLabels.js';
 
 const MAX_MINE_FILE_BYTES = 50 * 1024 * 1024;
 const mappingTargets = [

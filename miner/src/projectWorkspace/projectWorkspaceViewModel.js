@@ -23,8 +23,9 @@ export const ACTIVITY_LABELS = {
   LEGACY_INDICES_MIGRATED: '迁移历史指数数据',
   LEGACY_DATA_MIGRATED: '迁移历史成果',
   YUNNAN_PROJECT_SEEDED: '初始化云南示例项目',
-  // service.py ACTION_CODE_BY_EVENT_TYPE 之外的回退码（timeline 上屏 PROJECT_IMPORTED）
+  // service.py ACTION_CODE_BY_EVENT_TYPE 之外的回退码（timeline 上屏 PROJECT_IMPORTED / PROJECT_DELETED）
   PROJECT_IMPORTED: '导入快照',
+  PROJECT_DELETED: '删除项目',
 };
 
 export function formatActivityAction(actionCode) {

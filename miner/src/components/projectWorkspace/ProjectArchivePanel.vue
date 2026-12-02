@@ -81,6 +81,7 @@ const ASSET_TYPE_LABELS = {
   mine_boundary: '矿山边界',
   basemap: '底图',
   imagery: '影像',
+  index_source: '指数来源表',
   inference_result: '推理成果',
   vector_revision: '矢量修订',
   report: '报告',

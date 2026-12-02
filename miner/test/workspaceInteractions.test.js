@@ -13,6 +13,7 @@ import {
 } from '../src/projectWorkspace/exportRequestFeedback.js';
 import { shouldUseChunkedUpload } from '../src/utils/basemapChunking.js';
 import { formatAreaKm2 } from '../src/utils/areaDisplay.js';
+import { formatLandClass } from '../src/utils/landClassLabels.js';
 import { saveBlobAsFile } from '../src/utils/blobDownload.js';
 import { sortInterpretationRecords } from '../src/utils/interpretationOrdering.js';
 import { workspaceErrorMessage } from '../src/projectWorkspace/requestErrorMessage.js';
@@ -29,6 +30,7 @@ function setupComponent(filename, axios, extras = {}) {
     shouldUseChunkedUpload,
     saveBlobAsFile,
     formatAreaKm2,
+    formatLandClass,
     workspaceErrorMessage,
     basemapUploadFailureMessage,
     // 组件 import 的绑定都要在这里注入：下方 script 会剥掉 import、靠 with (dependencies) 解析

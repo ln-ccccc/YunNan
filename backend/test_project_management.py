@@ -191,7 +191,9 @@ class TestBackupImport(ProjectManageBase):
         )
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
         project = db.session.get(Project, target)
-        self.assertEqual(project.name, "迁移后的项目")
+        # 项目名称保留目标项目自己的（导入是在新建的项目上做的，用快照里的旧名覆盖会出现同名项目）；
+        # 地区等属于快照内容，照常恢复
+        self.assertEqual(project.name, "导入目标")
         self.assertEqual(project.region, "大理")
         fids = sorted(b.mine_fid for b in project.mines)
         self.assertEqual(fids, [101, 102])
@@ -265,7 +267,8 @@ class TestBackupImport(ProjectManageBase):
             f"/api/projects/{target}/backups/import", json={"manifest": manifest}
         )
         self.assertEqual(migrated.status_code, 200, migrated.get_data(as_text=True))
-        self.assertEqual(db.session.get(Project, target).name, "外部迁移")
+        # 导入成功后项目名称仍是目标项目自己的（不被快照里的名字覆盖）
+        self.assertEqual(db.session.get(Project, target).name, "已有就绪影像")
         assets = self.client.get(f"/api/projects/{target}/assets?type=imagery&status=ready").get_json()["data"]["items"]
         self.assertEqual([a["name"] for a in assets], ["影像A"])
 

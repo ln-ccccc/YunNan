@@ -1,4 +1,9 @@
 import { formatDateTime } from '../utils/formatDate.js';
+import { formatLandClass } from '../utils/landClassLabels.js';
+import { formatJobStatus } from '../utils/projectStatusLabels.js';
+
+// 占比序列、趋势表沿用这个名字取地类中文；映射表只在 landClassLabels.js 一处
+export { formatLandClass as formatRatioClass };
 
 export function buildClassificationItems(changeMatrixData) {
   const images = changeMatrixData?.images || {};
@@ -29,16 +34,6 @@ export function buildMatrixYearLabels(changeMatrixData) {
   };
 }
 
-
-const JOB_STATUS_TEXT = {
-  succeeded: '成功',
-  succeeded_with_fallback: '成功(CPU回退)',
-  partial_failed: '部分失败',
-  failed: '失败',
-  cancelled: '已取消',
-  running: '运行中',
-  queued: '排队中',
-};
 
 export function formatImagerySize(bytes) {
   // Number(null) 是 0 而非 NaN：null/undefined/空串先挡掉再数值化
@@ -72,7 +67,7 @@ export function buildOriginalImageryItems(originalImageryData) {
     filename: item.filename || '未知文件名',
     sizeText: item.file_exists ? formatImagerySize(item.size_bytes) : '文件缺失',
     timeText: formatImageryTime(item.created_at),
-    statusText: JOB_STATUS_TEXT[item.job_status] || item.job_status || '未知状态',
+    statusText: item.job_status ? formatJobStatus(item.job_status) : '未知状态',
     downloadable: Boolean(item.file_exists && item.job_id),
     previewable: Boolean(item.has_preview && item.preview_url),
     previewUrl: item.preview_url || null,
@@ -82,10 +77,6 @@ export function buildOriginalImageryItems(originalImageryData) {
     year: item.year ?? null,
   }));
 }
-
-const RATIO_CLASS_LABELS = {
-  grassland: '草地', forest: '林地', building: '建筑', road: '道路', bareground: '裸地', water: '水体',
-};
 
 // 解译范围低于矿区面积的多少时提示「这一年的占比不能代表整个矿区」。后端可用
 // CHANGE_MATRIX_COVERAGE_WARN_RATIO 配置（生产编排默认 0.8）；接口没给时按同一个默认值
@@ -102,10 +93,6 @@ const VECTOR_STATUS_LABELS = {
   ready_empty: '没有图斑',
   vector_failed: '图斑生成失败',
 };
-
-export function formatRatioClass(name) {
-  return RATIO_CLASS_LABELS[name] || name || '';
-}
 
 /**
  * 溯源面板构建（M3）：traceability 聚合 → 渲染行。
@@ -260,7 +247,7 @@ export function buildRatioSeriesRows(traceability) {
     .filter(([, values]) => Array.isArray(values))
     .map(([name, values]) => ({
       name,
-      label: RATIO_CLASS_LABELS[name] || name,
+      label: formatLandClass(name) || name,
       // 缺失年份保持 NaN，由界面显示 '--'，不伪装成 0%
       values: years.map((_, index) => Number(values[index] ?? NaN)),
     }));

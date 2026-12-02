@@ -91,11 +91,25 @@
                   <div v-if="row.coverage" class="trace-coverage" :data-warn="row.coverage.warn ? 'true' : 'false'" title="这一年图斑覆盖的矿区范围占比；只说明解译范围，不代表解译准确率">{{ row.coverage.text }}</div>
                   <div class="trace-images">
                     <div class="trace-img-box">
-                      <img v-if="row.resultImage" :src="row.resultImage" class="trace-img" :alt="`${row.year} 成果`" />
+                      <img
+                        v-if="row.resultImage && !imageFailed(row.resultImage)"
+                        :src="row.resultImage"
+                        class="trace-img"
+                        :alt="`${row.year} 成果`"
+                        @error="markImageFailed(row.resultImage)"
+                      >
+                      <span v-else-if="row.resultImage" class="img-missing">成果图片缺失</span>
                       <span class="trace-img-label">解译成果</span>
                     </div>
                     <div class="trace-img-box">
-                      <img v-if="row.sourceImage" :src="row.sourceImage" class="trace-img" :alt="`${row.year} 原图`" />
+                      <img
+                        v-if="row.sourceImage && !imageFailed(row.sourceImage)"
+                        :src="row.sourceImage"
+                        class="trace-img"
+                        :alt="`${row.year} 原图`"
+                        @error="markImageFailed(row.sourceImage)"
+                      >
+                      <span v-else-if="row.sourceImage" class="img-missing">原始影像缺失</span>
                       <span class="trace-img-label">原始影像</span>
                     </div>
                   </div>
@@ -137,7 +151,14 @@
               <div v-for="item in classificationItems" :key="item.key" class="class-image-box">
                 <div class="class-title">{{ item.title }}（{{ item.year ?? '未知年份' }}）</div>
                 <div class="class-image-wrapper">
-                  <img :src="item.url" :alt="`${item.key} classification`" class="class-image" />
+                  <img
+                    v-if="item.url && !imageFailed(item.url)"
+                    :src="item.url"
+                    :alt="`${item.key} classification`"
+                    class="class-image"
+                    @error="markImageFailed(item.url)"
+                  >
+                  <span v-else class="img-missing">成果图片缺失</span>
                   <div class="class-year-label">{{ item.year ?? '未知' }}</div>
                 </div>
               </div>
@@ -260,6 +281,7 @@ import {
   changeMatrixStateNote,
   formatRatioClass,
 } from './mineDetailPresentation.js';
+import { formatMatrixClassLabel } from '../utils/landClassLabels.js';
 
 // 切换项目重建组件时释放 echarts 实例（与 RightSidebar 的清理模式对齐）
 onUnmounted(() => {
@@ -289,13 +311,22 @@ const hdPreviewLoading = ref(false);
 // 时在途旧响应回来会把上一矿山的影像写进当前弹层——请求序号使旧响应失效
 let hdPreviewRequestId = 0;
 
-// 矿山切换/弹层关闭：清空预览并作废在途请求
+// 成果图片取不回来（历史数据的汇总文件还在、图片已被清理）时不显示浏览器的破图图标，改为文字说明
+const failedImages = ref(new Set());
+const markImageFailed = (url) => {
+  if (!url) return;
+  failedImages.value = new Set(failedImages.value).add(url);
+};
+const imageFailed = (url) => failedImages.value.has(url);
+
+// 矿山切换/弹层关闭：清空预览、忘掉上次加载失败的图片（下次打开重新试），并作废在途请求
 watch(
   () => [props.visible, props.mineData],
   () => {
     hdPreviewRequestId += 1;
     previewSrc.value = null;
     hdPreviewLoading.value = false;
+    failedImages.value = new Set();
   },
 );
 
@@ -351,19 +382,8 @@ const ratioCoverageRow = computed(() => buildRatioCoverageRow(props.traceability
 const matrixState = computed(() => changeMatrixStateNote(props.traceabilityData, props.changeMatrixData));
 const matrixCoverage = computed(() => buildMatrixCoverage(props.changeMatrixData));
 
-const formatLabel = (label) => {
-  if (!label) return '';
-  const nameMap = {
-    grassland: '草地',
-    forest: '林地',
-    building: '建筑',
-    road: '道路',
-    bareground: '裸地',
-    water: '水体'
-  };
-  const key = label.replace(/^T[12]_/, '').toLowerCase();
-  return nameMap[key] || key;
-};
+// 变化矩阵表头 T1_grassland / T2_forest → 草地 / 林地
+const formatLabel = (label) => formatMatrixClassLabel(label);
 
 const getMatrixSourceText = () => {
   const data = props.changeMatrixData || {};
@@ -675,6 +695,18 @@ watch(() => [props.visible, props.loading, props.selectedTab, props.indicesData]
   width: 100%;
   border-radius: 6px;
   object-fit: cover;
+}
+
+.img-missing {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 96px;
+  border-radius: 6px;
+  background: #eef3f1;
+  color: #7d968f;
+  font-size: 12px;
 }
 
 .class-year-label {

@@ -91,21 +91,11 @@ import { computed } from 'vue';
 
 import { filterProjects } from '../../projectWorkspace/projectWorkspaceHelpers.js';
 import { formatDate } from '../../utils/formatDate.js';
-import { formatLifecycleStatus } from '../../utils/projectStatusLabels.js';
-
-const INFERENCE_STATUS_TEXT = {
-  queued: '排队中',
-  running: '解译中',
-  succeeded: '已完成',
-  succeeded_with_fallback: '已完成（CPU 回退）',
-  partial_failed: '部分失败',
-  failed: '失败',
-  cancelled: '已取消',
-};
+import { formatJobStatus, formatLifecycleStatus } from '../../utils/projectStatusLabels.js';
 
 const formatInference = (latest) => {
   if (!latest || !latest.status) return '暂无解译';
-  const text = INFERENCE_STATUS_TEXT[latest.status] || latest.status;
+  const text = formatJobStatus(latest.status, '解译中');
   if (!latest.create_time) return text;
   const date = new Date(latest.create_time);
   const time = Number.isNaN(date.getTime())
