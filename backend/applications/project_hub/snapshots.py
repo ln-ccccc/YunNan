@@ -474,6 +474,9 @@ def import_backup_manifest(project_id, manifest, actor="system"):
     mines 覆盖式重建；datasets 重建为新身份并显式记录 源ID→新ID 映射（问题3：
     旧环境的引用不得视为新环境有效引用，映射随事件与导入存档可查），被任务引用
     的目标登记不随导入删除（引用保护）；exports 忽略（跨环境路径无意义）。
+
+    项目名称保留目标项目自己的：导入是在用户新建的项目上进行的，用快照里的旧名覆盖会出现
+    同名项目（2026-12-02 使用方反馈）。地区、负责人、备注、监测年份属于快照内容，照常恢复。
     """
     manifest = _validate_import_manifest(manifest)
     project = _get_project_or_404(project_id)
@@ -487,7 +490,6 @@ def import_backup_manifest(project_id, manifest, actor="system"):
     )
     try:
         summary = manifest["summary"]
-        project.name = summary.get("name") or project.name
         project.region = summary.get("region")
         project.manager = summary.get("manager")
         project.remark = summary.get("remark")
