@@ -33,7 +33,11 @@ from rasterio.windows import Window
 from applications.common.path_global import fun_type_2, fun_type_3, fun_type_4, fun_type_5
 from applications.common.utils.raster_formats import is_supported_raster
 from applications.common.utils.tiff_processor import SLICE_SIZE, extract_rgb_from_multiband
+from applications.image_processing.CLAHE import CLAHE
+from applications.image_processing.gaussian_blur import gaussian_blur
+from applications.image_processing.median_blur import median_blur
 from applications.image_processing.resize import resize
+from applications.image_processing.sharpen import sharpen
 
 MODEL_ID = "cc-ln/CUGRS"
 MODEL_INPUT_SIZE = 512          # 旧版 resize(mode=2)：地物分类固定输入
@@ -42,6 +46,7 @@ ZERO_MASK_SHRINK = 8            # 黑边判断用的降采样倍数
 PREHANDLE_CHOICES = {0, fun_type_2, fun_type_4}   # 0 不处理 / 2 CLAHE / 4 锐化
 DENOISE_CHOICES = {0, fun_type_3, fun_type_5}     # 0 不处理 / 3 平滑（中值）/ 5 滤波（高斯）
 PREVIEW_MAX_SIDE = 2048         # 历史卡片里的预览图长边上限
+PREVIEW_JPEG_QUALITY = 88       # 预览图存 JPEG 的质量（只在列表里看个大概；精确结果在 label.tif / overlay.tif）
 MAX_TILES_PER_IMAGE = 2500      # 单幅影像的切片上限（每片的中间文件约 0.5~1 MB，防止撑满磁盘）
 PICTURE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
 NODATA_CLASS = 255
@@ -256,15 +261,27 @@ def read_tile_rgb(src, tile: Tile, stretch: Stretch, fallback_mask: Optional[np.
     return stretched, invalid
 
 
+def _enhance(fun_type: int, names: Sequence[str], directory: Path) -> List[str]:
+    """与 interface.analysis.handle 相同的分发。这里直接调用各图像处理模块：analysis 会连带导入
+    上传、数据访问等 Web 端模块（最终落到 marshmallow），而推理 Worker 镜像里没有这些依赖。"""
+    if fun_type == fun_type_2:
+        return CLAHE(str(directory), str(directory), list(names))
+    if fun_type == fun_type_3:
+        return median_blur(str(directory), str(directory), list(names))
+    if fun_type == fun_type_4:
+        return sharpen(str(directory), str(directory), list(names))
+    if fun_type == fun_type_5:
+        return gaussian_blur(str(directory), str(directory), list(names))
+    return []
+
+
 def prepare_model_inputs(source_dir: Path, model_dir: Path, names: Sequence[str], prehandle: int, denoise: int) -> List[str]:
     """旧版顺序：缩放到 512×512 → 增强（CLAHE/锐化）→ 降噪（平滑/滤波）。返回送进模型的文件名。"""
-    from applications.interface.analysis import handle
-
     prepared = list(resize(str(source_dir), str(model_dir), list(names), mode=2))
     if prehandle:
-        prepared = handle(prehandle, prepared, str(model_dir), str(model_dir))
+        prepared = _enhance(prehandle, prepared, model_dir)
     if denoise:
-        prepared = handle(denoise, prepared, str(model_dir), str(model_dir))
+        prepared = _enhance(denoise, prepared, model_dir)
     return prepared
 
 
@@ -350,9 +367,11 @@ class RasterOutputs:
             SOURCE="YunNan 独立地物分类",
         )
         self.close()
-        cv2.imwrite(str(self.out_dir / "preview.png"), np.ascontiguousarray(self.preview[:, :, ::-1]))
-        cv2.imwrite(str(self.out_dir / "source.png"), np.ascontiguousarray(self.source_preview[:, :, ::-1]))
-        return ["label.tif", "overlay.tif", "preview.png", "source.png"]
+        # 两张预览图（原图、叠加了类别的预测图）在历史列表里每条记录都会加载，都是照片性质的内容，
+        # PNG 压不下去（2048×2048 实测各 5–6 MB），存成 JPEG
+        for name, canvas in (("preview.jpg", self.preview), ("source.jpg", self.source_preview)):
+            cv2.imwrite(str(self.out_dir / name), np.ascontiguousarray(canvas[:, :, ::-1]), [cv2.IMWRITE_JPEG_QUALITY, PREVIEW_JPEG_QUALITY])
+        return ["label.tif", "overlay.tif", "preview.jpg", "source.jpg"]
 
 
 def _run_inference(tile_runner: Callable, model_dir: Path, mmseg_out_dir: Path, model_names: Sequence[str], device: str):

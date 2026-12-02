@@ -172,7 +172,7 @@ class TestStandaloneSegmentationAPI(unittest.TestCase):
         for index in range(image_count):
             out_dir = work / "out" / f"{index:03d}"
             out_dir.mkdir(parents=True)
-            names = ["label.tif", "overlay.tif", "preview.png", "source.png", "result.json"]
+            names = ["label.tif", "overlay.tif", "preview.jpg", "source.jpg", "result.json"]
             for name in names:
                 (out_dir / name).write_bytes(f"{job_id}-{index}-{name}".encode("utf-8"))
             images.append(
@@ -222,8 +222,8 @@ class TestStandaloneSegmentationAPI(unittest.TestCase):
         record = Analysis.query.one()
         self.assertEqual(record.type, 3)
         self.assertEqual(record.checked, "0,3")
-        self.assertEqual(record.after_img, f"/api/analysis/standalone_output/{job_id}/000/preview.png")
-        self.assertEqual(record.before_img, f"/api/analysis/standalone_output/{job_id}/000/source.png")
+        self.assertEqual(record.after_img, f"/api/analysis/standalone_output/{job_id}/000/preview.jpg")
+        self.assertEqual(record.before_img, f"/api/analysis/standalone_output/{job_id}/000/source.jpg")
         data = json.loads(record.data)["standalone"]
         self.assertEqual(data["name"], "大理影像-0.tif")
         self.assertEqual(data["job_id"], job_id)

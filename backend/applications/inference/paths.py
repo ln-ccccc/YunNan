@@ -1,5 +1,6 @@
 """推理输入和任务工作目录的路径边界。"""
 
+import os
 import re
 import uuid
 from pathlib import Path
@@ -72,6 +73,25 @@ def get_standalone_output_root():
     except RuntimeError:  # 没有应用上下文（推理 Worker 直接调用）
         configured = None
     return Path(configured).expanduser().resolve() if configured else MINER_OUTPUT_ROOT / STANDALONE_OUTPUT_DIRNAME
+
+
+def ensure_shared_output_directory(path_obj):
+    """建目录（已存在就不动），并让它的属主跟随上一级目录。返回解析后的路径。
+
+    独立分类成果目录后端和推理 Worker 都要写：后端创建任务时先建目录，Worker 发布成果时再往里
+    写。生产上后端是 root、Worker 不是（卷根目录的属主就是 Worker），后端先建出来的 root 目录
+    Worker 写不进去（2026-12-02 隔离栈真实 GPU 验收：发布阶段 Permission denied）。所以无论谁先建，
+    属主都对齐上一级目录；改属主需要 root，改不了就保持原样，真写不进去时由写入方报错。
+    """
+    path_obj = Path(path_obj).expanduser().resolve()
+    path_obj.mkdir(parents=True, exist_ok=True)
+    try:
+        current, parent = path_obj.stat(), path_obj.parent.stat()
+        if (current.st_uid, current.st_gid) != (parent.st_uid, parent.st_gid):
+            os.chown(path_obj, parent.st_uid, parent.st_gid)
+    except OSError:
+        pass
+    return path_obj
 
 
 def validate_job_id(value):

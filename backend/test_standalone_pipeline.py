@@ -22,6 +22,7 @@ sys.path.append(os.path.join(os.path.dirname(__file__), "."))
 
 from applications.common.utils import tiff_processor
 from applications.inference import standalone
+from applications.inference.paths import ensure_shared_output_directory
 from applications.inference.standalone import (
     MODEL_ID,
     Stretch,
@@ -236,8 +237,13 @@ class TestRasterPipeline(unittest.TestCase):
         with rasterio.open(out / "overlay.tif") as overlay:
             self.assertEqual((overlay.count, overlay.height, overlay.width), (3, 515, 1025))
             overlay_data = overlay.read()
-        self.assertEqual(cv2.imread(str(out / "preview.png")).shape, (515, 1025, 3))
-        self.assertEqual(cv2.imread(str(out / "source.png")).shape, (515, 1025, 3))
+        # 两张预览图都是 JPEG（照片性质的内容，PNG 压不下去）；解码后尺寸与成果一致。
+        # 不在这里断言体积：测试影像是随机噪声，任何压缩都压不动，真实影像的体积在 GPU 验收里量
+        for name in ("preview.jpg", "source.jpg"):
+            self.assertEqual((out / name).read_bytes()[:2], b"\xff\xd8", f"{name} 应是 JPEG")
+            self.assertEqual(cv2.imread(str(out / name)).shape, (515, 1025, 3))
+        self.assertFalse((out / "preview.png").exists())
+        self.assertFalse((out / "source.png").exists())
 
         # 左侧 nodata 黑边：成果里是无数据，叠加图放原图
         self.assertTrue((label_data[:, :50] == 255).all())
@@ -387,6 +393,37 @@ class TestEnhancementOptions(unittest.TestCase):
             np.testing.assert_array_equal(plain_image, cv2.resize(cv2.imread(str(tiles / "t.png")), (512, 512)))
             np.testing.assert_array_equal(enhanced_image, cv2.imread(str(model / legacy[0])))
             self.assertFalse(np.array_equal(plain_image, enhanced_image))
+
+
+@unittest.skipUnless(hasattr(os, "geteuid") and os.geteuid() == 0, "改属主要 root，只在容器里跑")
+class TestSharedOutputDirectory(unittest.TestCase):
+    """成果根目录由后端（root）先建、推理 Worker（非 root）往里写：属主必须跟随上一级目录。
+
+    2026-12-02 隔离栈真实 GPU 验收：后端先以 root 建了目录，Worker 发布成果时 Permission denied。
+    """
+
+    WORKER_UID = 10001   # 推理 Worker 镜像里的用户，不是当前进程的用户
+
+    def test_directory_adopts_parent_owner_whether_new_or_existing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            volume_root = Path(tmp) / "outputs"
+            volume_root.mkdir()
+            os.chown(volume_root, self.WORKER_UID, self.WORKER_UID)
+            target = volume_root / "standalone"
+            # 目录不存在：建出来就是 Worker 的
+            self.assertEqual(ensure_shared_output_directory(target), target)
+            self.assertEqual(self._owner(target), (self.WORKER_UID, self.WORKER_UID))
+            # 目录已存在但属主不对（修复前后端以 root 建的那种）：被纠正，内容保留
+            (target / "keep.txt").write_text("x", encoding="utf-8")
+            os.chown(target, 0, 0)
+            ensure_shared_output_directory(target)
+            self.assertEqual(self._owner(target), (self.WORKER_UID, self.WORKER_UID))
+            self.assertTrue((target / "keep.txt").is_file())
+
+    @staticmethod
+    def _owner(path):
+        stat = path.stat()
+        return stat.st_uid, stat.st_gid
 
 
 if __name__ == "__main__":

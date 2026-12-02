@@ -15,6 +15,7 @@ from applications.common.utils.type_utils import str_to_type
 from applications.extensions import db
 from applications.inference.jobs import STANDALONE_JOB_KIND
 from applications.inference.paths import (
+    ensure_shared_output_directory,
     get_standalone_output_root,
     standalone_output_url,
     validate_job_id,
@@ -70,10 +71,9 @@ def publish_standalone_results(job_id, payload, summary, *, effective_device=Non
     images = [image for image in summary.get("images") or [] if image.get("files") and image.get("output_dir")]
     if not images:
         raise ValueError("没有可发布的成果")
-    root = Path(output_root).expanduser().resolve() if output_root else get_standalone_output_root()
+    root = ensure_shared_output_directory(output_root or get_standalone_output_root())
     final_dir = root / job_id
     staging = root / f".{job_id}.{uuid.uuid4().hex[:8]}.staging"
-    root.mkdir(parents=True, exist_ok=True)
     display_names = list(payload.get("display_names") or [])
     device = effective_device or payload.get("requested_device") or "auto"
     try:
@@ -99,11 +99,13 @@ def publish_standalone_results(job_id, payload, summary, *, effective_device=Non
     records = []
     for index, (image, names) in enumerate(copied):
         display_name = display_names[index] if index < len(display_names) else image.get("display_name")
+        # 整幅影像的预览是 JPEG；裁剪图片沿用模型输出的调色板 PNG
+        preview_name = "preview.jpg" if image.get("kind") == "raster" else "preview.png"
         if image.get("kind") == "raster":
-            before_img = standalone_output_url(job_id, image["key"], "source.png")
+            before_img = standalone_output_url(job_id, image["key"], "source.jpg")
         else:
             before_img = "/_uploads/photos/" + Path(payload["image_paths"][index]).name
-        after_img = standalone_output_url(job_id, image["key"], "preview.png")
+        after_img = standalone_output_url(job_id, image["key"], preview_name)
         records.append(
             Analysis(
                 type=str_to_type("地物分类"),
@@ -123,10 +125,10 @@ def publish_standalone_results(job_id, payload, summary, *, effective_device=Non
             "kind": image.get("kind"),
             "tiles": image.get("tiles"),
             "failed_tiles": image.get("failed_tiles"),
-            "after_img": standalone_output_url(job_id, image["key"], "preview.png"),
+            "after_img": standalone_output_url(job_id, image["key"], "preview.jpg" if image.get("kind") == "raster" else "preview.png"),
         }
         if image.get("kind") == "raster":
-            entry["before_img"] = standalone_output_url(job_id, image["key"], "source.png")
+            entry["before_img"] = standalone_output_url(job_id, image["key"], "source.jpg")
             entry["label_tif"] = standalone_output_url(job_id, image["key"], "label.tif")
             entry["overlay_tif"] = standalone_output_url(job_id, image["key"], "overlay.tif")
         display_results.append(entry)

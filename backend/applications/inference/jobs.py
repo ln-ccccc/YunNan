@@ -6,6 +6,7 @@ import re
 import uuid
 from pathlib import Path
 from applications.common.utils.utc_time import to_utc_z
+from applications.inference.paths import ensure_shared_output_directory
 
 
 STANDALONE_JOB_KIND = "standalone_segmentation"   # 解译平台「独立地物分类」任务；没有 job_kind 的都是项目推理
@@ -171,8 +172,8 @@ def normalize_standalone_request(payload, *, upload_root, output_root):
         _display_name(raw_names[index] if index < len(raw_names) else None, Path(path).name)
         for index, path in enumerate(image_paths)
     ]
-    output_path = Path(output_root).expanduser().resolve()
-    output_path.mkdir(parents=True, exist_ok=True)
+    # 后端先建成果根目录，之后由推理 Worker 往里写：属主必须对齐卷根（见 ensure_shared_output_directory）
+    output_path = ensure_shared_output_directory(output_root)
     return {
         "job_kind": STANDALONE_JOB_KIND,
         "image_paths": image_paths,
