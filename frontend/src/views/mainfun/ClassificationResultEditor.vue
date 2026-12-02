@@ -270,6 +270,7 @@ import {
   sourceImageryCoverageState,
   sourceImagerySpec,
 } from '@/utils/editorSourceImagery.mjs';
+import { beyondNativeHint, defaultLocateMaxZoom, effectiveMetersPerPixel, formatMeters, isBeyondNative } from '@/utils/editorZoom.mjs';
 import {
   createSimplifiedRegistry,
   createValidationCoordinator,
@@ -446,6 +447,9 @@ export default {
       // 近距离编辑用的当年原始影像（叠在项目底图之上）；null 表示尚未取到
       sourceImagery: null,
       sourceImageryVisible: true,
+      // 画面是否已放大超过影像原生分辨率（2026-12-03）：为真时影像说明栏末尾加一句提示
+      beyondNative: false,
+      nativeMetersText: '',
       // 两侧面板（地类 / 版本记录）是否收起，收起后宽度让给地图
       panelsHidden: { class: false, revision: false },
       mapResizeObserver: null,
@@ -457,7 +461,11 @@ export default {
       return Boolean(this.tileTemplate) || Boolean(this.sourceImagery?.available);
     },
     sourceImageryText() {
-      return describeSourceImagery(this.sourceImagery);
+      const base = describeSourceImagery(this.sourceImagery);
+      if (!this.beyondNative) return base;
+      // 超过原生分辨率的提示写在这条说明里：一句、常驻、随缩放出现或消失，不弹窗、不重复
+      const hint = beyondNativeHint(this.effectiveNativeMeters());
+      return base ? `${base} · ${hint}` : hint;
     },
     sourceImageryCoverage() {
       return sourceImageryCoverageState(this.sourceImagery);
@@ -671,7 +679,7 @@ export default {
         }),
       });
       this.observeMapResize();
-      this.map.on('load', () => {
+      this.map.on('load', async () => {
         if (!this.map) return;
         this.map.addControl(new NavigationControl(), 'top-left');
         // 顶点删除防护挂在真实入口（2026-11-23 P1）：工具栏删除按钮与画布上的 Delete/Backspace
@@ -785,8 +793,13 @@ export default {
         this.map.on('draw.update', this.handleDrawUpdate);
         this.map.on('draw.delete', this.handleDrawDelete);
         this.map.on('draw.selectionchange', this.handleSelectionChange);
+        this.watchDisplayResolution();
+        // 默认定位要放到接近影像原生分辨率（2026-12-03）：先等当年原始影像的分辨率（通常秒回、后端有缓存），
+        // 最多等 2 秒；超时先按项目底图的原生级别定位
+        const map = this.map;
+        await Promise.race([this.loadSourceImagery(), new Promise((resolve) => setTimeout(resolve, 2000))]);
+        if (map !== this.map) return;
         this.fitToCurrentFeatures(bounds);
-        this.loadSourceImagery();
         // 误刷新 / 误关闭 / 崩溃之前留下的未保存修改存在本机：画布就绪后问用户要不要恢复
         this.offerDraftRestore(this.reloadSeq);
       });
@@ -809,12 +822,38 @@ export default {
       // 插在项目底图之上、绘制图层之下，否则影像会盖住正在编辑的图斑
       this.map.addLayer(spec.layer, sourceImageryBeforeId(this.map.getStyle()?.layers));
       this.applySourceImageryVisibility();
+      this.updateBeyondNative();
     },
     applySourceImageryVisibility() {
       if (!this.map || !this.map.getLayer(SOURCE_IMAGERY_LAYER_ID)) return;
       this.map.setLayoutProperty(
         SOURCE_IMAGERY_LAYER_ID, 'visibility', this.sourceImageryVisible ? 'visible' : 'none',
       );
+      // 高清影像显示/隐藏后，画面上最细的图层变了，"是否超过原生分辨率"要重算
+      this.updateBeyondNative();
+    },
+    // ---- 显示分辨率 vs 影像原生分辨率（2026-12-03）----
+    zoomContext(latitude) {
+      return {
+        sourceImagery: this.sourceImagery,
+        sourceImageryVisible: this.sourceImageryVisible,
+        basemapMaxZoom: this.result?.map_manifest?.max_zoom,
+        latitude: latitude ?? this.map?.getCenter().lat,
+      };
+    },
+    effectiveNativeMeters() {
+      return effectiveMetersPerPixel(this.zoomContext());
+    },
+    updateBeyondNative() {
+      if (!this.map) return;
+      const native = this.effectiveNativeMeters();
+      const beyond = isBeyondNative({ zoom: this.map.getZoom(), latitude: this.map.getCenter().lat, nativeMeters: native });
+      const text = formatMeters(native);
+      if (text !== this.nativeMetersText) this.nativeMetersText = text;
+      if (beyond !== this.beyondNative) this.beyondNative = beyond;     // 只在变化时赋值，缩放过程中不触发重渲染
+    },
+    watchDisplayResolution() {
+      this.map.on('zoom', () => this.updateBeyondNative());
     },
     // 画布尺寸跟随窗口和侧栏收起变化（2026-12-01）：布局改为撑满主区域后，画布不再有固定尺寸，
     // MapLibre 需要在容器变化时重排，否则画布位图停在初始大小、交互坐标错位
@@ -873,14 +912,20 @@ export default {
       const contentBounds = resolveFocusBounds(featureCollection, this.result?.roi_geometry, null);
       const focus = contentBounds || (validBounds(manifestBounds) ? manifestBounds : null);
       if (!focus) return;
-      // 图斑与 ROI 是"要看的内容"：打开时让它铺满画布，最多放大到 20 级（约 0.13 米/像素，
-      // 已高于生产影像的最高分辨率 0.1 米）。此前封顶 16 级——那是按合成的大矿山定的；
-      // 生产的矿山只有 60 ~ 320 米，16 级下整座矿在画布上只占几十个像素（2026-11-24 真实数据），
-      // 用户要先手动放大十来格才能编辑。manifest 只是底图范围，保持原参数
+      // 图斑与 ROI 是"要看的内容"：打开时让它铺满画布，但最多放到接近影像原生分辨率的那一级
+      // （2026-12-03，见 utils/editorZoom.mjs：有当年原始影像时按它的分辨率，否则按项目底图金字塔的最高级别）。
+      // 此前封顶 20 级——生产的矿山只有 60 ~ 320 米，一打开就把底图像元拉大几十倍，满屏马赛克。
+      // 封顶 16 级的更早版本则让整座矿只占几十个像素（2026-11-24 真实数据）。
+      // 这里只是默认定位：用户仍可继续放大（人工编辑需要更大的显示比例），超过原生分辨率时说明栏给一句提示。
+      // manifest 只是底图范围，保持原参数
+      const locateZoom = defaultLocateMaxZoom(this.zoomContext((focus[1] + focus[3]) / 2));
       this.map.fitBounds(
         [[focus[0], focus[1]], [focus[2], focus[3]]],
-        contentBounds ? { padding: 64, maxZoom: 20, duration: 0 } : { padding: 64, maxZoom: 15, duration: 0 },
+        contentBounds
+          ? { padding: 64, maxZoom: locateZoom === null ? 20 : locateZoom, duration: 0 }
+          : { padding: 64, maxZoom: 15, duration: 0 },
       );
+      this.updateBeyondNative();
     },
     resetDrawing() {
       if (!this.draw || !this.result) return;
