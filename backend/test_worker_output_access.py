@@ -124,22 +124,25 @@ class GeoViewInterpretationPreparesOutputDirsTest(unittest.TestCase):
             self.assertEqual([696, 713], create_job.call_args[0][0]["mine_fids"])
             self.assertEqual(0o777, mode(project_root / "outputs" / "inference"))
 
-    def test_standalone_routing_creates_nothing(self):
+    def test_standalone_routing_creates_a_standalone_job_and_touches_no_project(self):
+        # 没匹配到矿山的影像不进任何项目：建的是独立分类任务，项目目录一律不碰
         with tempfile.TemporaryDirectory(prefix="geoview-interpretation-") as temp:
             root = Path(temp)
             upload = root / "uploads" / "a.tif"
             upload.parent.mkdir()
             upload.write_bytes(b"tif")
             scope = {"mode": "standalone", "project_id": 10, "matched_fids": [], "warnings": []}
-            with mock.patch.object(interpretation, "resolve_uploaded_tiff", return_value=upload), \
-                    mock.patch.object(interpretation, "resolve_interpretation_scope", return_value=scope), \
-                    mock.patch.object(interpretation, "create_job") as create_job, \
-                    mock.patch.object(interpretation, "ensure_worker_writable_output_dirs") as ensure:
+            with mock.patch.object(interpretation, "resolve_uploaded_tiff", return_value=upload),                     mock.patch.object(interpretation, "resolve_interpretation_scope", return_value=scope),                     mock.patch.object(interpretation, "create_standalone_job",
+                                      return_value={"id": "standalone-1"}) as standalone_job,                     mock.patch.object(interpretation, "create_job") as create_job,                     mock.patch.object(interpretation, "ensure_worker_writable_output_dirs") as ensure:
                 result = interpretation.prepare_geoview_interpretation({"new_tif_path": str(upload)})
+            standalone_job.assert_called_once()
+            self.assertEqual([upload], standalone_job.call_args[0][1])
+            self.assertEqual(str(upload), standalone_job.call_args[0][0]["new_tif_path"])
             ensure.assert_not_called()
             create_job.assert_not_called()
-            self.assertIsNone(result["job"])
-
+            self.assertEqual({"id": "standalone-1"}, result["job"])
+            self.assertEqual("standalone", result["mode"])
+            self.assertEqual([], list(root.glob("projects")))
 
 if __name__ == "__main__":
     unittest.main()

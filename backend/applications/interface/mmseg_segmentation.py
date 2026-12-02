@@ -148,6 +148,34 @@ def load_model(config_file: str, checkpoint_file: str, device: str = "cuda:0"):
     return model
 
 
+def run_logits_with_model(
+    model,
+    input_dir: str,
+    file_names: List[str],
+    should_cancel=None,
+    progress_callback=None,
+):
+    """逐片给出 softmax 前的 logits（形状 [类别, 高, 宽]，与模型输入同尺寸），给重叠切片的中心加权融合用。
+
+    与 run_inference_with_model 同一套加载与前向（mmseg.apis.inference_model）；那里只落盘取最大类后的掩码，
+    融合要在取最大类之前做，所以这里把 seg_logits 原样交出来。加载失败的片给 None，由调用方记为失败。
+    逐片产出（生成器）：调用方融合完一行带就丢，不在内存里攒整幅。
+    """
+    from mmseg.apis import inference_model
+
+    for index, filename in enumerate(file_names):
+        if should_cancel is not None and should_cancel():
+            raise RuntimeError("INFERENCE_CANCELLED")
+        img_array = load_rs_image_with_gdal(os.path.join(input_dir, filename), to_float32=True)
+        if img_array is None:
+            yield filename, None
+        else:
+            det = inference_model(model, img_array)
+            yield filename, det.seg_logits.data.float().cpu().numpy()
+        if progress_callback is not None:
+            progress_callback(index + 1, len(file_names))
+
+
 def run_inference_with_model(
     model,
     input_dir: str,

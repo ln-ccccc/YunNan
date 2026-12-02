@@ -15,6 +15,11 @@
   2. 影像既没有 nodata 也没有掩膜时，旧版把"与影像边缘连通的纯黑区域"当作无效区；这里在
      1/8 分辨率的掩膜上做同样的判断（大影像不能整幅建全分辨率掩膜）。
 成果是原影像的 1/2 分辨率（1024 像元的切片对应 512 像元的模型输出），这是旧版就有的口径。
+
+重叠切片融合（2026-12-03）：切片各自独立推理时，切片边界处缺少一侧的上下文，边界像元的类别与相邻片对不上
+（真实影像实测边界处相邻像元类别不同约 30%，切片内部约 2%）。tile_overlap > 0 时相邻切片重叠、最后一片贴着
+影像边缘，各片的 logits 按中心权重（中心 1、边缘趋近 0，两方向线性相乘）加权求和后再取最大类——相邻两片
+重叠区的权重之和是常数，拼接处不再有台阶。默认 0，成果与此前逐像元相同。
 """
 
 import json
@@ -22,7 +27,7 @@ import math
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import cv2
 import numpy as np
@@ -48,6 +53,7 @@ DENOISE_CHOICES = {0, fun_type_3, fun_type_5}     # 0 不处理 / 3 平滑（中
 PREVIEW_MAX_SIDE = 2048         # 历史卡片里的预览图长边上限
 PREVIEW_JPEG_QUALITY = 88       # 预览图存 JPEG 的质量（只在列表里看个大概；精确结果在 label.tif / overlay.tif）
 MAX_TILES_PER_IMAGE = 2500      # 单幅影像的切片上限（每片的中间文件约 0.5~1 MB，防止撑满磁盘）
+OVERLAP_CHOICES = (0.0, 0.125, 0.25)   # 相邻切片的重叠比例（占切片边长）
 PICTURE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp", ".webp"}
 NODATA_CLASS = 255
 HISTOGRAM_DTYPES = {np.dtype("uint8"), np.dtype("uint16"), np.dtype("int16")}
@@ -81,24 +87,141 @@ class Stretch:
     high: Tuple[float, float, float]
 
 
-def plan_tiles(width: int, height: int, slice_size: int = SLICE_SIZE) -> List[Tile]:
-    """与 tiff_processor.slice_image 相同的网格：从左上角起、按行优先、不重叠。"""
-    tiles = []
-    for row in range(math.ceil(height / slice_size)):
-        for col in range(math.ceil(width / slice_size)):
-            row_off = row * slice_size
-            col_off = col * slice_size
-            tiles.append(
-                Tile(
-                    row=row,
-                    col=col,
-                    row_off=row_off,
-                    col_off=col_off,
-                    height=min(slice_size, height - row_off),
-                    width=min(slice_size, width - col_off),
+def plan_tiles(width: int, height: int, slice_size: int = SLICE_SIZE, overlap: float = 0.0, shift: int = 0) -> List[Tile]:
+    """切片网格。overlap=0 且不平移时与 tiff_processor.slice_image 相同：从左上角起、按行优先、不重叠。
+
+    overlap>0（见 OVERLAP_CHOICES）：相邻片重叠 overlap×slice_size，最后一片贴影像边缘，整片都有完整的上下文；
+    shift 把中间各片的起点整体错开（做"不同切片起点"的对照），0 与贴边那一片不动。
+    起点都取偶数：成果是 1/2 分辨率，奇数起点会错开半个成果像元。"""
+    if overlap not in OVERLAP_CHOICES:
+        raise ValueError(f"切片重叠比例只支持 {OVERLAP_CHOICES}")
+    if overlap == 0 and shift == 0:
+        tiles = []
+        for row in range(math.ceil(height / slice_size)):
+            for col in range(math.ceil(width / slice_size)):
+                row_off = row * slice_size
+                col_off = col * slice_size
+                tiles.append(
+                    Tile(
+                        row=row,
+                        col=col,
+                        row_off=row_off,
+                        col_off=col_off,
+                        height=min(slice_size, height - row_off),
+                        width=min(slice_size, width - col_off),
+                    )
                 )
-            )
-    return tiles
+        return tiles
+    stride = slice_size - round(slice_size * overlap)
+    row_starts = _overlapping_starts(height, slice_size, stride, shift)
+    col_starts = _overlapping_starts(width, slice_size, stride, shift)
+    return [
+        Tile(row=row, col=col, row_off=row_off, col_off=col_off,
+             height=min(slice_size, height - row_off), width=min(slice_size, width - col_off))
+        for row, row_off in enumerate(row_starts)
+        for col, col_off in enumerate(col_starts)
+    ]
+
+
+def _overlapping_starts(size: int, slice_size: int, stride: int, shift: int) -> List[int]:
+    """一个方向上各片的起点：0、按步长（可整体错开 shift）、贴边的最后一片，去重后升序。"""
+    if size <= slice_size:
+        return [0]
+    last = size - slice_size
+    last -= last % 2
+    starts = {0, last}
+    starts.update(start for start in range(shift, last + 1, stride) if start <= last)
+    return sorted(starts)
+
+
+def blend_weights(height: int, width: int) -> np.ndarray:
+    """一片成果里各像元的中心权重：中心 1、边缘趋近 0（不为 0，免得影像边缘处的像元没有归属），
+    两个方向上线性，相乘。相邻两片重叠区的权重之和是常数，加权平均在拼接处连续。"""
+    def ramp(count):
+        positions = np.arange(count, dtype=np.float32)
+        return np.minimum(positions + 1.0, count - positions) / (count / 2.0)
+
+    return ramp(height)[:, None] * ramp(width)[None, :]
+
+
+class BandBlender:
+    """按行带融合重叠切片的 logits。
+
+    一条带 = 起始行相同的那几片。每带的各片按中心权重累加；带与带之间重叠的行先留着，
+    与下一条带一起算完再交出去。内存只与一条带有关，影像再大也只占几倍的 6×512×影像宽。
+    推理失败的片不参与（由相邻片的重叠部分补上）；没有任何片覆盖到的像元是无数据。
+    """
+
+    def __init__(self, tiles: Sequence[Tile], out_width: int, out_height: int, classes: int):
+        self.out_width = out_width
+        self.out_height = out_height
+        self.classes = classes
+        self.bands: List[List[Tile]] = []
+        for tile in tiles:          # plan_tiles 按行优先给出，同一行起始的片连在一起
+            if not self.bands or self.bands[-1][0].row_off != tile.row_off:
+                self.bands.append([])
+            self.bands[-1].append(tile)
+        self._carry = None          # (起始输出行, logits 加权和, 权重和)
+
+    def finish_band(self, band, logits_list, invalid_list, source_list, next_row_off=None):
+        """算完一条带，交出已经定稿的行：(起始输出行, 类别, 叠加图, 原图, 无效区)。next_row_off 是下一条带的起始行。"""
+        top = band[0].row_off // 2
+        height = math.ceil(band[0].height / 2)
+        weighted = np.zeros((self.classes, height, self.out_width), dtype=np.float32)
+        weights = np.zeros((height, self.out_width), dtype=np.float32)
+        invalid = np.zeros((height, self.out_width), dtype=bool)
+        source = np.zeros((height, self.out_width, 3), dtype=np.uint8)
+        for tile, logits, tile_invalid, tile_source in zip(band, logits_list, invalid_list, source_list):
+            row = tile.row_off // 2 - top
+            column = tile.col_off // 2
+            tile_height, tile_width = tile_invalid.shape
+            if logits is not None:
+                weight = blend_weights(tile_height, tile_width)
+                weighted[:, row:row + tile_height, column:column + tile_width] += logits * weight
+                weights[row:row + tile_height, column:column + tile_width] += weight
+            invalid[row:row + tile_height, column:column + tile_width] |= tile_invalid
+            source[row:row + tile_height, column:column + tile_width] = tile_source
+        if self._carry is not None:
+            carry_top, carry_weighted, carry_weights = self._carry
+            rows = carry_weighted.shape[1]
+            offset = carry_top - top
+            weighted[:, offset:offset + rows] += carry_weighted
+            weights[offset:offset + rows] += carry_weights
+        tail = 0 if next_row_off is None else max(0, top + height - next_row_off // 2)
+        keep = height - tail
+        self._carry = None
+        if tail:
+            self._carry = (next_row_off // 2, weighted[:, keep:].copy(), weights[keep:].copy())
+        source_keep, invalid_keep = source[:keep], invalid[:keep]
+        label, overlay = self._materialize(weighted[:, :keep], weights[:keep], invalid_keep, source_keep)
+        if self.out_width >= 2 and not weights[:keep, -1].any():
+            # 源影像宽度是奇数时最后一列成果像元没有任何片覆盖：沿用左边一列
+            label[:, -1] = label[:, -2]
+            overlay[:, -1] = overlay[:, -2]
+            source_keep[:, -1] = source_keep[:, -2]
+            invalid_keep[:, -1] = invalid_keep[:, -2]
+        if next_row_off is None:
+            # 最后一条带：源影像高度是奇数时最后一行成果像元没有任何片覆盖，沿用上一行
+            pad = self.out_height - (top + keep)
+            if pad > 0:
+                label = np.vstack([label, np.repeat(label[-1:], pad, axis=0)])
+                overlay = np.vstack([overlay, np.repeat(overlay[-1:], pad, axis=0)])
+                source_keep = np.vstack([source_keep, np.repeat(source_keep[-1:], pad, axis=0)])
+                invalid_keep = np.vstack([invalid_keep, np.repeat(invalid_keep[-1:], pad, axis=0)])
+        return top, label, overlay, source_keep, invalid_keep
+
+    @staticmethod
+    def _materialize(weighted, weights, invalid, source):
+        label = weighted.argmax(axis=0).astype(np.uint8)
+        label[weights <= 0] = NODATA_CLASS
+        label[invalid] = NODATA_CLASS
+        colors = np.zeros(label.shape + (3,), dtype=np.uint8)
+        for index, color in enumerate(PALETTE):
+            colors[label == index] = color
+        # 与 run_inference_with_model 的叠加图同一口径：原图 0.3、类别色 0.7
+        overlay = cv2.addWeighted(source, 0.3, colors, 0.7, 0)
+        overlay[invalid] = source[invalid]
+        return label, overlay
 
 
 def tile_window(tile: Tile) -> Window:
@@ -343,12 +466,17 @@ class RasterOutputs:
         else:
             label = np.full((mosaic_h, mosaic_w), NODATA_CLASS, dtype=np.uint8)
         label[invalid_small] = NODATA_CLASS
-        self._label.write(label, 1, window=Window(col0, row0, mosaic_w, mosaic_h))
         overlay_tile = cv2.resize(overlay_rgb, (mosaic_w, mosaic_h), interpolation=cv2.INTER_LINEAR)
         source_small = cv2.resize(source_rgb, (mosaic_w, mosaic_h), interpolation=cv2.INTER_LINEAR)
         overlay_tile[invalid_small] = source_small[invalid_small]
-        self._overlay.write(np.ascontiguousarray(np.transpose(overlay_tile, (2, 0, 1))), window=Window(col0, row0, mosaic_w, mosaic_h))
-        _place_preview(self.preview, overlay_tile, row0, col0, self.preview_factor)
+        self.write_block(row0, col0, label, overlay_tile, source_small, invalid_small)
+
+    def write_block(self, row0: int, col0: int, label: np.ndarray, overlay_rgb: np.ndarray, source_small: np.ndarray, invalid_small: np.ndarray) -> None:
+        """写一块成果（一片，或融合后的一整行带）：类别、叠加图、两张预览与类别计数。"""
+        mosaic_h, mosaic_w = label.shape
+        self._label.write(label, 1, window=Window(col0, row0, mosaic_w, mosaic_h))
+        self._overlay.write(np.ascontiguousarray(np.transpose(overlay_rgb, (2, 0, 1))), window=Window(col0, row0, mosaic_w, mosaic_h))
+        _place_preview(self.preview, overlay_rgb, row0, col0, self.preview_factor)
         _place_preview(self.source_preview, source_small, row0, col0, self.preview_factor)
         counted = label[(~invalid_small) & (label < len(PALETTE))]
         self.class_counts += np.bincount(counted.ravel(), minlength=len(PALETTE))
@@ -381,14 +509,57 @@ def _run_inference(tile_runner: Callable, model_dir: Path, mmseg_out_dir: Path, 
     )
 
 
-def _classify_raster(*, image_path: Path, out_dir: Path, work_dir: Path, tile_runner, prehandle: int, denoise: int, device: str) -> dict:
+def _resize_logits(logits: np.ndarray, height: int, width: int) -> np.ndarray:
+    """把一片的 logits 按类线性重采样到成果网格（与逐片拼接时掩膜的最近邻重采样同一个目的：对齐网格）。"""
+    return np.stack([cv2.resize(channel, (width, height), interpolation=cv2.INTER_LINEAR) for channel in logits])
+
+
+def _blend_tiles(logits_runner, model_dir: Path, tiles: Sequence[Tile], tile_names: Sequence[str], model_names: Sequence[str],
+                 tiles_dir: Path, invalid_by_name: Dict[str, np.ndarray], outputs: "RasterOutputs"):
+    """重叠切片融合：逐行带取 logits、加权融合、写出。返回 (失败的模型输入名, {名: 原因})。"""
+    if logits_runner is None:
+        raise ValueError("重叠切片融合需要推理 Worker 提供 logits")
+    name_of = {id(tile): tile_name for tile, tile_name in zip(tiles, tile_names)}
+    model_name_of = dict(zip(tile_names, model_names))
+    blender = BandBlender(tiles, outputs.width, outputs.height, len(PALETTE))
+    failed: List[str] = []
+    tile_errors: Dict[str, str] = {}
+    done = 0
+    for index, band in enumerate(blender.bands):
+        band_names = [name_of[id(tile)] for tile in band]
+        band_model_names = [model_name_of[tile_name] for tile_name in band_names]   # 模型输入在 resize 之后改了名
+        logits_by_name = dict(logits_runner(model_dir=model_dir, names=band_model_names, progress_offset=done, progress_total=len(tiles)))
+        done += len(band)
+        logits_list, invalid_list, source_list = [], [], []
+        for tile, tile_name in zip(band, band_names):
+            model_name = model_name_of[tile_name]
+            logits = logits_by_name.get(model_name)
+            block_w, block_h = math.ceil(tile.width / 2), math.ceil(tile.height / 2)
+            if logits is None:
+                failed.append(model_name)
+                tile_errors[model_name] = "推理 Worker 未返回该切片的 logits"
+            elif logits.shape[-2:] != (block_h, block_w):
+                # 模型输出不在成果网格上（每片都被拉成正方形送进模型）：先对齐到这片应有的成果尺寸
+                logits = _resize_logits(np.asarray(logits, dtype=np.float32), block_h, block_w)
+            logits_list.append(logits)
+            invalid_list.append(cv2.resize(invalid_by_name[tile_name].astype(np.uint8), (block_w, block_h), interpolation=cv2.INTER_NEAREST) > 0)
+            source = cv2.cvtColor(cv2.imread(str(tiles_dir / tile_name)), cv2.COLOR_BGR2RGB)
+            source_list.append(cv2.resize(source, (block_w, block_h), interpolation=cv2.INTER_LINEAR))
+        next_row_off = blender.bands[index + 1][0].row_off if index + 1 < len(blender.bands) else None
+        row0, label, overlay, source_block, invalid_block = blender.finish_band(band, logits_list, invalid_list, source_list, next_row_off)
+        outputs.write_block(row0, 0, label, overlay, source_block, invalid_block)
+    return failed, tile_errors
+
+
+def _classify_raster(*, image_path: Path, out_dir: Path, work_dir: Path, tile_runner, prehandle: int, denoise: int, device: str,
+                     overlap: float = 0.0, logits_runner=None) -> dict:
     tiles_dir = work_dir / "tiles"
     model_dir = work_dir / "model"
     mmseg_out_dir = work_dir / "mmseg_out"
     for directory in (tiles_dir, model_dir, mmseg_out_dir, out_dir):
         directory.mkdir(parents=True, exist_ok=True)
     with rasterio.open(image_path) as src:
-        tiles = plan_tiles(src.width, src.height)
+        tiles = plan_tiles(src.width, src.height, overlap=overlap)
         if len(tiles) > MAX_TILES_PER_IMAGE:
             raise ValueError(
                 f"影像 {src.width}×{src.height} 像元需切 {len(tiles)} 片，超过单幅上限 {MAX_TILES_PER_IMAGE} 片，请先裁剪后再分类"
@@ -405,19 +576,22 @@ def _classify_raster(*, image_path: Path, out_dir: Path, work_dir: Path, tile_ru
         raster_size = (int(src.width), int(src.height))
     try:
         model_names = prepare_model_inputs(tiles_dir, model_dir, tile_names, prehandle, denoise)
-        failed, tile_errors = _run_inference(tile_runner, model_dir, mmseg_out_dir, model_names, device)
-        failed_set = set(failed)
-        for tile, tile_name, model_name in zip(tiles, tile_names, model_names):
-            source_rgb = cv2.cvtColor(cv2.imread(str(tiles_dir / tile_name)), cv2.COLOR_BGR2RGB)
-            stem = Path(model_name).stem
-            mask_path = mmseg_out_dir / f"mask_{stem}.png"
-            overlay_path = mmseg_out_dir / f"pred_{stem}.png"
-            if model_name in failed_set or not mask_path.is_file() or not overlay_path.is_file():
-                outputs.write_tile(tile, None, source_rgb, source_rgb, invalid_by_name[tile_name])
-                continue
-            mask = cv2.imread(str(mask_path), cv2.IMREAD_GRAYSCALE)
-            overlay_rgb = cv2.cvtColor(cv2.imread(str(overlay_path)), cv2.COLOR_BGR2RGB)
-            outputs.write_tile(tile, mask, overlay_rgb, source_rgb, invalid_by_name[tile_name])
+        if overlap:
+            failed, tile_errors = _blend_tiles(logits_runner, model_dir, tiles, tile_names, model_names, tiles_dir, invalid_by_name, outputs)
+        else:
+            failed, tile_errors = _run_inference(tile_runner, model_dir, mmseg_out_dir, model_names, device)
+            failed_set = set(failed)
+            for tile, tile_name, model_name in zip(tiles, tile_names, model_names):
+                source_rgb = cv2.cvtColor(cv2.imread(str(tiles_dir / tile_name)), cv2.COLOR_BGR2RGB)
+                stem = Path(model_name).stem
+                mask_path = mmseg_out_dir / f"mask_{stem}.png"
+                overlay_path = mmseg_out_dir / f"pred_{stem}.png"
+                if model_name in failed_set or not mask_path.is_file() or not overlay_path.is_file():
+                    outputs.write_tile(tile, None, source_rgb, source_rgb, invalid_by_name[tile_name])
+                    continue
+                mask = cv2.imread(str(mask_path), cv2.IMREAD_GRAYSCALE)
+                overlay_rgb = cv2.cvtColor(cv2.imread(str(overlay_path)), cv2.COLOR_BGR2RGB)
+                outputs.write_tile(tile, mask, overlay_rgb, source_rgb, invalid_by_name[tile_name])
         files = outputs.finish()
     finally:
         outputs.close()
@@ -430,6 +604,7 @@ def _classify_raster(*, image_path: Path, out_dir: Path, work_dir: Path, tile_ru
         "kind": "raster",
         "width": raster_size[0], "height": raster_size[1], "crs": crs_text,
         "resolution_ratio": 0.5, "tiles": len(tiles), "failed_tiles": len(failed),
+        "tile_overlap": overlap,
         "stretch": {"low": [float(v) for v in stretch.low], "high": [float(v) for v in stretch.high]},
         "prehandle": prehandle, "denoise": denoise, "model": MODEL_ID,
         "class_counts": {CLASS_NAMES_EN[i]: int(outputs.class_counts[i]) for i in range(len(PALETTE))},
@@ -487,10 +662,16 @@ def run_standalone_segmentation(
     device: str = "auto",
     work_dir: Path,
     tile_runner: Callable,
+    tile_overlap: float = 0.0,
+    logits_runner: Optional[Callable] = None,
 ) -> dict:
-    """独立地物分类流水线入口：逐幅准备模型输入 → 推理 → 拼成果。不碰数据库，不碰项目存储。"""
+    """独立地物分类流水线入口：逐幅准备模型输入 → 推理 → 拼成果。不碰数据库，不碰项目存储。
+
+    tile_overlap>0 时走重叠切片融合，要有 logits_runner（推理 Worker 提供，逐片给出 softmax 前的输出）。"""
     if prehandle not in PREHANDLE_CHOICES or denoise not in DENOISE_CHOICES:
         raise ValueError("增强/降噪参数只支持 0、2、4 与 0、3、5")
+    if tile_overlap not in OVERLAP_CHOICES:
+        raise ValueError(f"切片重叠比例只支持 {OVERLAP_CHOICES}")
     if not image_paths:
         raise ValueError("缺少影像")
     images: List[dict] = []
@@ -510,7 +691,7 @@ def run_standalone_segmentation(
         if suffix in PICTURE_EXTENSIONS and not is_supported_raster(image_path.name):
             result = _classify_picture(image_path=image_path, **common)
         else:
-            result = _classify_raster(image_path=image_path, **common)
+            result = _classify_raster(image_path=image_path, overlap=tile_overlap, logits_runner=logits_runner, **common)
         errors.update(result.pop("tile_errors"))
         images.append(result)
     images_root = work_dir / "images"

@@ -13,6 +13,7 @@ STANDALONE_JOB_KIND = "standalone_segmentation"   # 解译平台「独立地物�
 MAX_STANDALONE_IMAGES = 20                         # 一次独立分类任务最多处理的图片数
 STANDALONE_PREHANDLE_CHOICES = (0, 2, 4)           # 0 不处理 / 2 CLAHE / 4 锐化
 STANDALONE_DENOISE_CHOICES = (0, 3, 5)             # 0 不处理 / 3 平滑 / 5 滤波
+STANDALONE_OVERLAP_CHOICES = (0.0, 0.125, 0.25)     # 切片重叠比例：0 与此前相同；>0 走 logits 中心加权融合
 _PUBLIC_REQUEST_FIELDS = (
     "project_id",
     "dataset_id",
@@ -28,6 +29,7 @@ _PUBLIC_REQUEST_FIELDS = (
     "display_names",
     "prehandle",
     "denoise",
+    "tile_overlap",
 )
 _PRIVATE_PATH_FIELDS = {
     "file_path",
@@ -165,6 +167,12 @@ def normalize_standalone_request(payload, *, upload_root, output_root):
     denoise = source.get("denoise", 0)
     if prehandle not in STANDALONE_PREHANDLE_CHOICES or denoise not in STANDALONE_DENOISE_CHOICES:
         raise ValueError("增强/降噪参数只支持 0、2、4 与 0、3、5")
+    try:
+        tile_overlap = float(source.get("tile_overlap", 0) or 0)
+    except (TypeError, ValueError):
+        tile_overlap = -1.0
+    if tile_overlap not in STANDALONE_OVERLAP_CHOICES:
+        raise ValueError(f"切片重叠比例只支持 {STANDALONE_OVERLAP_CHOICES}")
     raw_names = source.get("display_names") or []
     if not isinstance(raw_names, list):
         raw_names = []
@@ -181,6 +189,7 @@ def normalize_standalone_request(payload, *, upload_root, output_root):
         "display_names": display_names,
         "prehandle": int(prehandle),
         "denoise": int(denoise),
+        "tile_overlap": tile_overlap,
         "year": str(source.get("year") or ""),
         "requested_device": _normalize_requested_device(source.get("device") or source.get("requested_device")),
         "output_root": str(output_path),

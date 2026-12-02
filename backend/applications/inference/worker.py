@@ -113,7 +113,7 @@ def _default_inference_fn(
     )
 
 
-def _default_standalone_runner(*, payload, work_dir, tile_runner):
+def _default_standalone_runner(*, payload, work_dir, tile_runner, logits_runner=None):
     from applications.inference.standalone import run_standalone_segmentation
 
     return run_standalone_segmentation(
@@ -123,6 +123,8 @@ def _default_standalone_runner(*, payload, work_dir, tile_runner):
         device=payload.get("device") or "auto",
         work_dir=work_dir,
         tile_runner=tile_runner,
+        tile_overlap=float(payload.get("tile_overlap") or 0),
+        logits_runner=logits_runner,
     )
 
 
@@ -311,6 +313,38 @@ class InferenceWorker:
             **kwargs,
         )
 
+    def _logits_runner(self, *, model_dir, names, progress_offset=0, progress_total=None):
+        """独立地物分类的重叠切片融合用：逐片给出 logits（同一个常驻模型、同一套加载与前向）。
+        进度按整幅影像计：每条行带调用一次，progress_offset 是此前已完成的片数。"""
+        from applications.interface.mmseg_segmentation import run_logits_with_model
+
+        total = progress_total if progress_total is not None else len(names)
+        if hasattr(self.job_store, "publish_worker_capability"):
+            self.job_store.publish_worker_capability(self.worker_id, self.resolution)
+        if hasattr(self.job_store, "update_job_progress"):
+            self.job_store.update_job_progress(self.active_job, progress_offset, total)
+
+        def progress_callback(current, _band_total):
+            if hasattr(self.job_store, "update_job_progress"):
+                self.job_store.update_job_progress(self.active_job, progress_offset + current, total)
+            if hasattr(self.job_store, "publish_worker_capability"):
+                self.job_store.publish_worker_capability(self.worker_id, self.resolution)
+
+        def should_cancel():
+            if self.job_deadline is not None and time.monotonic() >= self.job_deadline:
+                raise RuntimeError("INFERENCE_TIMEOUT")
+            if hasattr(self.job_store, "refresh_job"):
+                self.job_store.refresh_job(self.active_job)
+            return bool(self.active_job.cancel_requested)
+
+        return run_logits_with_model(
+            model=self.model,
+            input_dir=str(model_dir),
+            file_names=list(names),
+            should_cancel=should_cancel,
+            progress_callback=progress_callback,
+        )
+
     def _cancel_requested_now(self, job):
         """跨进程读最新取消标志：刷新 ORM 对象后读取（与 should_cancel 同模式）。"""
         if hasattr(self.job_store, "refresh_job"):
@@ -383,7 +417,8 @@ class InferenceWorker:
 
     def _run_pipeline(self, payload, work_dir):
         if _is_standalone_job(payload):
-            return self.standalone_runner(payload=payload, work_dir=work_dir, tile_runner=self._tile_runner)
+            return self.standalone_runner(
+                payload=payload, work_dir=work_dir, tile_runner=self._tile_runner, logits_runner=self._logits_runner)
         is_project_job = payload.get("project_id") not in (None, "")
         return self.pipeline_runner(
             old_tif=Path(payload["old_tif_path"]),
