@@ -48,6 +48,7 @@
 import axios from 'axios';
 import { computed, onMounted, ref } from 'vue';
 import { formatAreaKm2 } from '../utils/areaDisplay.js';
+import { formatLandClass } from '../utils/landClassLabels.js';
 
 const MINER_API_BASE_URL = import.meta.env.VITE_MINER_API_BASE_URL || '';
 
@@ -55,14 +56,15 @@ const overview = ref(null);
 const loading = ref(true);
 const error = ref('');
 
+// 名称取共享的地类映射（颜色是这张面板自己的配色）
 const CLASS_META = [
-  { key: 'grassland', name: '草地', color: '#00b894' },
-  { key: 'forest', name: '林地', color: '#0a8f5b' },
-  { key: 'building', name: '建筑', color: '#ff7675' },
-  { key: 'road', name: '道路', color: '#fdcb6e' },
-  { key: 'bareground', name: '裸地', color: '#e17055' },
-  { key: 'water', name: '水体', color: '#0984e3' },
-];
+  { key: 'grassland', color: '#00b894' },
+  { key: 'forest', color: '#0a8f5b' },
+  { key: 'building', color: '#ff7675' },
+  { key: 'road', color: '#fdcb6e' },
+  { key: 'bareground', color: '#e17055' },
+  { key: 'water', color: '#0984e3' },
+].map((meta) => ({ ...meta, name: formatLandClass(meta.key) }));
 
 const classShareRows = computed(() => {
   const percent = overview.value?.class_area?.percent || {};

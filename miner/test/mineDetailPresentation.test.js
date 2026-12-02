@@ -49,7 +49,7 @@ test('buildOriginalImageryItems normalizes rows and flags missing files as non-d
   assert.equal(items.length, 2);
   assert.equal(items[0].title, '原始影像（2024）');
   assert.equal(items[0].sizeText, '572.0MB');
-  assert.equal(items[0].statusText, '成功(CPU回退)');
+  assert.equal(items[0].statusText, '已完成（CPU 回退）');
   assert.equal(items[0].downloadable, true);
   // 文件缺失仍保留行（溯源要能看到用过哪个输入），但不可下载
   assert.equal(items[1].title, '原始影像（未知年份）');
