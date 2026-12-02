@@ -929,6 +929,51 @@ class TestProjectReadModels(unittest.TestCase):
         )
         self._assert_no_physical_path_keys(body)
 
+    def test_assets_lists_index_source_workbooks_and_marks_superseded_ones(self):
+        # 指数来源表（project_dataset.dataset_kind = mine_indices）要出现在资产清单里；
+        # 同一指数类型有多份时只有最新登记的是现行，旧的标为已取代（2026-07 旧迁移行没有配置，类型从文件名认）
+        self._seed_project(lifecycle_status="active", remark="指数来源表资产样例。", latest_activity_at="2026-12-02T13:11:18Z")
+        sources_dir = self.storage_root / "projects" / str(self.PROJECT_ID) / "outputs" / "index_sources"
+        sources_dir.mkdir(parents=True, exist_ok=True)
+        (sources_dir / "NDVI_2year.xlsx").touch()
+        (sources_dir / "NDVI_2year-a718d6d9.xlsx").touch()
+        periods = ["2017–2018", "2019–2020", "2021–2022", "2023–2024", "2025"]
+        rows = [
+            (901, "NDVI_2year.xlsx", "{}", "2026-07-19T08:15:43Z"),
+            (902, "NDVI_2year-a718d6d9.xlsx", {"index_type": "ndvi", "periods": periods, "mine_count": 565}, "2026-12-02T13:10:59Z"),
+            (903, "NDSI_by_fid_2year_avg-0e9de9df.xlsx", {"index_type": "ndsi", "periods": periods, "mine_count": 565}, "2026-12-02T13:11:18Z"),
+        ]
+        db.session.add_all([
+            ProjectDataset(
+                id=identifier, project_id=self.PROJECT_ID, dataset_kind="mine_indices", display_name=display,
+                file_path=f"projects/{self.PROJECT_ID}/outputs/index_sources/{display}", source_format="xlsx",
+                slice_config_json=json.dumps(config) if isinstance(config, dict) else config,
+                create_time=self._timestamp(created), update_time=self._timestamp(created),
+            )
+            for identifier, display, config, created in rows
+        ])
+        db.session.commit()
+
+        response = self.client.get(f"/api/projects/{self.PROJECT_ID}/assets")
+
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        items = {item["id"]: item for item in self.json_body(response)["data"]["items"] if item["asset_type"] == "index_source"}
+        self.assertEqual(sorted(items), ["index_source:901", "index_source:902", "index_source:903"])
+        self.assertEqual(items["index_source:901"]["status"], "superseded", "同类型有了新来源，旧表标为已取代")
+        self.assertEqual(items["index_source:902"]["status"], "ready")
+        self.assertEqual(items["index_source:903"]["status"], "registered", "登记了但文件不在：不算可用")
+        self.assertEqual(items["index_source:901"]["name"], "NDVI 指数来源表 · NDVI_2year.xlsx")
+        self.assertIsNone(items["index_source:901"]["temporal"], "旧迁移行没有周期信息")
+        self.assertEqual(items["index_source:902"]["temporal"]["start"], "2017-01-01")
+        self.assertEqual(items["index_source:902"]["temporal"]["end"], "2025-12-31")
+        self.assertEqual(items["index_source:903"]["format"], "xlsx")
+        # 按类型筛选可用；旧表文件与登记行都还在（只是展示上标为已取代）
+        filtered = self.client.get(f"/api/projects/{self.PROJECT_ID}/assets?type=index_source")
+        self.assertEqual(filtered.status_code, 200, filtered.get_data(as_text=True))
+        self.assertEqual(self.json_body(filtered)["data"]["count"], 3)
+        self.assertTrue((sources_dir / "NDVI_2year.xlsx").is_file())
+        self.assertEqual(ProjectDataset.query.filter_by(project_id=self.PROJECT_ID, dataset_kind="mine_indices").count(), 3)
+
     def test_assets_filters_by_type_status_and_combination(self):
         self._seed_assets_read_model_sources()
 

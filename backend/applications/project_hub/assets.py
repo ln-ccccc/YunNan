@@ -1,5 +1,6 @@
 import json
 import math
+import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timezone
 from pathlib import Path
@@ -27,6 +28,7 @@ VALID_ASSET_TYPES = (
     "mine_boundary",
     "basemap",
     "imagery",
+    "index_source",
     "inference_result",
     "vector_revision",
     "report",
@@ -257,6 +259,58 @@ def _probe_dataset_paths(storage_root, datasets):
         return dict(pool.map(probe, datasets))
 
 
+def _dataset_config(dataset):
+    try:
+        payload = json.loads(dataset.slice_config_json or "{}")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+# 指数来源表的指数类型：新登记行在 slice_config_json.index_type 里；
+# 2026-07 旧迁移的登记行没有配置（{}），只能从文件名前缀认
+_INDEX_TYPE_PREFIXES = ("ndvi", "ndbi", "ndwi", "ndsi")
+
+
+def _index_source_type(dataset):
+    config = _dataset_config(dataset)
+    value = str(config.get("index_type") or "").strip().lower()
+    if value:
+        return value
+    stem = Path(str(dataset.file_path or "")).name.lower()
+    return next((prefix for prefix in _INDEX_TYPE_PREFIXES if stem.startswith(prefix)), "")
+
+
+def _index_source_period(config):
+    """统计周期（"2017–2018"、"2025"）折成起止年份，放进资产条目的时间范围。"""
+    years = []
+    for period in config.get("periods") or []:
+        found = re.findall(r"\d{4}", str(period))
+        years.extend(int(text) for text in found)
+    if not years:
+        return None
+    return _temporal_metadata(min(years), max(years))
+
+
+def _superseded_index_source_ids(datasets):
+    """同一指数类型登记了多份来源表时，只有最新登记的那份是现行来源，其余在资产清单里标为已取代。
+    只影响展示：旧表文件与登记行都不动（追溯要用）。"""
+    latest = {}
+    for dataset in datasets:
+        if str(dataset.dataset_kind or "").strip().lower() != "mine_indices":
+            continue
+        index_type = _index_source_type(dataset)
+        current = latest.get(index_type)
+        if current is None or ((dataset.create_time, dataset.id) > (current.create_time, current.id)):
+            latest[index_type] = dataset
+    return {
+        dataset.id
+        for dataset in datasets
+        if str(dataset.dataset_kind or "").strip().lower() == "mine_indices"
+        and latest.get(_index_source_type(dataset)) is not dataset
+    }
+
+
 def _configured_result_id(dataset):
     try:
         payload = json.loads(dataset.slice_config_json or "{}")
@@ -288,11 +342,34 @@ def imagery_has_supported_format(kind, source_format, file_path):
     )
 
 
-def _dataset_asset(dataset, path_probe, result_ids, result_identities):
+def _dataset_asset(dataset, path_probe, result_ids, result_identities, superseded_index_ids=frozenset()):
     dataset_kind = str(dataset.dataset_kind or "").strip().lower()
     source_format = _public_format(dataset.source_format)
     is_file, is_dir = path_probe
     temporal = _temporal_metadata(dataset.year_start, dataset.year_end)
+
+    if dataset_kind == "mine_indices":
+        config = _dataset_config(dataset)
+        index_type = _index_source_type(dataset).upper()
+        file_name = Path(str(dataset.file_path or "")).name
+        if dataset.id in superseded_index_ids:
+            asset_status = "superseded"
+        else:
+            asset_status = "ready" if is_file else "registered"
+        return _asset(
+            asset_id=f"index_source:{dataset.id}",
+            source_type="dataset",
+            source_id=dataset.id,
+            asset_type="index_source",
+            name=_public_name(f"{index_type} 指数来源表 · {file_name}", f"指数来源表 {dataset.id}"),
+            asset_format=source_format,
+            asset_status=asset_status,
+            version=1,
+            created_at=dataset.create_time,
+            updated_at=dataset.update_time,
+            temporal=_index_source_period(config) or temporal,
+            provenance_source="index_source_registration",
+        )
 
     if dataset_kind == "imagery":
         is_ready = is_file and imagery_has_supported_format(dataset_kind, source_format, dataset.file_path)
@@ -474,8 +551,11 @@ def list_project_assets(project, asset_type=None, status=None):
     datasets = ProjectDataset.query.filter_by(project_id=project_id).all()
     path_probes = _probe_dataset_paths(storage_root, datasets)
     imagery_parents = _imagery_parent_index(datasets)
+    superseded_index_ids = _superseded_index_source_ids(datasets)
     for dataset in datasets:
-        asset = _dataset_asset(dataset, path_probes[dataset.id], result_ids, result_identities)
+        asset = _dataset_asset(
+            dataset, path_probes[dataset.id], result_ids, result_identities, superseded_index_ids
+        )
         if asset is not None:
             assets.append(asset)
 
