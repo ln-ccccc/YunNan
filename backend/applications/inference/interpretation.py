@@ -8,6 +8,7 @@ from flask import current_app
 from applications.inference.jobs import create_job, normalize_job_request
 from applications.inference.routing import resolve_interpretation_scope
 from applications.project_hub.spatial_storage import get_storage_root, resolve_storage_path
+from applications.project_hub.worker_output_access import ensure_worker_writable_output_dirs
 
 
 def resolve_uploaded_tiff(value):
@@ -86,6 +87,9 @@ def prepare_geoview_interpretation(payload):
     storage_root = get_storage_root()
     project_root = resolve_storage_path(storage_root, Path("projects") / str(project_id))
     project_input = _publish_project_input(project_id, tif_path, year)
+    # Worker 以非 root 运行，发布成果时要写 outputs 下的几个目录；成熟项目里那些目录是 root 属主的
+    # （2026-12-03 生产实测：项目 10 的任务全部 PUBLISH_DIR_NOT_WRITABLE）。与 Miner 的建任务路径同样先放开
+    ensure_worker_writable_output_dirs(project_root, scope["matched_fids"])
     output_root = project_root / "outputs" / "inference"
     normalized = normalize_job_request(
         {
