@@ -21,8 +21,12 @@
     python deploy/release_tool.py render-check <发布目录> [--config-override 文件] [--env-file 文件]
     python deploy/release_tool.py verify       <发布目录> [--project yunnan] [--skip 服务,...] [--env-file 文件]
     python deploy/release_tool.py rehearsal-config <发布目录> <输出文件>            演练用的 config.yaml
+    python deploy/release_tool.py tests run|check|show <发布目录> [--env-file 文件]
+                                                     发布门禁的测试记录：Worker 路径导入 + 对发布目录的后端全量回归
+                                                     （run 要起容器、跑约 15 分钟，通常经 deploy/release_tests.sh 调用）
 
-所有子命令都只读，只有 placeholders 建空目录和空文件、manifest 写 RELEASE.json、pin 改环境文件里点名的两个键。
+所有子命令都只读，只有 placeholders 建空目录和空文件、manifest 写 RELEASE.json、pin 改环境文件里点名的两个键、
+tests run 在发布根目录下写 .tests/<发布目录名>.json 与日志。
 容器名约定与 docker-compose.prod.yml 一致：<项目名>-<服务名>。
 """
 import argparse
@@ -31,8 +35,10 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -153,6 +159,23 @@ REHEARSAL_PORTS = (
 # GeoView 新构建的标志串：编辑期校验走这个接口，旧构建里没有
 GEOVIEW_MARKER = "geometry/validate"
 HTTP_TIMEOUT = 10
+# 发布门禁的测试记录（2026-12-02 的教训）：8741e72 的后端全量测试在开发树里全绿，发布后生产上每次项目推理都在
+# 发布成果阶段失败——单元测试跑在带全量依赖的运行镜像里，而发布成果的代码运行在没有 openpyxl 的推理 Worker 镜像里；
+# 事后排查时回归脚本还曾因挂载参数写错，在容器里测了镜像自带的旧代码（"12 个用例全绿"）。所以切换前要有这份记录：
+#   Worker 路径导入  backend/test_worker_path_imports.py 在实际的推理 Worker 镜像里、只读挂这份发布的代码原样跑一遍
+#   后端全量回归    按清单里的提交导出一份可写的副本（发布目录只读、又不含仓库级的 tests/fixtures），指纹与发布目录
+#                  逐路径一致之后，在实际的运行镜像里跑 backend/test_*.py，记下真实退出码、通过数与测试文件数
+# 记录放在发布根目录下（仓库之外），绑定提交与两个镜像的编号：镜像重建过、发布目录被动过，记录即作废。
+TESTS_RECORD_FORMAT = 1
+WORKER_IMPORT_TEST = "test_worker_path_imports"
+TESTS_TIMEOUT = 3600              # 后端全量回归的上限（秒）；本机实测 13–17 分钟
+TESTS_LOG_NAME = "pytest.txt"
+# 运行镜像里回归要的环境变量（与历次回归脚本一致）：GDAL/PROJ 的数据目录、不写字节码
+TESTS_ENV = ("PROJ_LIB=/opt/conda/envs/MMSeg310/share/proj", "GDAL_DATA=/opt/conda/envs/MMSeg310/share/gdal",
+             "PROJ_DATA=/opt/conda/envs/MMSeg310/share/proj", "PYTHONDONTWRITEBYTECODE=1", "PYTHONIOENCODING=utf-8")
+SUMMARY_ITEM = re.compile(r"(\d+) (passed|failed|errors?|skipped|xfailed|xpassed|deselected)\b")
+SUMMARY_LINE = re.compile(r"\bin \d+(?:\.\d+)?s\b")
+WORKER_STATE_STALE_SECONDS = 90   # 与 serialize_worker_capability 判"过期"的口径一致
 
 
 # ---------- 通用 ----------
@@ -177,6 +200,11 @@ def run(arguments, stdin=None, timeout=EXECUTE_TIMEOUT):
 
 def text(process):
     return process.stdout.decode("utf-8", "replace").strip()
+
+
+def process_output(process):
+    """一次调用的 stdout 加 stderr：unittest 把结果写到 stderr，pip 的报错也在 stderr。"""
+    return ((process.stdout or b"") + (process.stderr or b"")).decode("utf-8", "replace").strip()
 
 
 def parse_time(value):
@@ -891,6 +919,244 @@ def cmd_render_check(args):
     return 1 if problems else 0
 
 
+# ---------- 发布门禁：测试记录 ----------
+
+def pytest_summary(log_text):
+    """从 pytest 的输出里取汇总行与真实退出码。`-q` 的汇总行长这样：
+    3317 passed, 54 skipped, 120 warnings, 2105 subtests passed in 796.32s (0:13:16)
+    取不到的项是 None，由调用方决定算不算通过。"""
+    counts = {}
+    for line in log_text.splitlines():
+        if SUMMARY_LINE.search(line):
+            found = SUMMARY_ITEM.findall(line)
+            if found:
+                counts = {label: int(number) for number, label in found}
+    exits = re.findall(r"^pytest exit=(\d+)\s*$", log_text, re.MULTILINE)
+    files = re.findall(r"^test files: (\d+)\s*$", log_text, re.MULTILINE)
+    return {"exit_code": int(exits[-1]) if exits else None,
+            "test_files": int(files[-1]) if files else None,
+            "passed": counts.get("passed", 0),
+            "failed": counts.get("failed", 0),
+            "errors": counts.get("errors", counts.get("error", 0)),
+            "skipped": counts.get("skipped", 0)}
+
+
+def image_ids_now(images):
+    """清单里记的每个镜像引用现在解析到的镜像编号；本机找不到的是 None。"""
+    current = {}
+    for key, record in images.items():
+        process = docker("image", "inspect", record["reference"], "--format", "{{.Id}}")
+        current[key] = text(process) if process.returncode == 0 else None
+    return current
+
+
+def tests_record_path(release, name):
+    return Path(release).resolve().parent / ".tests" / (name + ".json")
+
+
+def load_tests_record(release):
+    manifest = load_manifest(release)
+    path = tests_record_path(release, manifest["name"])
+    return manifest, (json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None)
+
+
+def tests_problems(manifest, record, current):
+    """这份测试记录能不能作为这份发布目录的放行依据。current 是 image_ids_now 的结果。"""
+    if record is None:
+        return ["没有这份发布目录的测试记录"]
+    if record.get("format") != TESTS_RECORD_FORMAT:
+        return ["测试记录的格式版本不对：%r" % (record.get("format"),)]
+    problems = []
+    if record.get("commit") != manifest["commit"]:
+        problems.append("测试记录对应提交 %s，这份发布目录是 %s" % (str(record.get("commit"))[:7], manifest["commit_short"]))
+    for key in ("app", "inference"):
+        expected = manifest["images"].get(key, {}).get("id")
+        recorded = (record.get("images") or {}).get(key)
+        if expected and recorded != expected:
+            problems.append("测试用的 %s 镜像（%s）与清单记的（%s）不是同一个" % (
+                key, str(recorded)[:19], expected[:19]))
+        if current.get(key) and recorded != current[key]:
+            problems.append("%s 镜像 %s 现在解析到另一个镜像（%s），测试记录作废" % (
+                key, manifest["images"][key]["reference"], current[key][:19]))
+    if not record.get("passed"):
+        problems.append("测试没有全部通过：Worker 路径导入退出码 %s；后端回归 %s" % (
+            (record.get("worker_import") or {}).get("exit_code"),
+            json.dumps(record.get("backend_tests") or {}, ensure_ascii=False)))
+    return problems
+
+
+def export_commit(repo, commit, trees, scratch):
+    """把一个提交完整导出到 scratch（git archive 整个提交，不只是发布路径），返回副本里与清单指纹不一致的代码路径；
+    空表就是逐路径一致。导不出、解不开直接退出。"""
+    archive = run(["git", "-C", str(repo), "archive", "--format=tar", commit], timeout=600)
+    if archive.returncode != 0:
+        sys.exit("git archive %s 失败（提交不在这个仓库里？%s）：%s" % (commit[:7], repo, text(archive)[-300:]))
+    # -f - 必须写明：Windows 自带的 tar 不把标准输入当归档，缺省会去开磁带机 \\.\tape0
+    extract = run(["tar", "-x", "-f", "-", "-C", str(scratch)], stdin=archive.stdout, timeout=600)
+    if extract.returncode != 0:
+        sys.exit("解压导出的提交失败：%s" % extract.stderr.decode("utf-8", "replace").strip()[-300:])
+    different = []
+    for relative, record in trees.items():
+        try:
+            current = tree_hash.tree_fingerprint(str(scratch), relative, frozenset(EXCLUDED))
+        except (OSError, ValueError) as error:
+            different.append("%s（%s）" % (relative, error))
+            continue
+        if current != record:
+            different.append(relative)
+    return different
+
+
+def cmd_tests(args):
+    release = Path(args.release).resolve()
+    manifest, record = load_tests_record(release)
+    if args.action in ("check", "show"):
+        problems = release_problems(release, asset_root_of(args))
+        problems += tests_problems(manifest, record, image_ids_now(manifest["images"]))
+        if args.action == "show":
+            print(json.dumps(record, ensure_ascii=False, indent=1))
+        for problem in problems:
+            print("不符: " + problem)
+        if problems:
+            if record is None:
+                print('先跑 deploy/release_tests.sh "%s"（约 15 分钟），通过后再切换。' % release.as_posix())
+            return 1
+        tests = record["backend_tests"]
+        print("测试记录有效：%s，后端回归 %d 通过 / %d 跳过（%d 个测试文件，退出码 %s），Worker 路径导入通过，镜像与清单一致" % (
+            manifest["name"], tests.get("passed", 0), tests.get("skipped", 0), tests.get("test_files") or 0, tests.get("exit_code")))
+        return 0
+
+    # ---- run：对这份发布目录跑两项检查并写记录 ----
+    problems = release_problems(release, asset_root_of(args))
+    if problems:
+        sys.exit("发布目录自身就不完好，不测：\n  " + "\n  ".join(problems))
+    if not (release / "backend" / (WORKER_IMPORT_TEST + ".py")).is_file():
+        sys.exit("这份发布里没有 backend/%s.py，做不了 Worker 路径导入检查" % WORKER_IMPORT_TEST)
+    recorded = manifest["images"]
+    if not all(recorded.get(key, {}).get("id") for key in ("app", "inference")):
+        sys.exit("清单里没记全运行镜像与推理 Worker 镜像的编号，先重新生成发布目录")
+    current = image_ids_now(recorded)
+    changed = [key for key in ("app", "inference") if current.get(key) != recorded[key]["id"]]
+    if changed:
+        sys.exit("镜像编号与清单不一致（%s）：清单生成之后镜像被重建过，先重新生成发布目录" % "、".join(changed))
+    expected = expected_sources(release_path(release), args)
+    log_dir = Path(args.log_dir).resolve() if args.log_dir else tests_record_path(release, manifest["name"]).parent / "logs"
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_path = log_dir / (manifest["name"] + ".txt")
+    if log_path.exists():
+        log_path.unlink()     # 只认这一次的输出，别把上一次的"退出码 0"读回来
+
+    print("[1/2] Worker 路径导入：backend/%s.py 在推理 Worker 镜像 %s 里，挂这份发布的代码（只读）" % (
+        WORKER_IMPORT_TEST, recorded["inference"]["reference"]))
+    worker_arguments = ["run", "--rm", "--memory", "2g", "--workdir", "/app/backend", "--entrypoint", "python",
+                        "--env", "PYTHONDONTWRITEBYTECODE=1", "--env", "PYTHONIOENCODING=utf-8"]
+    for target, relative, _ in BACKEND_CODE:      # 与生产 Worker 相同的那组挂载
+        worker_arguments += ["--volume", "%s:%s:ro" % (expected[relative], target)]
+    worker_arguments += [recorded["inference"]["id"], "-B", "-m", "unittest", WORKER_IMPORT_TEST]
+    worker = docker(*worker_arguments, timeout=600)
+    print(process_output(worker)[-600:] or "（没有输出）")
+
+    name = "yunnan-release-tests-" + manifest["commit_short"]
+    existing = docker("inspect", "--format", "{{.State.Running}}", name)
+    if existing.returncode == 0:
+        if text(existing) == "true":
+            sys.exit("已有一个同名的回归容器 %s 在跑，等它结束或先处理它" % name)
+        docker("rm", name)
+    # 发布目录本身当不了测试环境：只读（测试要往仓库根目录写临时文件），也不含仓库级的 tests/fixtures
+    # （2026-12-02 第一次试跑：只读挂发布目录，125 个用例因此失败）。所以按清单里的提交导出一份可写的
+    # 临时副本——整个提交，不只是发布路径——并用指纹证明副本里的代码与发布目录逐路径一致：测的就是要发布的那份。
+    repo = Path(args.repo).resolve() if args.repo else Path(__file__).resolve().parent.parent
+    scratch_parent = tests_record_path(release, manifest["name"]).parent
+    scratch_parent.mkdir(parents=True, exist_ok=True)
+    scratch = Path(tempfile.mkdtemp(prefix="scratch-" + manifest["name"] + "-", dir=scratch_parent))
+    try:
+        different = export_commit(repo, manifest["commit"], manifest["trees"], scratch)
+        if different:
+            sys.exit("按提交 %s 导出的代码与发布目录对不上：%s。发布目录不是从这个提交生成的，或生成之后被动过。" % (
+                manifest["commit_short"], "、".join(different)))
+        print("[2/2] 后端全量回归：按提交 %s 导出的副本（%d 个代码路径指纹与发布目录一致），在运行镜像 %s 里跑 backend/test_*.py"
+              "（本机约 15 分钟；日志 %s）" % (manifest["commit_short"], len(manifest["trees"]), recorded["app"]["reference"], log_path.as_posix()))
+        log_name = log_path.name
+        script = (
+            "pip install -q pytest > /logs/pip-pytest.log 2>&1 || { echo 'pytest 安装失败（见 pip-pytest.log）' > /logs/%(log)s; exit 3; }; "
+            "echo \"test files: $(ls test_*.py | wc -l)\" > /logs/%(log)s; "
+            "python -m pytest test_*.py -q -p no:cacheprovider -W ignore::DeprecationWarning >> /logs/%(log)s 2>&1; "
+            "code=$?; echo \"pytest exit=$code\" >> /logs/%(log)s; tail -3 /logs/%(log)s; exit $code" % {"log": log_name})
+        regress_arguments = ["run", "--rm", "--name", name, "--workdir", "/app/backend", "--entrypoint", "sh"]
+        for item in TESTS_ENV:
+            regress_arguments += ["--env", item]
+        regress_arguments += ["--volume", "%s:/app" % scratch.as_posix(), "--volume", "%s:/logs" % log_dir.as_posix()]
+        for relative in ASSET_PATHS:      # 权重不入库，副本里没有：把真实资产从资产目录只读盖上去
+            regress_arguments += ["--volume", "%s:/app/%s:ro" % (expected[relative], relative)]
+        regress = docker(*regress_arguments, recorded["app"]["id"], "-c", script, timeout=TESTS_TIMEOUT)
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    log_text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
+    summary = pytest_summary(log_text)
+    if regress.returncode == 124:
+        summary["timed_out"] = True
+    too_few = summary["passed"] < args.min_passed or (summary["test_files"] or 0) < args.min_files
+    passed = (worker.returncode == 0 and summary["exit_code"] == 0 and summary["failed"] == 0
+              and summary["errors"] == 0 and not too_few and not summary.get("timed_out"))
+    record = {
+        "format": TESTS_RECORD_FORMAT,
+        "release": manifest["name"],
+        "commit": manifest["commit"],
+        "created_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "images": {key: recorded[key]["id"] for key in ("app", "inference")},
+        "worker_import": {"test": WORKER_IMPORT_TEST, "exit_code": worker.returncode,
+                          "output_tail": process_output(worker)[-600:]},
+        "backend_tests": dict(summary, container=name, log=log_path.as_posix()),
+        "min_passed": args.min_passed,
+        "min_files": args.min_files,
+        "passed": bool(passed),
+    }
+    path = tests_record_path(release, manifest["name"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(record, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+    print("后端回归：测试文件 %s，%s 通过，%s 失败，%s 错误，%s 跳过，退出码 %s%s" % (
+        summary["test_files"], summary["passed"], summary["failed"], summary["errors"], summary["skipped"],
+        summary["exit_code"], "（超时）" if summary.get("timed_out") else ""))
+    if too_few:
+        print("数量低于下限（通过 ≥ %d，测试文件 ≥ %d）：多半是挂错了目录，测的不是这份发布。" % (args.min_passed, args.min_files))
+    print(("测试记录已写入并通过：%s" if passed else "测试没有通过，不能切换：%s") % path.as_posix())
+    return 0 if passed else 1
+
+
+def worker_import_check(release, container):
+    """在运行中的推理 Worker 容器里导入 Worker 路径上的模块（它自己的镜像、它正挂着的代码）。
+    返回 (通过没有, 说明)。这个发布早于这项检查时返回 (None, 提示)。"""
+    if not (Path(release) / "backend" / (WORKER_IMPORT_TEST + ".py")).is_file():
+        return None, "这个发布早于 Worker 路径导入检查"
+    process = docker("exec", "-w", "/app/backend", "-e", "PYTHONDONTWRITEBYTECODE=1", "-e", "PYTHONIOENCODING=utf-8",
+                     container, "python", "-B", "-m", "unittest", WORKER_IMPORT_TEST, timeout=600)
+    detail = process_output(process)
+    return process.returncode == 0, detail[-500:]
+
+
+def worker_capability(project, container):
+    """运行中的推理 Worker 自己那一行能力心跳：(设备, 几秒前更新, 正在运行的任务数)；查不到返回 None。
+    心跳只在模型加载成功之后才开始、每 30 秒一次；CPU 回退下单个切片可达分钟级，期间靠运行中的任务兜底
+    （与 worker_healthcheck.py 的口径一致，但那里取的是任意 worker 的最新一行，这里按容器的主机名取它自己的）。"""
+    process = docker("inspect", "--format", "{{.Config.Hostname}}", container)
+    hostname = re.sub(r"[^A-Za-z0-9_-]", "", text(process))
+    if process.returncode != 0 or not hostname:
+        return None
+    sql = ("SELECT effective_device, UNIX_TIMESTAMP(NOW()) - UNIX_TIMESTAMP(update_time), "
+           "(SELECT COUNT(*) FROM inference_jobs WHERE status = 'running') "
+           "FROM inference_worker_states WHERE worker_id LIKE '%s:%%' ORDER BY update_time DESC LIMIT 1;" % hostname)
+    command = DOCKER + ["exec", "-i", "%s-mysql" % project, "sh", "-c",
+                        'MYSQL_PWD="$MYSQL_PASSWORD" exec mysql -u"$MYSQL_USER" -N -B "$MYSQL_DATABASE"']
+    try:
+        process = subprocess.run(command, input=sql.encode("utf-8"), capture_output=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        process = subprocess.CompletedProcess(command, 124, b"", b"timeout")
+    values = text(process).split("\t")
+    if process.returncode != 0 or len(values) != 3 or not values[1].lstrip("-").isdigit() or not values[2].isdigit():
+        return None
+    return {"device": values[0], "age": int(values[1]), "running": int(values[2])}
+
+
 def release_capabilities(release):
     """这个发布自带哪些能力：(后端有没有几何接口, GeoView 是不是走后端校验)。按发布目录自己的源码判断，
     所以对回滚到的旧发布同样成立——它本来就没有这些，运行时也应当没有。"""
@@ -988,6 +1254,16 @@ def cmd_verify(args):
             record(not different, "%s 容器内代码指纹" % service,
                    "与清单不同: %s" % "、".join(different) if different else "%d 个路径与清单一致" % len(relatives))
 
+        if service == "inference-worker":
+            # 发布成果的代码运行在推理 Worker 镜像里，那里没有 openpyxl 这类只属于 Web 端的包（2026-12-02 的事故）：
+            # 在它自己的容器里、用它正挂着的代码把 Worker 路径上的模块导入一遍
+            imported, detail = worker_import_check(release, container)
+            if imported is None:
+                print("[跳过] inference-worker 路径模块导入 —— %s" % detail)
+            else:
+                record(imported, "inference-worker 路径模块在 Worker 镜像里可导入",
+                       "" if imported else (detail or "docker exec 失败"))
+
         asset_paths = [relative for _, relative, _ in mounts if relative in recorded_assets]
         if asset_paths:
             process = docker("exec", "-i", container, "python", "-", "--stat", "/app", *asset_paths, stdin=fingerprint_script)
@@ -1017,6 +1293,17 @@ def cmd_verify(args):
             record(state["Image"] == manifest["images"][image_key]["id"], "%s 镜像" % service,
                    "" if state["Image"] == manifest["images"][image_key]["id"] else "运行的是 %s，清单记的是 %s" % (
                        state["Image"][:19], manifest["images"][image_key]["id"][:19]))
+
+    # ---- 推理 Worker 的能力心跳：模型加载成功之后才开始，每 30 秒一次；容器健康不等于模型已就绪 ----
+    if "inference-worker" not in skipped:
+        capability = worker_capability(args.project, "%s-inference-worker" % args.project)
+        if capability is None:
+            record(False, "推理 Worker 能力心跳", "查不到这个 Worker 自己的心跳（数据库里没有它的记录，或查询失败）")
+        else:
+            fresh = capability["age"] <= WORKER_STATE_STALE_SECONDS
+            record((fresh or capability["running"] > 0) and bool(capability["device"]), "推理 Worker 能力心跳",
+                   "设备 %s，%d 秒前更新%s" % (capability["device"] or "未报告", capability["age"],
+                                         "" if fresh else "；有 %d 个任务在跑，按运行中的任务兜底" % capability["running"]))
 
     # ---- 接口 ----
     status, _ = http(args.backend_url + "/api/health")
@@ -1162,6 +1449,17 @@ def main(argv):
     verify.add_argument("--miner-api-url", default=os.environ.get("VERIFY_MINER_API_URL", "http://127.0.0.1:8000"))
     verify.add_argument("--miner-web-url", default=os.environ.get("VERIFY_MINER_WEB_URL", "http://127.0.0.1:4000"))
     verify.set_defaults(handler=cmd_verify)
+
+    tests = commands.add_parser("tests", help="发布门禁的测试记录：run 跑并记录（约 15 分钟），check 核对记录能否放行，show 打印")
+    tests.add_argument("action", choices=["run", "check", "show"])
+    tests.add_argument("release")
+    tests.add_argument("--env-file", help="compose 用的环境文件，从中读 YUNNAN_ASSET_ROOT（默认 .env）")
+    tests.add_argument("--asset-root", help="运行时资产所在的目录")
+    tests.add_argument("--log-dir", help="回归日志目录（默认发布根目录下的 .tests/logs）")
+    tests.add_argument("--repo", help="提交所在的仓库（缺省是这份工具所在的仓库）；回归用的副本从这里按提交导出")
+    tests.add_argument("--min-passed", type=int, default=1000, help="通过数低于它就不算通过（防挂错目录、只测到几个用例）")
+    tests.add_argument("--min-files", type=int, default=50, help="测试文件数低于它就不算通过")
+    tests.set_defaults(handler=cmd_tests)
 
     args = parser.parse_args(argv[1:])
     # 输出固定为 UTF-8 加 LF：Windows 上默认按本地编码、CRLF 写管道，脚本读进去会带上回车

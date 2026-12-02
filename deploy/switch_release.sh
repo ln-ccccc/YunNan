@@ -16,11 +16,19 @@
 #                           生产第一次切换用它指向上线前的那一份；不给的话出问题只能解除钉住、回到开发树
 #   --backend-url <地址>   核对用的后端地址，另有 --frontend-url、--miner-api-url、--miner-web-url
 #   --hash-assets          切完的核对里把运行时资产逐个重算 SHA256（读 10GB，多几分钟）；默认只比大小和文件数
+#   --skip-tests           不查测试记录就切。只给演练栈用；生产向前切换必须先有 deploy/release_tests.sh 的记录
 #
-# 顺序：核对发布目录 → 用目标目录渲染配置并对账 → 查进行中的任务 → 写 .env →
+# 顺序：核对发布目录与测试记录 → 用目标目录渲染配置并对账 → 查进行中的任务 → 写 .env →
 #       后端 → GeoView → Miner 适配层与界面 → worker（最后：模型加载不再与前端
 #       构建重叠，2026-11-25 生产切换曾因此打断推理 worker 3 次）→ 核对运行中的栈。
 #       发布目录带预构建产物（指纹戳一致）时，前端容器启动只服务、不编译。
+#
+# 发布门禁（2026-12-02 之后）：切换前，这份发布目录必须有一份有效的测试记录——Worker 路径上的模块在
+#   实际的推理 Worker 镜像里导入得进来，后端全量测试在实际的运行镜像里、只读挂这份发布目录跑过且退出码为 0
+#   （deploy/release_tests.sh）。切完的核对再看四样：每个容器的源码挂载指向这份发布目录、容器内代码指纹与清单一致、
+#   后端自述的提交号、运行中的 Worker 能导入发布成果的模块且能力心跳新鲜（模型已加载）。
+#   最后一道要人来做：用实际的生产 Worker 和真实 GPU 跑一次推理，核对成果发布与界面读取
+#   （deploy/inference_smoke.py 加浏览器打开矿山详情）。做完之前不算发布完成。
 #
 # 失败安全：
 # - 前三步只读。写 .env 之前无论哪一步失败，.env 一个字节都不动。
@@ -70,6 +78,7 @@ ENV_FILES=()
 SKIP=""
 WITH_MYSQL=0
 ALLOW_JOBS=0
+SKIP_TESTS=0
 TIMEOUT=900
 VERIFY_ARGS=()
 CONFIG_ARGS=()
@@ -85,6 +94,7 @@ while [ $# -gt 0 ]; do
     --config-override) CONFIG_ARGS=(--config-override "$(native "$2")"); shift 2 ;;
     --with-mysql) WITH_MYSQL=1; shift ;;
     --allow-running-jobs) ALLOW_JOBS=1; shift ;;
+    --skip-tests) SKIP_TESTS=1; shift ;;
     --timeout) TIMEOUT="$2"; shift 2 ;;
     --backend-url|--frontend-url|--miner-api-url|--miner-web-url) VERIFY_ARGS+=("$1" "$2"); shift 2 ;;
     --hash-assets) VERIFY_ARGS+=(--hash-assets); shift ;;
@@ -255,6 +265,12 @@ switch_to() {
 
   echo "[1/6] 核对发布目录"
   tool check "$release" --env-file "$PIN_FILE" || exit 1
+  # 向前切换必须有测试记录（Worker 路径导入 + 对这份发布目录的后端全量回归）；回滚到旧发布不要求——
+  # 旧发布生成于这项门禁之前，而且回滚本身就是急事
+  if [ "$ROLLBACK" = 0 ] && [ "$SKIP_TESTS" = 0 ]; then
+    tool tests check "$release" --env-file "$PIN_FILE" || {
+      echo "测试门禁没有通过，什么都没有动。生产不要用 --skip-tests 绕过。" >&2; exit 1; }
+  fi
 
   echo "[2/6] 用目标目录渲染配置并对账（此时 .env 没有动）"
   if ! YUNNAN_SOURCE_ROOT="$release" YUNNAN_GIT_SHA="$short" "${COMPOSE[@]}" config --format json > "$SCRATCH/planned.json" 2> "$SCRATCH/render.err"; then
@@ -307,6 +323,9 @@ switch_to() {
   PINNED=0
   state_update "current=$(quoted "$release")" "previous=$(quoted "$left")" "last_attempt_status=\"succeeded\""
   echo "切换完成，用时 $((SECONDS - STARTED)) 秒。运行的是 $TARGET_NAME（$short）。"
+  echo "发布门禁最后一道（要人来做）：用实际的 Worker 和真实 GPU 跑一次推理，核对成果发布与界面读取——"
+  echo "  python deploy/inference_smoke.py --project <项目> --image <影像> --year <年> --expect-fid <矿山>，再用浏览器打开矿山详情。"
+  echo "  做完之前不算发布完成（2026-12-02：切换核对 46 项全过，生产推理却每次失败）。"
   if [ -n "$left" ]; then
     echo "回滚：deploy/switch_release.sh --rollback    （回到 $(basename "$left")）"
   else

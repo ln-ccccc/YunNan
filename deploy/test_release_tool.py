@@ -664,5 +664,122 @@ class PrebuildCommandTest(TempDirTestCase):
         self.assertIn("构建产物不可信", str(stopped.exception))
 
 
+class TestsRecordTest(unittest.TestCase):
+    """发布门禁的测试记录：从 pytest 的输出里读汇总，判断一份记录能不能给这份发布目录放行。"""
+
+    MANIFEST = {"commit": "abc1234def", "commit_short": "abc1234",
+                "images": {"app": {"id": "sha256:app-1", "reference": "app:current"},
+                           "inference": {"id": "sha256:inf-1", "reference": "worker:current"}}}
+
+    @staticmethod
+    def record(**changes):
+        data = {"format": 1, "commit": "abc1234def", "passed": True,
+                "images": {"app": "sha256:app-1", "inference": "sha256:inf-1"},
+                "worker_import": {"test": "test_worker_path_imports", "exit_code": 0},
+                "backend_tests": {"exit_code": 0, "test_files": 64, "passed": 3317, "failed": 0, "errors": 0, "skipped": 54}}
+        data.update(changes)
+        return data
+
+    def test_summary_comes_from_the_last_summary_line(self):
+        log = ("test files: 64\n....\n3317 passed, 54 skipped, 120 warnings, 2105 subtests passed in 796.32s (0:13:16)\n"
+               "pytest exit=0\n")
+        self.assertEqual({"exit_code": 0, "test_files": 64, "passed": 3317, "failed": 0, "errors": 0, "skipped": 54},
+                         release_tool.pytest_summary(log))
+
+    def test_failures_are_counted_and_a_missing_exit_marker_is_none(self):
+        summary = release_tool.pytest_summary("test files: 2\nFF\n2 failed, 10 passed in 3.2s\n")
+        self.assertEqual((2, 10, None), (summary["failed"], summary["passed"], summary["exit_code"]))
+        summary = release_tool.pytest_summary("test files: 3\nERROR backend/test_x.py - ImportError\n1 error in 1.0s\npytest exit=2\n")
+        self.assertEqual((1, 2, 3), (summary["errors"], summary["exit_code"], summary["test_files"]))
+
+    def test_a_record_for_this_release_tested_on_these_images_passes(self):
+        current = {"app": "sha256:app-1", "inference": "sha256:inf-1", "mysql": None}
+        self.assertEqual([], release_tool.tests_problems(self.MANIFEST, self.record(), current))
+
+    def test_missing_failed_or_mismatched_records_do_not(self):
+        self.assertTrue(release_tool.tests_problems(self.MANIFEST, None, {}))
+        self.assertTrue(release_tool.tests_problems(self.MANIFEST, self.record(passed=False), {}))
+        self.assertTrue(release_tool.tests_problems(self.MANIFEST, self.record(format=99), {}))
+        self.assertTrue(release_tool.tests_problems(self.MANIFEST, self.record(commit="0000000000"), {}))
+        # 测试用的镜像不是清单记的那个
+        other = {"app": "sha256:app-0", "inference": "sha256:inf-1"}
+        self.assertTrue(release_tool.tests_problems(self.MANIFEST, self.record(images=other), {}))
+        # 测试之后镜像被重建：同一个标签现在指向另一个镜像，记录作废
+        self.assertTrue(release_tool.tests_problems(self.MANIFEST, self.record(), {"app": "sha256:app-2"}))
+
+
+class ManifestWithTestsRecordTest(ManifestFlowTest):
+    def test_check_command_reads_the_record_next_to_the_release(self):
+        code, output = self.flow()
+        self.assertEqual(0, code, output)
+        manifest = json.loads(read(self.release / "RELEASE.json"))
+        images = TestsRecordTest.MANIFEST["images"]
+        manifest["images"] = dict(images, commit=manifest["commit"])
+        write(self.release / "RELEASE.json", json.dumps(manifest))
+        current = {key: item["id"] for key, item in images.items()}
+        arguments = dict(action="check", release=str(self.release), asset_root=str(self.assets))
+
+        def check():
+            with unittest.mock.patch.object(release_tool, "image_ids_now", lambda _images: current):
+                return self.tool(release_tool.cmd_tests, **arguments)
+
+        code, output = check()
+        self.assertEqual(1, code)
+        self.assertIn("没有这份发布目录的测试记录", output)
+        self.assertIn("release_tests.sh", output)
+        record = TestsRecordTest.record(commit=manifest["commit"], images={key: item["id"] for key, item in images.items()})
+        write(release_tool.tests_record_path(self.release, manifest["name"]), json.dumps(record))
+        code, output = check()
+        self.assertEqual(0, code, output)
+        # 记录是通过的，但记录之后发布目录被动过：照样不放行
+        write(self.release / "backend" / "app.py", "print('changed')\n")
+        code, output = check()
+        self.assertEqual(1, code)
+        self.assertIn("backend 与清单不符", output)
+
+
+class WorkerStateTest(unittest.TestCase):
+    """切换后的核对里与推理 Worker 有关的两项：容器内导入 Worker 路径模块、它自己的能力心跳。"""
+
+    @staticmethod
+    def done(code=0, out=b"", err=b""):
+        return subprocess.CompletedProcess([], code, out, err)
+
+    def test_import_check_runs_the_release_own_test_inside_the_running_worker(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as directory:
+            write(Path(directory) / "backend" / "test_worker_path_imports.py", "import unittest\n")
+            with unittest.mock.patch.object(release_tool, "docker", lambda *a, **k: calls.append(a) or self.done(0, err=b"OK")):
+                self.assertEqual((True, "OK"), release_tool.worker_import_check(directory, "yunnan-inference-worker"))
+            self.assertEqual(("exec", "-w", "/app/backend"), calls[0][:3])
+            self.assertEqual(("yunnan-inference-worker", "python", "-B", "-m", "unittest", "test_worker_path_imports"), calls[0][-6:])
+            with unittest.mock.patch.object(release_tool, "docker", lambda *a, **k: self.done(1, err=b"No module named 'openpyxl'")):
+                passed, detail = release_tool.worker_import_check(directory, "yunnan-inference-worker")
+                self.assertEqual((False, "No module named 'openpyxl'"), (passed, detail))
+            # 这个发布早于这项检查：不判成败，交给调用方按"跳过"处理
+            self.assertEqual(None, release_tool.worker_import_check(Path(directory) / "elsewhere", "yunnan-inference-worker")[0])
+
+    def test_capability_is_the_running_worker_own_heartbeat(self):
+        seen = []
+
+        def fake_run(arguments, input=None, timeout=None, capture_output=None):
+            seen.append(input.decode("utf-8"))
+            return self.done(0, out=b"cuda:0\t12\t0\n")
+
+        inspected = self.done(0, out=b"85620efb7f35\n")
+        with unittest.mock.patch.object(release_tool, "docker", lambda *a, **k: inspected), \
+                unittest.mock.patch.object(release_tool.subprocess, "run", fake_run):
+            capability = release_tool.worker_capability("yunnan", "yunnan-inference-worker")
+        self.assertEqual({"device": "cuda:0", "age": 12, "running": 0}, capability)
+        self.assertIn("LIKE '85620efb7f35:%'", seen[0])     # 按容器自己的主机名取，不是任意 worker 的最新一行
+
+    def test_capability_is_none_when_nothing_answers(self):
+        with unittest.mock.patch.object(release_tool, "docker", lambda *a, **k: self.done(1)):
+            self.assertIsNone(release_tool.worker_capability("yunnan", "yunnan-inference-worker"))
+        with unittest.mock.patch.object(release_tool, "docker", lambda *a, **k: self.done(0, out=b"abc\n")), \
+                unittest.mock.patch.object(release_tool.subprocess, "run", lambda *a, **k: self.done(1, out=b"ERROR")):
+            self.assertIsNone(release_tool.worker_capability("yunnan", "yunnan-inference-worker"))
+
+
 if __name__ == "__main__":
     unittest.main()
