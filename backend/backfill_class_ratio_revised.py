@@ -61,6 +61,7 @@ def main() -> int:
 
     started = time.time()
     failures = []  # [{阶段, 对象, 原因}]：逐条记录，最后汇总打印；有任何失败时退出码为 1
+    count_mismatch = []  # 图斑数一列与矢量对不上的旧成果（不是本次补算的问题，单列）
     app = create_app("production")
     with app.app_context():
         query = ClassificationResult.query.filter(ClassificationResult.vector_status != "vector_failed")
@@ -90,7 +91,7 @@ def main() -> int:
             ClassificationResult.current_feature_collection_json,
         )
 
-        stats_written = stats_present = stats_unreadable = stats_failed = 0
+        stats_written = stats_present = stats_unreadable = stats_failed = stats_count_mismatch = 0
         revised_mines = []
         for result_id in result_ids:
             result = ClassificationResult.query.options(load_only(*columns)).filter_by(id=result_id).first()
@@ -106,6 +107,12 @@ def main() -> int:
             )
             if up_to_date:
                 stats_present += 1
+            elif stored is not None and stored.get("feature_count") != (result.feature_count or 0):
+                # 旧数据的图斑数一列与矢量对不上（生产 12 条 2026-09 的成果）：读路径每次按矢量现算，
+                # 结果正确；这里不反复重写，单列出来供负责人决定是否修正那一列
+                stats_count_mismatch += 1
+                count_mismatch.append({"成果": result.id, "项目": result.project_id, "矿山": result.mine_fid,
+                                       "库里图斑数": result.feature_count, "矢量实际": stored.get("feature_count")})
             else:
                 # 版本 0 的当前矢量就是自动矢量；个别老行当前矢量为空时退回自动矢量
                 raw = result.current_feature_collection_json or result.auto_feature_collection_json
@@ -225,6 +232,7 @@ def main() -> int:
             "stats_already_present": stats_present,
             "stats_unreadable_vector": stats_unreadable,
             "stats_failed": stats_failed,
+            "stats_count_mismatch": stats_count_mismatch,
             "overlap_written": overlap_written,
             "overlap_already_present": overlap_present,
             "overlap_failed": overlap_failed,
@@ -239,6 +247,8 @@ def main() -> int:
         }, ensure_ascii=False))
         if not_applicable:
             LOGGER.info("MATRIX_NOT_APPLICABLE " + json.dumps(not_applicable[:200], ensure_ascii=False))
+        if count_mismatch:
+            LOGGER.info("FEATURE_COUNT_MISMATCH " + json.dumps(count_mismatch[:200], ensure_ascii=False))
         if failures:
             LOGGER.info("FAILURES " + json.dumps(failures[:200], ensure_ascii=False))
     # 有任何一条失败就让运维看得见：退出码 1，失败清单在上一行日志里

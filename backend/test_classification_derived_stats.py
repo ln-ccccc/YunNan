@@ -824,5 +824,25 @@ class TestClassificationDerivedStats(unittest.TestCase):
         self.assertIsNone(report["tables"]["selected_class_rows"][0]["comparable"])
 
 
+    def test_sidecar_is_not_rewritten_when_the_stored_feature_count_disagrees_with_the_row(self):
+        """生产 12 条 2026-09 的旧成果：库里图斑数记 0，矢量里实际有图斑。读路径按矢量现算（结果正确），
+        但不该每读一次就重写一遍内容相同的 sidecar。"""
+        self._login()
+        project_id = self._create_project("图斑数不一致项目")
+        _dir, results = self._seed_mine(project_id)
+        self._save(project_id, results[2024].id, 0, _left_right_fc(4))
+        # 让库里的图斑数与 sidecar 对不上（模拟旧数据）
+        row = ClassificationResult.query.filter_by(id=results[2024].id).first()
+        row.feature_count = 0
+        db.session.commit()
+        sidecar = classification_stats._revision_stats_path(project_id, results[2024].id, 1)
+        before = sidecar.read_bytes()
+        with patch.object(classification_stats, "write_revision_stats", side_effect=AssertionError("不应重写")):
+            stats = classification_stats.resolve_result_stats(project_id, row)
+        self.assertEqual(stats["feature_count"], 2)
+        self.assertIsNotNone(stats["coverage"])
+        self.assertEqual(sidecar.read_bytes(), before)
+
+
 if __name__ == "__main__":
     unittest.main()

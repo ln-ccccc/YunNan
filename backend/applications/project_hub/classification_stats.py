@@ -450,18 +450,17 @@ def resolve_result_stats(project_id, result):
     revision_no = int(getattr(result, "current_revision_no", 0) or 0)
     roi_geometry = _result_roi_geometry(result)
     stored = read_revision_stats(project_id, result.id, revision_no)
-    if (
-        stored is not None
-        and _stats_matches_result(stored, getattr(result, "feature_count", None))
-        and (stored.get("coverage") is not None or roi_geometry is None)
-    ):
+    counts_match = stored is not None and _stats_matches_result(stored, getattr(result, "feature_count", None))
+    if counts_match and (stored.get("coverage") is not None or roi_geometry is None):
         return stored
     collection = getattr(result, "current_feature_collection_json", None)
     payload = compute_revision_stats(collection, roi_geometry)
     payload.update({
         "schema": REVISION_STATS_SCHEMA, "result_id": int(result.id), "revision_no": revision_no,
     })
-    if roi_geometry is not None:
+    # 只在「没有 sidecar」或「图斑数对得上但缺解译范围」时写回。图斑数对不上的（生产 12 条 2026-09
+    # 的旧成果：库里图斑数记 0，矢量里实际 1~15 个）每次读都会算出同样的内容，重写只是白白落盘
+    if roi_geometry is not None and (stored is None or counts_match):
         # 这一步之前保存的修订、以及推理发布时的自动版本（版本 0）没有解译范围：现算一次并写回
         # 同一个 sidecar，之后直接读。内容只取决于（成果, 版本号），重写是幂等的；写失败不影响本次返回
         try:
