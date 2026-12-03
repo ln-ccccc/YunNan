@@ -274,9 +274,9 @@ import { setUnsavedEditsProvider } from '@/utils/unsavedEdits.js';
 import {
   clearEditDraft,
   decideDraftAction,
-  draftKey,
-  loadEditDraft,
+  loadResultDrafts,
   saveEditDraft,
+  sessionDraftKey,
 } from '@/utils/editDraftStore.js';
 import {
   DRAW_POINT_STYLES,
@@ -540,6 +540,10 @@ export default {
     },
   },
   created() {
+    const random = new Uint32Array(4);
+    window.crypto.getRandomValues(random);
+    this.draftSessionId = Array.from(random, (value) => value.toString(16).padStart(8, '0')).join('');
+    this.draftWriteQueue = Promise.resolve(true);
     // 编辑完成后的权威校验（2026-11-24）：面的合法性由后端几何引擎判定，与保存共用同一个
     // 判定函数。此前前端自带三套几何判定（turf booleanWithin、采样式越界检测、手写的有效性
     // 镜像），真实数据上 33% 的图斑被误报越界。
@@ -580,14 +584,9 @@ export default {
     this.destroyMap();
     // 组件销毁后丢弃在途响应（route query 变化会复用实例并发起第二次 reload）
     this.reloadSeq = -1;
-    // 走到这里说明用户已在「未保存提醒」里确认丢弃：排上的草稿写入取消，已存的草稿清掉
     if (this.draftTimer) {
       clearTimeout(this.draftTimer);
       this.draftTimer = null;
-    }
-    if (this.isDirty) {
-      const key = this.currentDraftKey();
-      if (key) clearEditDraft(key);
     }
   },
   // 审校几十个图斑的误触保护：isDirty 时离开路由必须显式确认（P1-7，
@@ -597,6 +596,18 @@ export default {
       next(false);
       return;
     }
+    if (!(await this.flushLocalDraft())) {
+      next(false);
+      return;
+    }
+    next();
+  },
+  async beforeRouteUpdate(to, from, next) {
+    if (!(await this.confirmDiscardUnsaved()) || !(await this.flushLocalDraft())) {
+      next(false);
+      return;
+    }
+    this.routeReloadConfirmed = to.fullPath;
     next();
   },
   methods: {
@@ -604,24 +615,27 @@ export default {
     confirmDiscardUnsaved() {
       if (!this.isDirty) return Promise.resolve(true);
       return this.$confirm(
-        '当前存在未保存的编辑，继续将丢弃这些修改（撤销栈也会一并清空）。',
+        '当前存在未保存的编辑。继续将保留本机草稿，但会清空当前撤销记录。',
         '未保存提醒',
-        { confirmButtonText: '丢弃修改并继续', cancelButtonText: '继续编辑', type: 'warning' },
+        { confirmButtonText: '保留草稿并继续', cancelButtonText: '继续编辑', type: 'warning' },
       )
         .then(() => true)
         .catch(() => false);
     },
     handleBeforeUnload(event) {
       if (!this.isDirty) return;
+      this.flushLocalDraft();
       // 浏览器约定：preventDefault + returnValue 才会弹原生离开确认
       event.preventDefault();
       event.returnValue = '';
     },
     async reloadResult() {
-      if (!(await this.confirmDiscardUnsaved())) return;
-      // 用户确认丢弃当前成果的未保存修改：它的本机草稿一并清掉，切回来时不再提示恢复
-      const discardedKey = this.isDirty ? this.currentDraftKey() : null;
-      if (discardedKey) clearEditDraft(discardedKey);
+      const routeConfirmed = this.routeReloadConfirmed === this.$route.fullPath;
+      this.routeReloadConfirmed = null;
+      if (!routeConfirmed) {
+        if (!(await this.confirmDiscardUnsaved())) return;
+        if (!(await this.flushLocalDraft())) return;
+      }
       // 新上下文从「没有未保存修改」开始：本机草稿要等读完之后由用户决定去留
       this.draftHadEdits = false;
       // 竞态守卫：两次 reload 并发时（前进/后退、重复进入），先发后至的旧响应
@@ -1154,54 +1168,90 @@ export default {
         // 只在「有过未保存修改 → 回到已保存」时清（保存成功 / 放弃修改 / 撤销到底）。
         // 刚打开成果时还没有过修改，不算：那时本机的草稿可能正是要恢复的
         this.draftHadEdits = false;
-        clearEditDraft(key);
+        this.draftWriteQueue = this.draftWriteQueue.then(() => clearEditDraft(key));
       }
     },
     currentDraftKey() {
-      return this.context?.resultId ? draftKey(this.context.projectId, this.context.resultId) : null;
+      return this.context?.resultId ? sessionDraftKey(this.context.projectId, this.context.resultId, this.draftSessionId) : null;
     },
     async writeLocalDraft(key) {
       // 定时器触发时成果可能已切换、或已不再有未保存修改：那都不是这次要存的内容
       if (!this.isDirty || !this.draw || !this.result || key !== this.currentDraftKey()) return;
-      await saveEditDraft(key, {
+      const draft = {
         baseRevision: this.result.current_revision_no,
         drawJson: this.currentDrawJson(),
         featureCount: this.draw.getAll().features.length,
         updatedAt: Date.now(),
-      });
+      };
+      this.draftWriteQueue = this.draftWriteQueue.then(() => saveEditDraft(key, draft));
+      const saved = await this.draftWriteQueue;
+      if (!saved) this.$message.error('本机草稿保存失败，请先导出草稿 GeoJSON，避免未保存修改丢失。');
+      return saved;
+    },
+    async flushLocalDraft() {
+      if (this.draftTimer) {
+        clearTimeout(this.draftTimer);
+        this.draftTimer = null;
+      }
+      while (this.isDirty && this.draw && this.result) {
+        const key = this.currentDraftKey();
+        const snapshot = this.currentDrawJson();
+        const revision = this.result.current_revision_no;
+        if (!(await this.writeLocalDraft(key))) return false;
+        if (key !== this.currentDraftKey()) return false;
+        if (snapshot === this.currentDrawJson() && revision === this.result.current_revision_no) break;
+      }
+      return true;
     },
     // 打开成果时看本机有没有它的草稿。草稿基于的版本就是当前版本才恢复；成果已有新版本时
     // 不恢复（避免把旧版本上的修改盖到新版本上），只让用户下载留存
     async offerDraftRestore(seq) {
       const key = this.currentDraftKey();
       if (!key || !this.draw || !this.result || this.isDirty) return;
-      const draft = await loadEditDraft(key);
-      if (!draft || seq !== this.reloadSeq || !this.draw || this.isDirty) return;
-      const action = decideDraftAction(draft, this.result.current_revision_no);
-      const when = this.formatTime(draft.updatedAt);
-      const countLabel = `${draft.featureCount ?? '?'} 个图斑`;
-      if (action === 'restore') {
-        const restore = await this.$confirm(
-          `发现 ${when} 未保存的修改（${countLabel}，已自动存在本机）。恢复到画布继续编辑？`,
-          '恢复未保存的修改',
-          { confirmButtonText: '恢复修改', cancelButtonText: '丢弃草稿', type: 'warning', closeOnClickModal: false },
-        ).then(() => true, () => false);
-        if (seq !== this.reloadSeq) return;
-        if (restore) {
-          this.restoreLocalDraft(draft);
-        } else {
-          await clearEditDraft(key);
-        }
+      const drafts = await loadResultDrafts(this.context.projectId, this.context.resultId);
+      if (seq !== this.reloadSeq || !this.draw || this.isDirty) return;
+      if (!drafts) {
+        this.$message.warning('无法读取本机草稿，请检查浏览器存储权限。');
         return;
       }
-      const download = await this.$confirm(
-        `本机有一份 ${when} 的未保存草稿（${countLabel}），但它是在 V${draft.baseRevision} 上修改的，成果当前已是 V${this.result.current_revision_no}。为避免覆盖新版本的修改，不直接恢复；可以下载成文件自行比对。`,
-        '发现旧版本的草稿',
-        { confirmButtonText: '下载草稿文件并删除', cancelButtonText: '暂不处理（下次打开再提醒）', type: 'warning', closeOnClickModal: false },
+      for (const entry of drafts) {
+        const draft = entry.draft;
+        const action = decideDraftAction(draft, this.result.current_revision_no);
+        const when = this.formatTime(draft.updatedAt);
+        const countLabel = `${draft.featureCount ?? '?'} 个图斑`;
+        const owner = entry.key === key ? '当前编辑会话' : '其他编辑会话或历史草稿';
+        if (action === 'restore') {
+          const choice = await this.$confirm(
+            `发现${owner}于 ${when} 保存的未提交修改（基于 V${draft.baseRevision}，${countLabel}）。恢复到画布继续编辑？`,
+            '恢复未保存的修改',
+            { confirmButtonText: '恢复修改', cancelButtonText: '丢弃草稿', distinguishCancelAndClose: true, type: 'warning', closeOnClickModal: false },
+          ).then(() => 'restore', (reason) => reason);
+          if (seq !== this.reloadSeq) return;
+          if (choice === 'restore') {
+            this.restoreLocalDraft(draft);
+            return;
+          }
+          if (choice === 'cancel') await this.discardStoredDraft(entry.key, seq);
+          continue;
+        }
+        const choice = await this.$confirm(
+          `${owner}于 ${when} 保存的草稿（${countLabel}）基于 V${draft.baseRevision}，成果当前已是 V${this.result.current_revision_no}。为避免覆盖新版本的修改，不直接恢复；可以下载成文件自行比对。`,
+          '发现旧版本的草稿',
+          { confirmButtonText: '下载草稿文件', cancelButtonText: '丢弃草稿', distinguishCancelAndClose: true, type: 'warning', closeOnClickModal: false },
+        ).then(() => 'download', (reason) => reason);
+        if (seq !== this.reloadSeq) return;
+        if (choice === 'cancel') await this.discardStoredDraft(entry.key, seq);
+        if (choice === 'download') this.downloadLocalDraft(draft);
+      }
+    },
+    async discardStoredDraft(key, seq) {
+      const confirmed = await this.$confirm(
+        '这份草稿可能来自另一个仍在编辑的标签页。删除后无法恢复，确定删除吗？',
+        '删除本机草稿',
+        { confirmButtonText: '删除草稿', cancelButtonText: '保留草稿', type: 'warning' },
       ).then(() => true, () => false);
-      if (!download || seq !== this.reloadSeq) return;
-      this.downloadLocalDraft(draft);
-      await clearEditDraft(key);
+      if (seq !== this.reloadSeq) return;
+      if (confirmed) await clearEditDraft(key);
     },
     restoreLocalDraft(draft) {
       let featureCollection;
@@ -1725,10 +1775,10 @@ export default {
           this.locateSaveValidationFailure(error, submittedDrawIds);
         } else if (error?.kind === 'timeout') {
           // 超时不等于没保存：服务端可能已经写入了新版本。直接重试会撞上「已有新版本」，
-          // 所以先让用户看一眼；修改仍在本机草稿里，没保存上的可以恢复后再存
-          this.$message.error('保存请求超时，暂不能确定是否已保存。请先点「重新加载」查看是否已生成新版本；没有的话，修改仍存在本机，重新打开时会提示恢复。');
+          // 所以先让用户查看正式版本并保留画布中的修改
+          this.$message.error('保存请求超时，暂不能确定是否已保存。可先导出草稿，再点「重新加载」查看是否已生成新版本。');
         } else if (error?.kind === 'network') {
-          this.$message.error('网络连接中断，修改仍保留在画布和本机草稿里。请检查网络后重新点击「保存新版本」。');
+          this.$message.error('网络连接中断，修改仍保留在画布中。请检查网络后重新点击「保存新版本」。');
         } else {
           this.$message.error(error?.message || '保存分类成果失败');
         }

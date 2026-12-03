@@ -51,6 +51,41 @@ export function draftKey(projectId, resultId) {
   return `${projectId}:${resultId}`;
 }
 
+export function sessionDraftKey(projectId, resultId, sessionId) {
+  return `${draftKey(projectId, resultId)}:${sessionId}`;
+}
+
+export function draftBelongsToResult(key, projectId, resultId) {
+  const prefix = draftKey(projectId, resultId);
+  return typeof key === 'string' && (key === prefix || key.startsWith(`${prefix}:`));
+}
+
+// 兼容旧版单条草稿，并为不同编辑标签页保留各自的草稿。
+export async function loadResultDrafts(projectId, resultId) {
+  try {
+    const db = await openDb();
+    return await new Promise((resolve, reject) => {
+      const drafts = [];
+      const transaction = db.transaction(STORE_NAME, 'readonly');
+      const request = transaction.objectStore(STORE_NAME).openCursor();
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        const draft = cursor.value;
+        if (draftBelongsToResult(cursor.key, projectId, resultId) && draft && typeof draft.drawJson === 'string') {
+          drafts.push({ key: cursor.key, draft });
+        }
+        cursor.continue();
+      };
+      transaction.oncomplete = () => resolve(drafts.sort((a, b) => (b.draft.updatedAt || 0) - (a.draft.updatedAt || 0)));
+      transaction.onabort = transaction.onerror = () => reject(transaction.error || new Error('本地草稿读取失败'));
+    });
+  } catch (error) {
+    console.warn('[edit-draft] 草稿读取失败', error);
+    return null;
+  }
+}
+
 /** 写入草稿（整体覆盖同一条）。成功返回 true；浏览器不支持或写失败返回 false，不影响编辑。 */
 export async function saveEditDraft(key, draft) {
   try {

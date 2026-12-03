@@ -296,11 +296,12 @@ test('reloadResult no longer waits for the revision list before the canvas is re
   assert.doesNotMatch(body, /Promise\.all\(/, '不得再把详情与版本列表绑在 Promise.all 里');
   assert.doesNotMatch(body, /getClassificationRevisions\(/, '版本列表只能经 loadRevisions 发出');
   assert.doesNotMatch(body, /await\s+this\.loadRevisions/, '版本列表刷新不得被 await');
-  // 首屏的全部挂起点就这三处：离开确认框、成果详情、地图初始化前的 nextTick
+  // 切换时先完成本机草稿写入；版本列表仍不能阻塞首屏。
   assert.deepEqual(
     [...body.matchAll(/await\s+[\w.$]+\([^)\n]*\)/g)].map((match) => match[0]),
     [
       'await this.confirmDiscardUnsaved()',
+      'await this.flushLocalDraft()',
       'await getClassificationResult(this.context.projectId, this.context.resultId)',
       'await this.$nextTick()',
     ],

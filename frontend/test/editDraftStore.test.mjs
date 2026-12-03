@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import * as draftStore from '../src/utils/editDraftStore.js';
+import { readFileSync } from 'node:fs';
 
 import {
   clearEditDraft,
@@ -37,4 +39,65 @@ test('without IndexedDB the store degrades to "no draft" instead of breaking the
 test('decideDraftAction tolerates a malformed draft', () => {
   assert.equal(decideDraftAction({ baseRevision: 'x', drawJson: '{}' }, 3), 'stale');
   assert.equal(decideDraftAction(undefined, undefined), 'none');
+});
+
+test('editing sessions for the same result use different draft keys', () => {
+  assert.equal(typeof draftStore.sessionDraftKey, 'function');
+  const first = draftStore.sessionDraftKey(85, 11, 'session-a');
+  const second = draftStore.sessionDraftKey(85, 11, 'session-b');
+  assert.notEqual(first, second);
+  assert.notEqual(first, draftKey(85, 11));
+});
+
+test('draft listing includes legacy and session entries only for the exact result', () => {
+  assert.equal(typeof draftStore.draftBelongsToResult, 'function');
+  assert.equal(draftStore.draftBelongsToResult('85:11', 85, 11), true);
+  assert.equal(draftStore.draftBelongsToResult('85:11:session-a', 85, 11), true);
+  assert.equal(draftStore.draftBelongsToResult('85:110:session-a', 85, 11), false);
+  assert.equal(draftStore.draftBelongsToResult('850:11:session-a', 85, 11), false);
+});
+
+test('reload keeps the current draft after flushing it, and reports storage failure', () => {
+  const source = readFileSync(new URL('../src/views/mainfun/ClassificationResultEditor.vue', import.meta.url), 'utf8');
+  const start = source.indexOf('async reloadResult() {');
+  const end = source.indexOf('this.destroyMap();', start);
+  const reload = source.slice(start, end);
+  assert.match(reload, /await this\.flushLocalDraft\(\)/);
+  assert.doesNotMatch(reload, /clearEditDraft/);
+  assert.match(source, /本机草稿保存失败/);
+});
+
+test('stale draft download does not delete the only stored copy', () => {
+  const source = readFileSync(new URL('../src/views/mainfun/ClassificationResultEditor.vue', import.meta.url), 'utf8');
+  const start = source.indexOf('发现旧版本的草稿');
+  const end = source.indexOf('async discardStoredDraft(', start);
+  assert.doesNotMatch(source.slice(start, end), /clearEditDraft/);
+});
+
+test('drafts from other sessions require explicit confirmation before deletion', () => {
+  const source = readFileSync(new URL('../src/views/mainfun/ClassificationResultEditor.vue', import.meta.url), 'utf8');
+  const start = source.indexOf('async discardStoredDraft(');
+  const end = source.indexOf('restoreLocalDraft(draft)', start);
+  assert.ok(start > 0 && end > start);
+  assert.match(source.slice(start, end), /await this\.\$confirm/);
+  assert.match(source.slice(start, end), /if \(confirmed\) await clearEditDraft\(key\)/);
+});
+
+test('network or timeout errors do not claim an unverified local draft exists', () => {
+  const source = readFileSync(new URL('../src/views/mainfun/ClassificationResultEditor.vue', import.meta.url), 'utf8');
+  const start = source.indexOf("} else if (error?.kind === 'timeout')");
+  const end = source.indexOf('} finally {', start);
+  const errors = source.slice(start, end);
+  assert.doesNotMatch(errors, /修改仍在本机草稿里|修改仍存在本机|修改仍保留在画布和本机草稿里/);
+});
+
+test('changing the result route is guarded before the address changes', () => {
+  const source = readFileSync(new URL('../src/views/mainfun/ClassificationResultEditor.vue', import.meta.url), 'utf8');
+  const start = source.indexOf('async beforeRouteUpdate(');
+  const end = source.indexOf('methods: {', start);
+  assert.ok(start > 0 && end > start);
+  const guard = source.slice(start, end);
+  assert.match(guard, /confirmDiscardUnsaved/);
+  assert.match(guard, /flushLocalDraft/);
+  assert.match(guard, /next\(false\)/);
 });
