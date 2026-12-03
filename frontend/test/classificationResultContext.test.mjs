@@ -5,12 +5,24 @@ import {
   buildClassificationResultRoute,
   readClassificationResultContext,
 } from '../src/utils/classificationResultContext.mjs';
+import * as resultContext from '../src/utils/classificationResultContext.mjs';
 
 test('readClassificationResultContext accepts one positive safe project and result id', () => {
   assert.deepEqual(
     readClassificationResultContext('?project_id=17&result_id=29'),
     { projectId: 17, resultId: 29 },
   );
+});
+
+test('返回地址只接受固定来源，且使用配置的 Miner 源', () => {
+  assert.equal(typeof resultContext.buildMinerReturnUrl, 'function');
+  const { buildMinerReturnUrl } = resultContext;
+  assert.equal(buildMinerReturnUrl('?source=editing', 'http://localhost:24000', '192.168.1.8'), 'http://192.168.1.8:24000/#/editing');
+  assert.equal(buildMinerReturnUrl('?source=interpretation', 'https://miner.example/base', 'viewer.example'), 'https://miner.example/#/interpretation');
+  assert.equal(buildMinerReturnUrl('?source=editing&source=interpretation', 'http://localhost:24000', 'localhost'), null);
+  assert.equal(buildMinerReturnUrl('?source=https://evil.example', 'http://localhost:24000', 'localhost'), null);
+  assert.equal(buildMinerReturnUrl('?source=editing&return_to=https://evil.example', 'http://localhost:24000', 'localhost'), 'http://localhost:24000/#/editing');
+  assert.equal(buildMinerReturnUrl('?source=editing', 'javascript:alert(1)', 'localhost'), null);
 });
 
 test('readClassificationResultContext rejects missing, ambiguous, and invalid ids', () => {

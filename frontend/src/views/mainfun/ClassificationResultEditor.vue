@@ -15,7 +15,7 @@
         </div>
       </div>
       <div class="header-actions">
-        <el-button :disabled="saving" plain @click="goBack">返回分类结果</el-button>
+        <el-button :disabled="saving" plain @click="goBack">{{ minerReturnUrl ? '返回来源列表' : '返回分类结果' }}</el-button>
         <el-button :loading="loading" :disabled="saving" plain @click="reloadResult">重新加载</el-button>
       </div>
     </div>
@@ -198,7 +198,7 @@
                 <strong>V{{ revision.revision_no }}</strong>
                 <span>{{ revision.source === 'auto' ? '自动基线' : '人工编辑' }}</span>
               </div>
-              <small>{{ revision.feature_count }} 个面 · {{ formatTime(revision.created_at) }}</small>
+              <small>{{ revision.feature_count }} 个面 · {{ revision.author || (revision.source === 'auto' ? '自动成果' : '作者未知') }} · {{ formatTime(revision.created_at) }}</small>
             </li>
           </ol>
           <!-- 键盘操作说明（2026-11-24）：此前的说明一个键都没提。放在版本记录下方——
@@ -289,7 +289,7 @@ import {
   classColor as resolveClassColor,
   classColorExpression,
 } from '@/utils/classificationColors.mjs';
-import { readClassificationResultContext } from '@/utils/classificationResultContext.mjs';
+import { buildMinerReturnUrl, readClassificationResultContext } from '@/utils/classificationResultContext.mjs';
 
 
 const FALLBACK_CENTER = [104.2, 25.1];
@@ -457,6 +457,9 @@ export default {
     };
   },
   computed: {
+    minerReturnUrl() {
+      return buildMinerReturnUrl(window.location.search, process.env.VUE_APP_MINER_URL || 'http://localhost:4000', window.location.hostname);
+    },
     hasBasemap() {
       return Boolean(this.tileTemplate) || Boolean(this.sourceImagery?.available);
     },
@@ -916,13 +919,8 @@ export default {
       const contentBounds = resolveFocusBounds(featureCollection, this.result?.roi_geometry, null);
       const focus = contentBounds || (validBounds(manifestBounds) ? manifestBounds : null);
       if (!focus) return;
-      // 图斑与 ROI 是"要看的内容"：打开时让它铺满画布，但最多放到接近影像原生分辨率的那一级（utils/editorZoom.mjs）。
-      // 原生分辨率按盖住矿区面积更大的那一层算：当年原始影像盖住一半以上按它，否则按项目底图——影像只盖住
-      // 矿区一小块时若按影像放到 17 级，占画面九成的底图就被放大 4 倍多（2026-12-03 沙盒 2025 年成果实测）。
-      // 原生那一级太远时（生产的小矿山只有 60 ~ 320 米，按 15 级底图定位整座矿只有十几个像素）最多比铺满
-      // 退 1.5 级，内容仍看得清。此前封顶 20 级——小矿山一打开就把底图像元拉大几十倍，满屏马赛克；
-      // 封顶 16 级的更早版本则让整座矿只占几十个像素（2026-11-24 真实数据）。
-      // 这里只是默认定位：用户仍可继续放大（人工编辑需要更大的显示比例），超过原生分辨率时说明栏给一句提示。
+      // 定位完整成果范围，参考可见影像的显示分辨率；没有影像时退回底图。
+      // 这是初始视野，用户仍可放大，超过原生分辨率时保留提示。
       // manifest 只是底图范围，保持原参数
       const fitOptions = { padding: 64, duration: 0 };
       const fitCamera = this.map.cameraForBounds([[focus[0], focus[1]], [focus[2], focus[3]]], fitOptions);
@@ -1758,6 +1756,10 @@ export default {
       return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString('zh-CN', { hour12: false });
     },
     goBack() {
+      if (this.minerReturnUrl) {
+        window.location.assign(this.minerReturnUrl);
+        return;
+      }
       const query = this.context ? { project_id: String(this.context.projectId) } : {};
       this.$router.push({ path: '/segmentation', query });
     },
@@ -1793,7 +1795,6 @@ export default {
 .editor-alert {
   /* 纵向弹性布局里，交叉轴上的 auto 外边距会取消撑满，需显式给宽度 */
   width: 100%;
-  max-width: 1480px;
   margin-right: auto;
   margin-left: auto;
 }
@@ -1859,7 +1860,6 @@ h1 {
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 12px;
-  max-width: 1480px;
   margin: 8px auto 0;
   color: #4d6460;
   font-size: 12px;

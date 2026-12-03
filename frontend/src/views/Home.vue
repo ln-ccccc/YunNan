@@ -66,11 +66,17 @@ export default {
   mounted() {
     // 响应式折叠：addEventListener 便于卸载时移除（原先覆盖 window.onresize 且卸载后仍持有已销毁实例）
     this.handleResize = () => {
-      this.isCollapse = document.documentElement.clientWidth <= 1100;
+      this.isCollapse = this.$route.name === 'ClassificationResultEditor' || document.documentElement.clientWidth <= 1100;
     };
     this.handleResize();
     window.addEventListener("resize", this.handleResize);
     document.body.style.overflow = "hidden";
+  },
+  watch: {
+    '$route.name'(name, previous) {
+      if (name === 'ClassificationResultEditor') this.isCollapse = true;
+      else if (previous === 'ClassificationResultEditor') this.handleResize();
+    },
   },
   beforeUnmount() {
     window.removeEventListener("resize", this.handleResize);

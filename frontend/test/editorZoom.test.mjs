@@ -76,8 +76,10 @@ test('默认定位：内容铺满画布，最多到原生分辨率那一级；�
   // 只有 15 级底图、矿山很小（铺满 20.3 级）：不能退到 15 级——整座矿只剩十几个像素；比铺满退 1.5 级
   closeTo(defaultLocateZoom({ ...basemapOnly, fitZoom: 20.3 }), 20.3 - MAX_LEVELS_BELOW_FIT);
   assert.ok(20.3 - MAX_LEVELS_BELOW_FIT > nativeBasemap + 1, '保底定位会明显超过底图原生分辨率（说明栏从打开起就有提示）');
-  // 影像只盖住 6%（按底图的 15 级算），铺满是 16.9 级：退到 15.4 级，底图只被放大 1.3 倍
-  closeTo(defaultLocateZoom({ ...imageryCovering(0.06), fitZoom: 16.9 }), 15.4);
+  // 即使影像仅覆盖矿区 6%，成果定位仍参考可见影像，不受底图覆盖比例限制。
+  closeTo(defaultLocateZoom({ ...imageryCovering(0.06), fitZoom: 16.9 }), 16.9);
+  // 不显示高清影像时仍按底图降级定位。
+  closeTo(defaultLocateZoom({ ...imageryCovering(0.06), sourceImageryVisible: false, fitZoom: 16.9 }), 15.4);
   // 铺满只比原生远一点（15.2 级）：停在原生那一级
   closeTo(defaultLocateZoom({ ...basemapOnly, fitZoom: 15.2 }), nativeBasemap);
   // 铺满级别或原生分辨率算不出来：null，由调用方沿用原做法

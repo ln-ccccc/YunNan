@@ -72,7 +72,9 @@ export function effectiveMetersPerPixel(context) {
 export function defaultLocateZoom({ fitZoom, ...context } = {}) {
   const fit = toNumber(fitZoom);
   if (fit === null) return null;
-  const nativeZoom = zoomForGroundResolution(effectiveMetersPerPixel(context), context?.latitude);
+  // 定位成果时，局部影像即使覆盖率低，也仍是成果作业区域的分辨率参考。
+  const imagery = context.sourceImageryVisible !== false ? imageryMetersPerPixel(context.sourceImagery) : null;
+  const nativeZoom = zoomForGroundResolution(imagery ?? effectiveMetersPerPixel(context), context?.latitude);
   if (nativeZoom === null) return null;
   return Math.max(0, Math.min(fit, Math.max(nativeZoom, fit - MAX_LEVELS_BELOW_FIT)));
 }
