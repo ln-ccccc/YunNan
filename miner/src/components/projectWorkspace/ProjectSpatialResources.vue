@@ -87,7 +87,7 @@
         </article>
 
         <p v-if="!basemapCandidates.length" class="muted-text">暂无可用底图候选</p>
-        <label v-for="item in basemapCandidates" :key="item.candidate" class="candidate-item">
+        <label v-for="item in pagedBasemapCandidates" :key="item.candidate" class="candidate-item">
           <input
             type="radio"
             name="basemap-candidate"
@@ -100,6 +100,11 @@
           <small v-if="item.type === 'tileset'">XYZ 瓦片 · z{{ item.min_zoom }}-{{ item.max_zoom }} · {{ item.intersects_mines ? '与矿山范围相交' : '不相交' }}</small>
           <small v-else>{{ describeRasterCandidate(item) }}</small>
         </label>
+        <div v-if="basemapCandidatePageCount > 1" class="pager-row">
+          <button class="link-btn" type="button" :disabled="basemapCandidatePage <= 1" @click="basemapCandidatePage -= 1">上一页</button>
+          <span class="muted-text">第 {{ basemapCandidatePage }} 页 / 共 {{ basemapCandidatePageCount }} 页（共 {{ basemapCandidates.length }} 个候选）</span>
+          <button class="link-btn" type="button" :disabled="basemapCandidatePage >= basemapCandidatePageCount" @click="basemapCandidatePage += 1">下一页</button>
+        </div>
         <button
           v-if="selectedCandidateType === 'tileset'"
           class="primary-btn"
@@ -194,7 +199,7 @@
         <span class="muted-text">共 {{ mineOptions.length }} 座</span>
       </div>
       <div class="mine-list">
-        <article v-for="item in mineOptions" :key="item.fid" class="mine-item">
+        <article v-for="item in pagedMineOptions" :key="item.fid" class="mine-item">
           <div>
             <strong>{{ item.name || `矿山 ${item.fid}` }}</strong>
             <small>{{ item.city || '未标注区域' }}</small>
@@ -206,6 +211,11 @@
             @click="$emit('open-map', Number(item.fid))"
           >定位地图</button>
         </article>
+      </div>
+      <div v-if="mineOptionPageCount > 1" class="pager-row">
+        <button class="link-btn" type="button" :disabled="mineOptionPage <= 1" @click="mineOptionPage -= 1">上一页</button>
+        <span class="muted-text">第 {{ mineOptionPage }} 页 / 共 {{ mineOptionPageCount }} 页（{{ mineOptions.length }} 座矿山）</span>
+        <button class="link-btn" type="button" :disabled="mineOptionPage >= mineOptionPageCount" @click="mineOptionPage += 1">下一页</button>
       </div>
     </section>
   </section>
@@ -292,6 +302,29 @@ const emit = defineEmits([
 
 const uploadProgress = ref('');
 const uploadError = ref('');
+
+// 导入目录里的底图候选与已绑定矿山可能有几百条（全省 KML 一次导入 565 座），
+// 整列渲染既长又难找——两个列表都按 7 条一页翻页；列表刷新后回第一页
+const LIST_PAGE_SIZE = 7;
+const basemapCandidatePage = ref(1);
+const mineOptionPage = ref(1);
+const basemapCandidatePageCount = computed(() => Math.max(1, Math.ceil((props.basemapCandidates || []).length / LIST_PAGE_SIZE)));
+const mineOptionPageCount = computed(() => Math.max(1, Math.ceil((props.mineOptions || []).length / LIST_PAGE_SIZE)));
+const pagedBasemapCandidates = computed(() => (props.basemapCandidates || []).slice(
+  (basemapCandidatePage.value - 1) * LIST_PAGE_SIZE,
+  basemapCandidatePage.value * LIST_PAGE_SIZE,
+));
+const pagedMineOptions = computed(() => (props.mineOptions || []).slice(
+  (mineOptionPage.value - 1) * LIST_PAGE_SIZE,
+  mineOptionPage.value * LIST_PAGE_SIZE,
+));
+watch(
+  () => [props.basemapCandidates, props.mineOptions],
+  () => {
+    basemapCandidatePage.value = 1;
+    mineOptionPage.value = 1;
+  },
+);
 
 // 底图网页上传（2026-10-31）：文件交给父组件（ProjectWorkspace.uploadBasemap
 // 按大小自动分流：>64MB 分片续传 / 其余单发流式），均落盘 incoming/；成功后
@@ -649,6 +682,13 @@ progress {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.pager-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
 }
 
 input,
