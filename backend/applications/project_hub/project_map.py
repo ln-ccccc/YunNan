@@ -204,6 +204,10 @@ def get_project_map_manifest(project_id):
         "bounds": json.loads((basemap or mines).bounds_json or "null") if (basemap or mines) else None,
         "mine_resource_id": mines.id if mines else None,
         "basemap_resource_id": basemap.id if basemap else None,
+        # 当前激活底图的来源文件名与版本：矿山地图角标展示"这个项目的底图是哪张"，
+        # 多项目激活了同一张导入影像时不再误会是底图没跟项目切换（2026-12-03 使用人反馈）
+        "basemap_name": Path(basemap.source_path).name if basemap else None,
+        "basemap_version": basemap.version if basemap else None,
         "tile_url": tile_url,
         "api_tile_url": api_tile_url,
         "min_zoom": basemap.min_zoom if basemap else None,

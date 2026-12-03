@@ -88,24 +88,19 @@ export function useMineData(projectId) {
     miningMethodOptions.value = [];
     mineTotal.value = 0;
     mapManifest.value = null;
+    // 底图 manifest 与矿山边界决定地图能否出现；/stats 是侧栏聚合（后端冷启动
+    // 实测秒级，565 矿曾到 8s），不能再阻塞地图——三请求并发，manifest+geojson
+    // 先到先渲染地图，stats 单独 await（切换项目时底图"迟迟不换"的主因之一）。
+    // stats 先挂空 catch：避免它在 manifest 等待期间先失败时触发
+    // unhandledrejection（后续 await 仍能拿到 rejection 走正常错误分支）
+    const statsPromise = axios.get(apiUrl(projectApiPath('/stats')));
+    statsPromise.catch(() => {});
     try {
-      const [manifestRes, statsRes, geoRes] = await Promise.all([
+      const [manifestRes, geoRes] = await Promise.all([
         axios.get(apiUrl(projectApiPath('/map/manifest'))),
-        axios.get(apiUrl(projectApiPath('/stats'))),
         axios.get(apiUrl(projectApiPath('/geojson'))),
       ]);
       mapManifest.value = unwrap(manifestRes);
-      const stats = unwrap(statsRes) || {};
-      mineTotal.value = stats.mineTotal;
-      overviewArea.value = stats.mineAreaTotal;
-      treatedCount.value = stats.treatedCount;
-      untreatedCount.value = stats.untreatedCount;
-      restorationMethodList.value = stats.restorationMethodList || [];
-      miningMethodList.value = stats.miningMethodList || [];
-      landTypeList.value = stats.landTypeList || [];
-      ndviStats.value = stats.ndviStats || ndviStats.value;
-      changeAreaStats.value = stats.changeAreaStats || changeAreaStats.value;
-      mineChangeAreaList.value = stats.mineChangeAreaList || [];
 
       const geojson = unwrap(geoRes);
       if (geojson && geojson.features) {
@@ -126,6 +121,24 @@ export function useMineData(projectId) {
     } catch (e) {
       console.error('Data load error:', e);
       dataLoadError.value = extractErrorMessage(e, '矿山数据加载失败，请检查 Miner API 服务');
+    }
+    try {
+      const statsRes = await statsPromise;
+      const stats = unwrap(statsRes) || {};
+      mineTotal.value = stats.mineTotal;
+      overviewArea.value = stats.mineAreaTotal;
+      treatedCount.value = stats.treatedCount;
+      untreatedCount.value = stats.untreatedCount;
+      restorationMethodList.value = stats.restorationMethodList || [];
+      miningMethodList.value = stats.miningMethodList || [];
+      landTypeList.value = stats.landTypeList || [];
+      ndviStats.value = stats.ndviStats || ndviStats.value;
+      changeAreaStats.value = stats.changeAreaStats || changeAreaStats.value;
+      mineChangeAreaList.value = stats.mineChangeAreaList || [];
+    } catch (e) {
+      // 地图与侧栏统计相互独立：stats 失败只报统计错误，不推翻已渲染的地图
+      console.error('Stats load error:', e);
+      dataLoadError.value = extractErrorMessage(e, '项目统计加载失败，请稍后刷新重试');
     }
   };
 

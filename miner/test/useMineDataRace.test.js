@@ -57,3 +57,34 @@ test('FR-03 打开新矿山时清空旧数据、置 loading，并丢弃过期响
   await pa;
   assert.equal(mineChangeMatrix.value.fid, 'B');
 });
+
+test('底图 manifest 不等 /stats：stats 慢时地图先渲染，统计后到', async () => {
+  const { loadData, mapManifest, mineTotal } = useMineData(() => 1);
+  const pending = {};
+  setupAdapter([
+    { match: '/map/manifest', run: ok({ tile_url: '/tiles/projects/1/2/{z}/{x}/{y}.png' }) },
+    { match: '/geojson', run: ok({ type: 'FeatureCollection', features: [] }) },
+    { match: '/stats', run: (resolve, _reject, config) => { pending.stats = () => resolve({ data: { data: { mineTotal: 5 } }, status: 200, statusText: 'OK', headers: {}, config }); } },
+  ]);
+  const loading = loadData();
+  await new Promise((r) => setImmediate(r));
+  // /stats 还挂着：地图 manifest 必须已经落地（切项目时底图先出现，不等侧栏聚合）
+  assert.ok(mapManifest.value?.tile_url, 'manifest 应在 stats 之前先落到 mapManifest');
+  assert.equal(mineTotal.value, 0);
+  pending.stats();
+  await loading;
+  assert.equal(mineTotal.value, 5);
+});
+
+test('stats 失败不推翻已渲染的地图，只报统计错误', async () => {
+  const { loadData, mapManifest, dataLoadError } = useMineData(() => 1);
+  setupAdapter([
+    { match: '/map/manifest', run: ok({ tile_url: '/tiles/projects/1/2/{z}/{x}/{y}.png' }) },
+    { match: '/geojson', run: ok({ type: 'FeatureCollection', features: [] }) },
+    { match: '/stats', run: fail },
+  ]);
+  await loadData();
+  assert.ok(mapManifest.value?.tile_url, 'stats 失败时底图 manifest 必须保留');
+  // 错误要浮出来（取服务端 msg 口径），但地图不因此清空
+  assert.ok(dataLoadError.value, 'stats 失败必须给出可见错误');
+});

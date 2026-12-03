@@ -114,6 +114,10 @@ class TestProjectMapIsolation(unittest.TestCase):
                 self.assertTrue(manifest["map_ready"])
                 self.assertIn(f"/tiles/projects/{second['id']}/", manifest["tile_url"])
                 self.assertIn(f"/api/projects/{second['id']}/", manifest["api_tile_url"])
+                # 当前底图来源标识：地图页角标展示"这个项目的底图是哪张/第几版"，
+                # 多项目激活同一张导入影像时不至于误会底图没跟项目切换（2026-12-03）
+                self.assertEqual(manifest["basemap_name"], "source.tif")
+                self.assertEqual(manifest["basemap_version"], 1)
             finally:
                 if previous_root is None:
                     os.environ.pop("PROJECT_STORAGE_ROOT", None)

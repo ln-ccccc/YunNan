@@ -65,8 +65,13 @@
             @click="showSourceImagery = !showSourceImagery"
           >影</button>
         </div>
+        <!-- 当前项目激活的底图来源：底图按项目隔离，多项目选了同一张导入影像时
+             角标写明，不再误会"切换项目底图没变"（2026-12-03 使用人反馈） -->
+        <div v-if="mapManifest?.basemap_name" class="map-basemap-badge">
+          当前底图：{{ mapManifest.basemap_name }}<span v-if="mapManifest?.basemap_version"> · v{{ mapManifest.basemap_version }}</span>
+        </div>
       </MapContainer>
-      <div v-else class="map-unavailable">{{ dataLoadError || '项目离线地图加载中…' }}</div>
+      <div v-else class="map-unavailable">{{ mapUnavailableText }}</div>
 
       <RightSidebar
         :treatedCount="treatedCount"
@@ -187,6 +192,15 @@ const sourceImageryTitle = computed(() => {
 const mapContainerRef = ref(null);
 const resizeListener = createWindowResizeListener(() => {
   mapContainerRef.value?.invalidateSize?.();
+});
+// 地图占位文案分三种情况：加载错误 / 项目根本没激活底图（给出行动指引，不再
+// 永远停在"加载中…"）/ 真加载中
+const mapUnavailableText = computed(() => {
+  if (dataLoadError.value) return dataLoadError.value;
+  if (mapManifest.value && !mapManifest.value.tile_url) {
+    return '该项目尚未激活离线底图：请在项目工作台「配置空间资源 → 选择底图」中激活后回到本页。';
+  }
+  return '项目离线地图加载中…';
 });
 const {
   imageryAssets, imageryAssetsLoading, imageryAssetsError,
@@ -428,6 +442,22 @@ defineExpose({
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+.map-basemap-badge {
+  position: absolute;
+  left: 16px;
+  top: 16px;
+  z-index: 900;
+  max-width: 60%;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: rgba(10, 25, 41, 0.72);
+  border: 1px solid rgba(78, 205, 196, 0.3);
+  color: #cfe8ff;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .map-tool-btn {
   width: 30px; height: 30px;
