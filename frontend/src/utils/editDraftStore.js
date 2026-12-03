@@ -117,6 +117,31 @@ export async function clearEditDraft(key) {
   }
 }
 
+/** 只删除用户确认时看到的草稿，避免删除其他标签页之后写入的新内容。 */
+export async function clearEditDraftIfUnchanged(key, draft) {
+  try {
+    const expected = JSON.stringify(draft);
+    const db = await openDb();
+    return await new Promise((resolve, reject) => {
+      const transaction = db.transaction(STORE_NAME, 'readwrite');
+      const store = transaction.objectStore(STORE_NAME);
+      const request = store.get(key);
+      let result = 'changed';
+      request.onsuccess = () => {
+        if (request.result !== undefined && JSON.stringify(request.result) === expected) {
+          store.delete(key);
+          result = 'deleted';
+        }
+      };
+      transaction.oncomplete = () => resolve(result);
+      transaction.onabort = transaction.onerror = () => reject(transaction.error || new Error('本地草稿删除失败'));
+    });
+  } catch (error) {
+    console.warn('[edit-draft] 草稿清除失败', error);
+    return 'failed';
+  }
+}
+
 /**
  * 打开成果时这份草稿怎么处置（纯函数，界面与测试共用）。
  *   none       没有草稿

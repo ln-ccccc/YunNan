@@ -302,6 +302,7 @@ test('reloadResult no longer waits for the revision list before the canvas is re
     [
       'await this.confirmDiscardUnsaved()',
       'await this.flushLocalDraft()',
+      'await this.$router.replace(routeTransition.previous)',
       'await getClassificationResult(this.context.projectId, this.context.resultId)',
       'await this.$nextTick()',
     ],

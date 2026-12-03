@@ -80,7 +80,8 @@ test('drafts from other sessions require explicit confirmation before deletion',
   const end = source.indexOf('restoreLocalDraft(draft)', start);
   assert.ok(start > 0 && end > start);
   assert.match(source.slice(start, end), /await this\.\$confirm/);
-  assert.match(source.slice(start, end), /if \(confirmed\) await clearEditDraft\(key\)/);
+  assert.match(source.slice(start, end), /clearEditDraftIfUnchanged\(key, draft\)/);
+  assert.match(source.slice(start, end), /草稿已变化/);
 });
 
 test('network or timeout errors do not claim an unverified local draft exists', () => {
@@ -100,4 +101,69 @@ test('changing the result route is guarded before the address changes', () => {
   assert.match(guard, /confirmDiscardUnsaved/);
   assert.match(guard, /flushLocalDraft/);
   assert.match(guard, /next\(false\)/);
+});
+
+test('reloading after a conflict preserves the old draft when editing the new revision', async () => {
+  const source = readFileSync(new URL('../src/views/mainfun/ClassificationResultEditor.vue', import.meta.url), 'utf8');
+  const methodsStart = source.indexOf('    currentDraftKey() {');
+  const methodsEnd = source.indexOf('    // 打开成果时看本机有没有它的草稿', methodsStart);
+  const methods = source.slice(methodsStart, methodsEnd).trim().replace(/,\s*$/, '');
+  const saved = new Map();
+  const editor = new Function('sessionDraftKey', 'saveEditDraft', `return ({${methods}})`)(
+    draftStore.sessionDraftKey,
+    async (key, draft) => { saved.set(key, structuredClone(draft)); return true; },
+  );
+  const reloadStart = source.indexOf('    async reloadResult() {');
+  const reloadEnd = source.indexOf('      this.destroyMap();', reloadStart);
+  const reloadHead = source.slice(reloadStart, reloadEnd).replace(/^\s*async reloadResult\(\) \{/, '');
+  editor.reloadHead = new Function(`return async function() { ${reloadHead} }`)();
+  Object.assign(editor, {
+    context: { projectId: 85, resultId: 11 }, result: { current_revision_no: 1 },
+    draftSessionId: 'old', draftWriteQueue: Promise.resolve(true), isDirty: true,
+    draw: { getAll: () => ({ features: [] }) }, currentDrawJson: () => 'old changes',
+    $route: { fullPath: '/editor' }, confirmDiscardUnsaved: async () => true,
+    newDraftSession: () => 'new', $message: { error: () => {} },
+  });
+  await editor.reloadHead();
+  editor.result.current_revision_no = 2;
+  editor.currentDrawJson = () => 'new changes';
+  assert.equal(await editor.writeLocalDraft(editor.currentDraftKey()), true);
+  assert.equal(saved.size, 2);
+  assert.equal(saved.get('85:11:old').baseRevision, 1);
+  assert.equal(saved.get('85:11:old').drawJson, 'old changes');
+  assert.equal(saved.get('85:11:new').baseRevision, 2);
+});
+
+test('a confirmed route change stops reloading when its final draft write fails', async () => {
+  const source = readFileSync(new URL('../src/views/mainfun/ClassificationResultEditor.vue', import.meta.url), 'utf8');
+  const start = source.indexOf('    async reloadResult() {');
+  const end = source.indexOf('      this.destroyMap();', start);
+  const head = source.slice(start, end).replace(/^\s*async reloadResult\(\) \{/, '');
+  const reload = new Function(`return async function() { ${head} }`)();
+  const replacements = [];
+  const editor = {
+    routeReloadConfirmed: { target: '/next', previous: '/previous' }, $route: { fullPath: '/next' }, reloadSeq: 7,
+    $router: { replace: async (path) => { replacements.push(path); editor.$route.fullPath = path; } },
+    flushLocalDraft: async () => false,
+    confirmDiscardUnsaved: async () => { throw new Error('不应二次确认'); },
+    newDraftSession: () => 'new',
+  };
+  await reload.call(editor);
+  assert.equal(editor.reloadSeq, 7);
+  assert.deepEqual(replacements, ['/previous']);
+});
+
+test('route leave and route update both cancel navigation if draft persistence fails', async () => {
+  const source = readFileSync(new URL('../src/views/mainfun/ClassificationResultEditor.vue', import.meta.url), 'utf8');
+  const start = source.indexOf('  async beforeRouteLeave(');
+  const end = source.indexOf('  methods: {', start);
+  const guards = source.slice(start, end).trim().replace(/,\s*$/, '');
+  const editor = new Function(`return ({${guards}})`)();
+  editor.confirmDiscardUnsaved = async () => true;
+  editor.flushLocalDraft = async () => false;
+  for (const guard of ['beforeRouteLeave', 'beforeRouteUpdate']) {
+    const results = [];
+    await editor[guard]({ fullPath: '/next' }, {}, (value) => results.push(value));
+    assert.deepEqual(results, [false]);
+  }
 });

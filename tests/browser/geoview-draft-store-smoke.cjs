@@ -37,6 +37,22 @@ const { chromium } = require(process.env.PLAYWRIGHT_PACKAGE || 'playwright');
     const remaining = await second.evaluate(async () => (await (await import('/store.js')).loadResultDrafts(85, 11)));
     assert.deepEqual(remaining.map(({ key }) => key), ['85:11:second', '85:11']);
     assert.equal(remaining[0].draft.baseRevision, 2);
+    const oldSnapshot = remaining[0].draft;
+    assert.equal(await write(second, 'second', 3), true);
+    const deletedOld = await first.evaluate(async ({ oldSnapshot }) => {
+      const store = await import('/store.js');
+      if (typeof store.clearEditDraftIfUnchanged !== 'function') return 'missing';
+      return store.clearEditDraftIfUnchanged('85:11:second', oldSnapshot);
+    }, { oldSnapshot });
+    assert.equal(deletedOld, 'changed', '其他标签更新后的草稿不能被旧确认删除');
+    const latest = await second.evaluate(async () => (await (await import('/store.js')).loadEditDraft('85:11:second')));
+    assert.equal(latest.baseRevision, 3);
+    const deletedCurrent = await first.evaluate(async ({ latest }) => {
+      const store = await import('/store.js');
+      return store.clearEditDraftIfUnchanged('85:11:second', latest);
+    }, { latest });
+    assert.equal(deletedCurrent, 'deleted');
+    assert.equal(await second.evaluate(async () => (await (await import('/store.js')).loadEditDraft('85:11:second'))), null);
     console.log('PASS: 独立会话草稿、旧草稿兼容及按成果隔离');
   } finally {
     if (browser) await browser.close();

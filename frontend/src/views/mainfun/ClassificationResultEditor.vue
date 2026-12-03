@@ -275,6 +275,7 @@ import global from '@/global';
 import { setUnsavedEditsProvider } from '@/utils/unsavedEdits.js';
 import {
   clearEditDraft,
+  clearEditDraftIfUnchanged,
   decideDraftAction,
   loadResultDrafts,
   saveEditDraft,
@@ -538,13 +539,15 @@ export default {
   },
   watch: {
     '$route.fullPath'() {
+      if (this.routeRollbackPath === this.$route.fullPath) {
+        this.routeRollbackPath = null;
+        return;
+      }
       this.reloadResult();
     },
   },
   created() {
-    const random = new Uint32Array(4);
-    window.crypto.getRandomValues(random);
-    this.draftSessionId = Array.from(random, (value) => value.toString(16).padStart(8, '0')).join('');
+    this.draftSessionId = this.newDraftSession();
     this.draftWriteQueue = Promise.resolve(true);
     // 编辑完成后的权威校验（2026-11-24）：面的合法性由后端几何引擎判定，与保存共用同一个
     // 判定函数。此前前端自带三套几何判定（turf booleanWithin、采样式越界检测、手写的有效性
@@ -605,14 +608,23 @@ export default {
     next();
   },
   async beforeRouteUpdate(to, from, next) {
+    if (this.routeRollbackPath === to.fullPath) {
+      next();
+      return;
+    }
     if (!(await this.confirmDiscardUnsaved()) || !(await this.flushLocalDraft())) {
       next(false);
       return;
     }
-    this.routeReloadConfirmed = to.fullPath;
+    this.routeReloadConfirmed = { target: to.fullPath, previous: from.fullPath };
     next();
   },
   methods: {
+    newDraftSession() {
+      const random = new Uint32Array(4);
+      window.crypto.getRandomValues(random);
+      return Array.from(random, (value) => value.toString(16).padStart(8, '0')).join('');
+    },
     // 三处未保存丢弃防线共用（P1-7）：重新加载 / 路由切换 / 浏览器关闭或刷新
     confirmDiscardUnsaved() {
       if (!unsavedWork(this.isDirty, this.isSketching())) return Promise.resolve(true);
@@ -634,12 +646,29 @@ export default {
       event.returnValue = '';
     },
     async reloadResult() {
-      const routeConfirmed = this.routeReloadConfirmed === this.$route.fullPath;
+      const routeTransition = this.routeReloadConfirmed?.target === this.$route.fullPath
+        ? this.routeReloadConfirmed : null;
       this.routeReloadConfirmed = null;
-      if (!routeConfirmed) {
+      if (!routeTransition) {
         if (!(await this.confirmDiscardUnsaved())) return;
-        if (!(await this.flushLocalDraft())) return;
       }
+      if (!(await this.flushLocalDraft())) {
+        if (routeTransition && this.$route.fullPath === routeTransition.target) {
+          this.routeRollbackPath = routeTransition.previous;
+          try {
+            await this.$router.replace(routeTransition.previous);
+            if (this.$route.fullPath !== routeTransition.previous) {
+              this.routeRollbackPath = null;
+              this.$message.error('未能返回原成果地址，请先导出当前画布草稿。');
+            }
+          } catch (error) {
+            this.routeRollbackPath = null;
+            this.$message.error('未能返回原成果地址，请先导出当前画布草稿。');
+          }
+        }
+        return;
+      }
+      this.draftSessionId = this.newDraftSession();
       // 新上下文从「没有未保存修改」开始：本机草稿要等读完之后由用户决定去留
       this.draftHadEdits = false;
       // 竞态守卫：两次 reload 并发时（前进/后退、重复进入），先发后至的旧响应
@@ -1255,7 +1284,7 @@ export default {
             this.restoreLocalDraft(draft);
             return;
           }
-          if (choice === 'cancel') await this.discardStoredDraft(entry.key, seq);
+          if (choice === 'cancel') await this.discardStoredDraft(entry.key, draft, seq);
           continue;
         }
         const choice = await this.$confirm(
@@ -1264,18 +1293,22 @@ export default {
           { confirmButtonText: '下载草稿文件', cancelButtonText: '丢弃草稿', distinguishCancelAndClose: true, type: 'warning', closeOnClickModal: false },
         ).then(() => 'download', (reason) => reason);
         if (seq !== this.reloadSeq) return;
-        if (choice === 'cancel') await this.discardStoredDraft(entry.key, seq);
+        if (choice === 'cancel') await this.discardStoredDraft(entry.key, draft, seq);
         if (choice === 'download') this.downloadLocalDraft(draft);
       }
     },
-    async discardStoredDraft(key, seq) {
+    async discardStoredDraft(key, draft, seq) {
       const confirmed = await this.$confirm(
         '这份草稿可能来自另一个仍在编辑的标签页。删除后无法恢复，确定删除吗？',
         '删除本机草稿',
         { confirmButtonText: '删除草稿', cancelButtonText: '保留草稿', type: 'warning' },
       ).then(() => true, () => false);
       if (seq !== this.reloadSeq) return;
-      if (confirmed) await clearEditDraft(key);
+      if (confirmed) {
+        const result = await clearEditDraftIfUnchanged(key, draft);
+        if (result === 'changed') this.$message.warning('草稿已变化，未删除。请重新打开成果后再检查。');
+        if (result === 'failed') this.$message.error('本机草稿删除失败，请检查浏览器存储权限。');
+      }
     },
     restoreLocalDraft(draft) {
       let featureCollection;
