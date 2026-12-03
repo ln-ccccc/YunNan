@@ -49,3 +49,18 @@ test('mine tooltip binds a DOM element instead of raw name string', () => {
     'tooltip content must flow through textContent',
   );
 });
+
+test('mine polygons are the only representation (no fixed-size circle dots)', () => {
+  // 2026-12-03 使用人反馈：矿山范围不用固定大小的圆点球表示，放大缩小都直接看
+  // 多边形本身——圆点球会盖住真实形状与相对位置。守护圆点层不再回归。
+  assert.doesNotMatch(
+    mapContainerSource,
+    /circleMarker/,
+    'mine map must render polygons only, no circleMarker dot layer',
+  );
+  assert.match(
+    mapContainerSource,
+    /weight:\s*2/,
+    'polygon stroke stays 2px so mines remain visible at province zoom',
+  );
+});

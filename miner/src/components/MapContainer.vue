@@ -62,14 +62,15 @@ const localTileDisplayMaxZoom = Math.max(localTileMaxNativeZoom, 15);
 //   是矢量，放大后才看得清。原先地图最大缩放钉死在瓦片最高层级（生产 15 级），
 //   一座 400 米的矿山在屏幕上只有约 100 像素宽，里面的图斑根本看不清。
 // - 打开地图时的初始定位原先最多 12 级，小项目的矿山只是个十几像素的点。
-// - 低缩放级别下矿山多边形只有几个像素：加固定大小的圆点标记，放大后自动隐藏。
+// 2026-12-03 使用人反馈：矿山范围不用固定大小的圆点球表示，放大缩小都直接看多边形本身——
+// 圆点球会盖住矿山的真实形状和相对位置（聚集区一片圆互相遮挡）。低缩放下多边形虽只有
+// 几个像素，但描边加粗到 2px 后每个矿山仍以真实形状呈现，canvas 命中容差保证点击可达。
 const PROJECT_TILE_OVERZOOM = 4;
 const MAP_DISPLAY_MAX_ZOOM = 19;
 const INITIAL_FIT_MAX_ZOOM = 16;
 // 定位到矿山时停在约 17 级（约 1 米/像素）：登记影像的原生分辨率多在 1 米上下，
 // 再放大只是把影像拉成马赛克，不会多出细节；矿界与图斑在这个级别已经看得清
 const LOCATE_MINE_MAX_ZOOM = 17;
-const MINE_MARKER_MAX_ZOOM = 14;
 // 选中的矿山用描边高亮、填充近乎透明：52% 的状态色填充会把下面的影像染成一片色罩
 const SELECTED_MINE_STYLE = { weight: 3, color: '#16383c', fillColor: '#16383c', fillOpacity: 0.08 };
 
@@ -255,7 +256,6 @@ const initMap = () => {
   // 图层切换控件已移除（2026-09-25）：部署中仅影像底图有瓦片，标准/地形切换无意义，
   // 默认图层固定 currentLayer（satellite）
   L.control.scale({ position: 'bottomleft', imperial: false, metric: true }).addTo(map.value);
-  map.value.on('zoomend', syncMineMarkers);
   initGraticule();
 };
 
@@ -306,7 +306,7 @@ const getMineColor = (feature) => {
   return '#fab1a0';
 };
 
-// 矿山悬浮名称：多边形与圆点标记共用
+// 矿山悬浮名称（多边形层）
 const bindMinePopup = (layer, feature) => {
   const name = feature.properties.mine_name || feature.properties.name || `ID: ${feature.properties.FID_1}`;
   // 矿山名来自第三方 KML/GeoJSON 导入，Leaflet 对字符串按 HTML 渲染；
@@ -334,16 +334,6 @@ const fitMineLayerBounds = () => {
     paddingBottomRight: [24, 30],
     maxZoom: Math.min(INITIAL_FIT_MAX_ZOOM, map.value.getMaxZoom())
   });
-};
-
-// 低缩放级别下矿山多边形只有几个像素：显示固定大小的圆点标记，放大到图斑看得清后隐藏
-let mineMarkerLayer = null;
-
-const syncMineMarkers = () => {
-  if (!map.value || !mineMarkerLayer) return;
-  const showMarkers = map.value.getZoom() <= MINE_MARKER_MAX_ZOOM;
-  if (showMarkers && !map.value.hasLayer(mineMarkerLayer)) mineMarkerLayer.addTo(map.value);
-  if (!showMarkers && map.value.hasLayer(mineMarkerLayer)) map.value.removeLayer(mineMarkerLayer);
 };
 
 // 选中矿山的当年原始影像：叠在项目底图之上、矿山边界之下（2026-12-01 使用人视角审视）。
@@ -418,7 +408,9 @@ const renderMapMarkers = () => {
       const color = getMineColor(feature);
       return {
         color,
-        weight: 1.5,
+        // 描边 2px：低缩放下多边形仅几个像素，稍粗的描边让它以真实形状可见
+        //（不再叠加固定大小的圆点，2026-12-03 使用人反馈）
+        weight: 2,
         opacity: 0.95,
         fillColor: color,
         fillOpacity: 0.52
@@ -446,32 +438,6 @@ const renderMapMarkers = () => {
       });
     }
   }).addTo(map.value);
-
-  // 每座矿山一个固定大小的圆点（与多边形同色、白描边），在低缩放级别代替看不清的多边形
-  if (mineMarkerLayer) {
-    map.value.removeLayer(mineMarkerLayer);
-    mineMarkerLayer = null;
-  }
-  const markers = [];
-  mineLayer.value.eachLayer((layer) => {
-    const marker = L.circleMarker(layer.getBounds().getCenter(), {
-      renderer: mineRenderer,
-      radius: 5,
-      color: '#ffffff',
-      weight: 1.2,
-      fillColor: getMineColor(layer.feature),
-      fillOpacity: 0.95,
-    });
-    bindMinePopup(marker, layer.feature);
-    marker.on('click', () => {
-      const bounds = layer.getBounds();
-      selectMineLayer(layer);
-      emit('select-mine', { feature: layer.feature, center: bounds.getCenter(), bounds });
-    });
-    markers.push(marker);
-  });
-  mineMarkerLayer = L.layerGroup(markers);
-  syncMineMarkers();
 
   if (!hasFitInitialBounds && props.minesData.length > 0) {
     fitMineLayerBounds();
