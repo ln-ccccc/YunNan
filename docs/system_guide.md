@@ -173,5 +173,4 @@ GET /tiles/projects/{projectId}/{resourceId}/{z}/{x}/{y}.png
   - 启动门禁：七个云南容器必须全部为 `running`；`yunnan-backend`、`yunnan-frontend`、`yunnan-miner-api`、`yunnan-miner-web`、`yunnan-mysql` 还必须为 `healthy`，两个 Worker 只要求 `running`
   - 安全：整个迁移目录包含 `.env`、`backend/.flaskenv`、数据库及业务文件，必须通过受控介质或可信链路传输
   - 失败处理：不得自行删除、重建或覆盖已创建的云南容器和卷；保留完整错误输出，由运维按 `yunnan.offline.restore=<runId>` 标签核对恢复归属后处理
-- Docker 调试历史归档（禁止用于云南部署）：`docs/docker_hotfix_debug.md`
 - 重启排障：`docs/docker_restart_guide.md`
