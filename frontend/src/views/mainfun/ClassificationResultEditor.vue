@@ -98,6 +98,9 @@
           >{{ validationNotice.text }}</span>
         </div>
         <div class="toolbar-actions">
+          <el-button :type="drawMode === 'simple_select' ? 'primary' : ''" :disabled="saving || sketching" plain @click="activateSelect">选择</el-button>
+          <el-button :type="sketching ? 'primary' : ''" :disabled="saving || sketching" plain @click="activateDraw">绘制</el-button>
+          <el-button :disabled="saving || sketching || !selectedDrawIds.length" plain @click="deleteSelectedFeatures">删除选中</el-button>
           <el-button :disabled="(!canUndo && !sketching) || saving" plain title="Ctrl+Z" @click="undoLastEdit">撤销</el-button>
           <el-button :disabled="!canRedo || saving" plain title="Ctrl+Y" @click="redoLastEdit">重做</el-button>
           <el-button :disabled="!isDirty || saving" plain @click="discardAllEdits">放弃全部修改</el-button>
@@ -147,14 +150,14 @@
         <aside v-else class="editor-panel class-panel">
           <div class="panel-heading">
             <span>地类</span>
-            <small>选中面后点击可改类别</small>
+            <small>{{ selectedDrawIds.length ? (mixedClassSelection ? '选中图斑地类混合，点击批量改类' : '选中图斑，点击修改地类') : '无选中图斑：点击设置新建默认地类' }}</small>
             <button class="panel-toggle" type="button" title="收起，给地图腾出宽度" @click="togglePanel('class')">收起</button>
           </div>
           <button
             v-for="definition in result.classes || []"
             :key="definition.class_code"
             class="class-option"
-            :class="{ active: activeClassCode === definition.class_code }"
+            :class="{ active: displayedClassCode === definition.class_code }"
             type="button"
             :disabled="saving"
             @click="selectClass(definition.class_code)"
@@ -163,6 +166,37 @@
             <span>{{ definition.class_name_zh || definition.class_name }}</span>
             <small>{{ definition.class_name }}</small>
           </button>
+          <div v-if="selectedRows.length" class="feature-selection">
+            <template v-if="selectedRows.length === 1">
+              <strong>图斑 {{ selectedRows[0].label }}</strong>
+              <div>地类：{{ className(selectedRows[0].classCode) }}</div>
+              <div>面积约 {{ formatArea(selectedRows[0].area) }} m² · {{ selectedRows[0].vertices }} 个顶点</div>
+            </template>
+            <template v-else>
+              <strong>已选 {{ selectedRows.length }} 个图斑</strong>
+              <div>地类：{{ mixedClassSelection ? '混合' : className(selectedRows[0].classCode) }}</div>
+              <div>面积合计约 {{ formatArea(selectedArea) }} m²</div>
+              <small>各图斑面积相加，重叠部分会重复计算；正式统计以后端为准。</small>
+            </template>
+          </div>
+          <details class="feature-list">
+            <summary>图斑列表（{{ featureRows.length }}）</summary>
+            <input v-model="featureSearch" aria-label="搜索图斑编号" placeholder="搜索图斑编号">
+            <select v-model="featureClassFilter" aria-label="筛选图斑地类">
+              <option value="">全部地类</option>
+              <option v-for="definition in result.classes || []" :key="definition.class_code" :value="String(definition.class_code)">{{ definition.class_name_zh || definition.class_name }}</option>
+            </select>
+            <div class="feature-navigation">
+              <button type="button" :disabled="!filteredFeatureRows.length || sketching" @click="navigateFeature(-1)">上一个图斑</button>
+              <button type="button" :disabled="!filteredFeatureRows.length || sketching" @click="navigateFeature(1)">下一个图斑</button>
+            </div>
+            <p v-if="!filteredFeatureRows.length">没有匹配图斑</p>
+            <button v-for="row in filteredFeatureRows" :key="row.id" type="button" class="feature-row" :class="{ active: selectedDrawIds.includes(row.id) }" :disabled="sketching" @click="locateFeature(row.id)">
+              <span>{{ row.label }}</span><small>{{ className(row.classCode) }} · 约 {{ formatArea(row.area) }} m²</small>
+            </button>
+          </details>
+          <label class="fill-control">填充透明度 <input v-model.number="fillOpacity" type="range" min="0" max="0.8" step="0.05" @input="applyFillOpacity"> {{ Math.round(fillOpacity * 100) }}%</label>
+          <label class="fill-control"><input v-model="outlineOnly" type="checkbox" @change="applyFillOpacity"> 仅显示边界</label>
           <div class="panel-note">
             使用地图右上角的绘制按钮新建面；单击选中后可拖动顶点、改类或删除，Shift+点击可多选
             （多选后改类即批量改类，两个及以上同地类面可合并）。保存后会生成新的不可变版本。
@@ -262,6 +296,7 @@ import {
   rewriteFeatureCollectionJson,
 } from '@/utils/classificationEditor.mjs';
 import { createEditorHistory } from '@/utils/classificationEditorHistory.mjs';
+import { featureSummary, selectionClass, filterFeatureRows, shortcutAction, survivingSelection } from '@/utils/editorFeatureList.mjs';
 import {
   SOURCE_IMAGERY_LAYER_ID,
   SOURCE_IMAGERY_SOURCE_ID,
@@ -316,7 +351,7 @@ function drawStyles() {
       filter: ['all', ['==', '$type', 'Polygon']],
       paint: {
         'fill-color': ['case', ['==', ['get', 'active'], 'true'], '#f59e0b', classColorExpression()],
-        'fill-opacity': 0.32,
+        'fill-opacity': 0.2,
       },
     },
     {
@@ -330,7 +365,7 @@ function drawStyles() {
         // 官方 theme 即 ['==',['get','active'],'true']；dasharray 数组字面量必须
         // literal 包裹（裸数组被 style-spec 当表达式解析，加层抛错中断渲染）
         'line-dasharray': ['case', ['==', ['get', 'active'], 'true'], ['literal', [0.2, 2]], ['literal', [2, 0]]],
-        'line-width': 2,
+        'line-width': ['case', ['==', ['get', 'active'], 'true'], 3.5, 2],
       },
     },
     {
@@ -424,6 +459,11 @@ export default {
       isDirty: false,
       activeClassCode: 0,
       selectedDrawIds: [],
+      featureRows: [],
+      featureSearch: '',
+      featureClassFilter: '',
+      fillOpacity: 0.2,
+      outlineOnly: false,
       // 选中面的地类集合（合并按钮置灰依据，E2-b）：与 selectedDrawIds 同步维护，
       // 只经 setSelectedDrawIds 写入
       selectedClassCodes: [],
@@ -478,6 +518,13 @@ export default {
     mixedClassSelection() {
       return this.selectedClassCodes.length > 1;
     },
+    displayedClassCode() { return selectionClass(this.selectedClassCodes, this.activeClassCode); },
+    filteredFeatureRows() { return filterFeatureRows(this.featureRows, this.featureSearch, this.featureClassFilter); },
+    selectedRows() {
+      const ids = new Set(this.selectedDrawIds);
+      return this.featureRows.filter((row) => ids.has(row.id));
+    },
+    selectedArea() { return this.selectedRows.reduce((sum, row) => sum + row.area, 0); },
     // 绘制进行中（响应式，供模板用；判定口径同 isSketching）
     sketching() {
       return this.drawMode === SKETCH_MODE;
@@ -515,6 +562,7 @@ export default {
     });
     // 已是消除锯齿结果的面：接口不保证幂等，对没再改过的面不重复简化
     this.simplifiedResults = createSimplifiedRegistry();
+    this.featureSummaryCache = new globalThis.Map();
   },
   mounted() {
     document.addEventListener('keydown', this.handleKeydown);
@@ -719,6 +767,11 @@ export default {
           },
         });
         this.map.addControl(this.draw, 'top-right');
+        const polygonButton = this.map.getContainer().querySelector('.mapbox-gl-draw_polygon');
+        const trashButton = this.map.getContainer().querySelector('.mapbox-gl-draw_trash');
+        if (polygonButton) { polygonButton.title = '绘制图斑'; polygonButton.setAttribute('aria-label', '绘制图斑'); }
+        if (trashButton) { trashButton.title = '删除选中'; trashButton.setAttribute('aria-label', '删除选中'); }
+        this.applyFillOpacity();
         // 顶点模式下没有选中顶点时，删除按钮与 Delete/Backspace 都是无操作（mapbox-gl-draw 1.5
         // 行为，2026-11 验收遗留）：没有效果也没有提示，用户以为删除坏了。这里给出引导。
         const guideTrashWithoutVertex = () => {
@@ -906,6 +959,8 @@ export default {
       }
       this.map = null;
       this.draw = null;
+      this.featureRows = [];
+      this.featureSummaryCache.clear();
       this.tileTemplate = null;
       this.sourceImagery = null;
       this.drawMode = 'simple_select';
@@ -969,6 +1024,66 @@ export default {
       this.selectedDrawIds = drawIds;
       this.syncSelectionClassCodes();
     },
+    refreshFeatureRows() {
+      if (!this.draw) { this.featureRows = []; return; }
+      const next = new globalThis.Map();
+      this.featureRows = this.draw.getAll().features.map((feature) => {
+        const key = JSON.stringify(feature.geometry);
+        const cached = this.featureSummaryCache.get(feature.id);
+        const row = cached?.key === key ? { ...cached.row, label: feature.properties?.feature_id || String(feature.id), classCode: feature.properties?.class_code } : featureSummary(feature);
+        next.set(feature.id, { key, row });
+        return row;
+      });
+      this.featureSummaryCache = next;
+    },
+    className(code) {
+      const definition = (this.result?.classes || []).find((item) => String(item.class_code) === String(code));
+      return definition?.class_name_zh || definition?.class_name || '未知地类';
+    },
+    formatArea(area) { return Number(area || 0).toFixed(2); },
+    locateFeature(id) {
+      if (!this.draw || this.isSketching()) return;
+      let feature;
+      try { feature = this.draw.get(id); } catch (_) { return; }
+      if (!feature) return;
+      this.draw.changeMode('simple_select', { featureIds: [id] });
+      this.setSelectedDrawIds([id]);
+      const bounds = resolveFocusBounds({ type: 'FeatureCollection', features: [feature] }, null, null);
+      if (bounds && this.map) this.map.fitBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], { padding: 60, maxZoom: 21, duration: 350 });
+    },
+    navigateFeature(direction) {
+      const rows = this.filteredFeatureRows;
+      if (!rows.length) return;
+      const index = rows.findIndex((row) => row.id === this.selectedDrawIds[0]);
+      const next = index < 0 ? (direction < 0 ? rows.length - 1 : 0) : (index + direction + rows.length) % rows.length;
+      this.locateFeature(rows[next].id);
+    },
+    activateSelect() {
+      if (!this.draw || this.saving || this.isSketching()) return;
+      this.draw.changeMode('simple_select', { featureIds: this.selectedDrawIds });
+    },
+    activateDraw() {
+      if (!this.draw || this.saving || this.isSketching()) return;
+      this.draw.changeMode(SKETCH_MODE);
+      this.setSelectedDrawIds([]);
+      this.map?.getCanvas().focus();
+    },
+    deleteSelectedFeatures() {
+      if (!this.draw || this.saving || this.isSketching() || !this.selectedDrawIds.length) return;
+      const ids = [...this.selectedDrawIds];
+      this.draw.delete(ids);
+      this.validationCoordinator.removed(ids);
+      this.simplifiedResults.retainOnly(new Set(this.canvasGeometryKeys().keys()));
+      this.setSelectedDrawIds([]);
+      this.recordMutation('delete');
+    },
+    applyFillOpacity() {
+      if (!this.map) return;
+      for (const suffix of ['cold', 'hot']) {
+        const id = `gl-draw-polygon-fill.${suffix}`;
+        if (this.map.getLayer(id)) this.map.setPaintProperty(id, 'fill-opacity', this.outlineOnly ? 0 : this.fillOpacity);
+      }
+    },
     syncSelectionClassCodes() {
       // draw.get 对已不存在的要素会抛错，逐个安全读取
       const codes = new Set();
@@ -1014,6 +1129,7 @@ export default {
       this.canUndo = Boolean(this.history?.canUndo);
       this.canRedo = Boolean(this.history?.canRedo);
       this.isDirty = Boolean(this.history?.isDirty(this.currentDrawJson()));
+      this.refreshFeatureRows();
       this.syncLocalDraft();
     },
     // 未保存的编辑随手存一份到本机（2026-12-01 使用人可靠性）：误刷新、误关闭标签页、
@@ -1143,7 +1259,6 @@ export default {
       const previous = this.history.undo(this.currentDrawJson());
       if (!previous) return;
       this.replaceCanvas(JSON.parse(previous));
-      this.setSelectedDrawIds([]);
       this.syncHistoryState();
     },
     redoLastEdit() {
@@ -1152,13 +1267,13 @@ export default {
       const next = this.history.redo(this.currentDrawJson());
       if (!next) return;
       this.replaceCanvas(JSON.parse(next));
-      this.setSelectedDrawIds([]);
       this.syncHistoryState();
     },
     // 程序化替换整幅画布（撤销 / 重做）。draw.set() 不发 draw 事件，所以在这里对比替换前后：
     // 几何变了的面重新送后端校验，已经不在画布上的面不再跟踪
     replaceCanvas(featureCollection) {
       const before = this.canvasGeometryKeys();
+      const selected = this.draw.getSelected().features;
       this.suppressDrawEvents = true;
       try {
         this.draw.set(featureCollection);
@@ -1168,16 +1283,25 @@ export default {
       const after = this.canvasGeometryKeys();
       this.simplifiedResults.retainOnly(new Set(after.keys()));
       this.validationCoordinator.canvasReplaced(before, after);
+      const ids = survivingSelection(selected, this.draw.getAll().features);
+      this.draw.changeMode('simple_select', { featureIds: ids });
+      this.setSelectedDrawIds(ids);
     },
     handleKeydown(event) {
-      if (!this.draw || this.saving) return;
+      if (!this.draw) return;
       const target = event.target;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
-      const key = String(event.key || '').toLowerCase();
-      if ((event.ctrlKey || event.metaKey) && key === 'z' && !event.shiftKey) {
+      const editing = !!target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable || Boolean(target.closest?.('[contenteditable="true"]')));
+      const dialog = Boolean(document.querySelector('.el-message-box, .el-dialog[aria-modal="true"]'));
+      const action = shortcutAction(event, { editing, dialog, sketching: this.isSketching() });
+      if (action === 'save') {
+        event.preventDefault();
+        if (this.isDirty && !this.saving) this.saveDrawing();
+      } else if (action === 'undo') {
+        if (this.saving) return;
         event.preventDefault();
         this.undoLastEdit();
-      } else if ((event.ctrlKey || event.metaKey) && (key === 'y' || (key === 'z' && event.shiftKey))) {
+      } else if (action === 'redo') {
+        if (this.saving) return;
         event.preventDefault();
         this.redoLastEdit();
       }
@@ -1187,8 +1311,10 @@ export default {
       // 此时改类会被响应覆盖（2026-10-31 审计 P1）；绘制类手势无法干净冻结，
       // 由 saveDrawing 的代次+提交快照双比对兜底保留
       if (this.saving) return;
-      this.activeClassCode = classCode;
-      if (!this.draw || !this.selectedDrawIds.length) return;
+      if (!this.draw || !this.selectedDrawIds.length) {
+        this.activeClassCode = classCode;
+        return;
+      }
       this.selectedDrawIds.forEach((drawId) => {
         this.draw.setFeatureProperty(drawId, 'class_code', classCode);
       });
@@ -1381,9 +1507,9 @@ export default {
           return;
         }
         const classCode = live[0].properties?.class_code ?? this.activeClassCode;
+        const mergedDrawId = createClientFeatureId();
         this.applyCanvasChange((afterKeys) => {
           // 先 add 后 delete：add 失败（无效几何）时原图不被破坏
-          const mergedDrawId = createClientFeatureId();
           this.draw.add({
             type: 'Feature',
             id: mergedDrawId,
@@ -1396,7 +1522,8 @@ export default {
           this.validationCoordinator.removed(selected.map((feature) => feature.id));
           this.validationCoordinator.backendValidated([mergedDrawId]);
         });
-        this.setSelectedDrawIds([]);
+        this.draw.changeMode('simple_select', { featureIds: [mergedDrawId] });
+        this.setSelectedDrawIds([mergedDrawId]);
         this.recordMutation('merge');
         this.$message.success(`已合并为 1 个面（原 ${selected.length} 个）`);
       } catch (error) {
@@ -1980,6 +2107,23 @@ h1 {
 }
 
 .panel-toggle:hover { color: var(--primary-color); }
+
+.feature-selection, .feature-list, .fill-control {
+  display: block;
+  margin-top: 12px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.feature-selection strong, .feature-row span { overflow-wrap: anywhere; }
+.feature-list summary { cursor: pointer; font-weight: 700; }
+.feature-list > input, .feature-list > select { box-sizing: border-box; width: 100%; margin-top: 6px; }
+.feature-navigation { display: flex; gap: 6px; margin: 7px 0; }
+.feature-navigation button { flex: 1; }
+.feature-row { display: block; width: 100%; padding: 6px; text-align: left; border: 1px solid transparent; background: transparent; cursor: pointer; }
+.feature-row.active { border-color: var(--primary-color); background: var(--bg-secondary); }
+.feature-row small { display: block; color: var(--text-muted); }
+.fill-control input[type="range"] { width: 90px; vertical-align: middle; }
 
 .panel-heading {
   display: flex;
