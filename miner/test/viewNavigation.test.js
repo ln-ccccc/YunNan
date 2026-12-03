@@ -64,22 +64,25 @@ test('map hash keeps the project context', () => {
   assert.equal(parseProjectIdFromHash('#/map/abc'), null);
 });
 
-// 2026-10-26 布局收敛：侧栏三主入口 + 其余六模块收进"更多工具"组
-test('PRIMARY_NAV_ITEMS holds exactly the three main entries without static hashes', () => {
-  assert.deepEqual(PRIMARY_NAV_ITEMS.map((item) => item.key), ['projects', 'map', 'geoview']);
+// 2026-10-26 布局收敛：侧栏三主入口 + 其余模块收进"更多工具"组。
+// 2026-12-01：第三项由 GeoView 外链「解译平台」改为本系统的「智能解译」页（外链指向旧上传流程）
+test('PRIMARY_NAV_ITEMS holds exactly three main entries; static ones reuse the NAV_ITEMS objects', () => {
+  assert.deepEqual(PRIMARY_NAV_ITEMS.map((item) => item.key), ['projects', 'map', 'interpretation']);
   for (const item of PRIMARY_NAV_ITEMS) {
-    assert.equal(item.hash, undefined, `${item.key} 主入口不带静态 hash`);
     assert.equal(item.implemented, true, item.key);
   }
-  // projects 主入口与七模块表同源（label/implemented 单一事实来源）
-  const projectsEntry = NAV_ITEMS.find((item) => item.key === 'projects');
-  assert.equal(PRIMARY_NAV_ITEMS[0].key, projectsEntry.key);
-  assert.equal(PRIMARY_NAV_ITEMS[0].label, projectsEntry.label);
+  // 矿山地图的 hash 是动态的 #/map/:id，不带静态 hash；其余两项与七模块表同源
+  assert.equal(PRIMARY_NAV_ITEMS[1].hash, undefined);
+  for (const key of ['projects', 'interpretation']) {
+    assert.equal(PRIMARY_NAV_ITEMS.find((item) => item.key === key), NAV_ITEMS.find((item) => item.key === key));
+  }
+  // 不再有任何导航项指向 GeoView 外链
+  assert.equal(PRIMARY_NAV_ITEMS.some((item) => item.key === 'geoview'), false);
 });
 
-test('TOOL_NAV_ITEMS is the remaining six modules referencing NAV_ITEMS entries', () => {
+test('TOOL_NAV_ITEMS is the remaining modules referencing NAV_ITEMS entries', () => {
   assert.deepEqual(TOOL_NAV_ITEMS.map((item) => item.key), [
-    'imagery', 'interpretation', 'editing', 'data', 'search', 'settings',
+    'imagery', 'editing', 'data', 'search', 'settings',
   ]);
   for (const item of TOOL_NAV_ITEMS) {
     const entry = NAV_ITEMS.find((candidate) => candidate.key === item.key);

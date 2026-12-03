@@ -74,8 +74,112 @@ class TestProjectIndicesAggregate(TestProjectAPI):
         result = _aggregate_project_indices(project_id, [301, 302])
         stats = result["ndviStats"]
         self.assertEqual(stats["available_mine_count"], 0)
-        self.assertEqual(stats["mean"], 0)
+        # 无数据必须是缺失（None），不能是看起来真实的 0
+        self.assertIsNone(stats["mean"])
+        self.assertIsNone(stats["trend"])
+        self.assertEqual(stats["status"], "no_data")
         self.assertEqual(stats["yearly"], [])
+
+    def _write_points(self, project_id, fid, points, mk="stable", mean=None):
+        path = (
+            self.storage_root
+            / "projects" / str(project_id) / "outputs" / "indices" / f"{fid}.json"
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "fid": fid,
+            "ndvi": {
+                "data": [{"year": y, "value": v} for y, v in points],
+                "mean": mean, "trend": 0, "mk_trend": mk, "available": True,
+            },
+        }
+        # allow_nan：旧产物可能含 NaN，聚合必须把它当缺失
+        path.write_text(json.dumps(payload, allow_nan=True), encoding="utf-8")
+
+    def test_single_year_gives_mean_without_trend(self):
+        """验收复现：单年 0.43 曾被算成趋势 −0.43。"""
+        self.login_as_admin()
+        project_id = self._create_project("光谱单年项目")
+        self._write_points(project_id, 401, [(2023, 0.43)], mk="stable", mean=0.43)
+
+        from applications.project_hub.project_map import _aggregate_project_indices
+
+        stats = _aggregate_project_indices(project_id, [401])["ndviStats"]
+        self.assertAlmostEqual(stats["mean"], 0.43, places=4)
+        self.assertIsNone(stats["trend"])
+        self.assertEqual(stats["status"], "single_period")
+        self.assertEqual(stats["trend_years"], [])
+        self.assertEqual(stats["mk_trend_counter"]["insufficient_data"], 1)
+        self.assertEqual(stats["mk_trend_counter"]["stable"], 0)
+
+    def test_two_equal_years_is_real_zero_not_missing(self):
+        self.login_as_admin()
+        project_id = self._create_project("光谱零变化项目")
+        self._write_points(project_id, 402, [(2022, 0.43), (2025, 0.43)], mean=0.43)
+
+        from applications.project_hub.project_map import _aggregate_project_indices
+
+        stats = _aggregate_project_indices(project_id, [402])["ndviStats"]
+        self.assertEqual(stats["trend"], 0)
+        self.assertEqual(stats["status"], "ok")
+        self.assertEqual(stats["trend_years"], [2022, 2025])
+
+    def test_trend_follows_time_order_not_file_order(self):
+        self.login_as_admin()
+        project_id = self._create_project("光谱乱序项目")
+        # 文件里新年份在前：趋势仍须按 2022→2025 计算为 +0.12
+        self._write_points(project_id, 403, [(2025, 0.55), (2022, 0.43)], mean=0.49)
+
+        from applications.project_hub.project_map import _aggregate_project_indices
+
+        stats = _aggregate_project_indices(project_id, [403])["ndviStats"]
+        self.assertAlmostEqual(stats["trend"], 0.12, places=4)
+        self.assertEqual(stats["trend_years"], [2022, 2025])
+
+    def test_nan_points_are_treated_as_missing(self):
+        self.login_as_admin()
+        project_id = self._create_project("光谱NaN项目")
+        # 旧产物在含 NaN 时 mean 也是 NaN：应退回有效点均值
+        self._write_points(project_id, 404, [(2022, float("nan")), (2025, 0.5)], mean=float("nan"))
+        self._write_points(project_id, 405, [(2022, float("nan"))], mean=float("nan"))
+
+        from applications.project_hub.project_map import _aggregate_project_indices
+
+        stats = _aggregate_project_indices(project_id, [404, 405])["ndviStats"]
+        self.assertEqual(stats["available_mine_count"], 1)
+        self.assertEqual(stats["mk_trend_counter"]["no_data"], 1)
+        self.assertAlmostEqual(stats["mean"], 0.5, places=4)
+        self.assertIsNone(stats["trend"])
+        self.assertEqual(stats["status"], "single_period")
+
+    def test_per_mine_indices_normalize_legacy_single_period(self):
+        from applications.project_hub.project_map import _normalize_index_entry
+
+        single = _normalize_index_entry(
+            {"data": [{"year": 2023, "value": 0.43}], "mean": 0.43, "trend": 0, "mk_trend": "stable"}
+        )
+        self.assertIsNone(single["trend"])
+        self.assertEqual(single["mk_trend"], "insufficient_data")
+        self.assertAlmostEqual(single["mean"], 0.43)
+        empty = _normalize_index_entry({"data": [], "mean": 0, "trend": 0, "mk_trend": "no_data"})
+        self.assertIsNone(empty["mean"])
+        self.assertIsNone(empty["trend"])
+        multi = {"data": [{"year": 2022, "value": 0.4}, {"year": 2025, "value": 0.5}], "trend": 0.03}
+        self.assertIs(_normalize_index_entry(multi), multi)
+
+    def test_index_summary_single_and_empty(self):
+        from applications.project_hub.inference_results import _index_summary
+
+        single = _index_summary([{"year": 2023, "value": 0.43}])
+        self.assertAlmostEqual(single["mean"], 0.43)
+        self.assertIsNone(single["trend"])
+        self.assertEqual(single["mk_trend"], "insufficient_data")
+        empty = _index_summary([{"year": 2023, "value": float("nan")}])
+        self.assertIsNone(empty["mean"])
+        self.assertFalse(empty["available"])
+        two = _index_summary([{"year": 2022, "value": 0.43}, {"year": 2025, "value": 0.55}])
+        self.assertAlmostEqual(two["trend"], 0.04, places=6)
+        self.assertEqual(two["mk_trend"], "upward")
 
     def test_stats_endpoint_exposes_real_ndvi_stats(self):
         """端到端：矿山资源 + indices 产物 → /stats 下发真实 ndviStats。"""

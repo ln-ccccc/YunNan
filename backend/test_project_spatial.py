@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -321,6 +322,61 @@ class TestProjectSpatialState(unittest.TestCase):
             self.assertEqual(project.mines[0].mine_name_snapshot, "Mine A")
             self.assertTrue(os.path.isfile(os.path.join(temp_dir, resource.normalized_path)))
 
+    def test_mine_name_comes_from_the_first_field_that_has_a_value(self):
+        """2026-12-01 真实数据：UI 导入的矿山文件 Name 列为空、名称在 GGKSMC——登记快照
+        与页面上的 mine_name 都是空的，全项目的矿山都叫「矿山 424」，按名称也搜不到。"""
+        from applications.project_hub.parcel_summary import build_parcel_summary
+        from applications.project_hub.project_map import get_project_geojson, search_project_mines
+        from applications.project_hub.spatial_service import (
+            import_mine_vector,
+            preview_mine_vector,
+            resolve_mine_name,
+        )
+
+        payload = {
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "properties": {"FID_1": 424, "Name": None, "GGKSMC": "大理市某石灰岩矿", "SBKSMC": "某公司"},
+                "geometry": {
+                    "type": "Polygon",
+                    "coordinates": [[[102.0, 25.0], [102.1, 25.0], [102.1, 25.1], [102.0, 25.0]]],
+                },
+            }],
+        }
+        preview = preview_mine_vector("dali.geojson", json.dumps(payload))
+        self.assertEqual(preview["suggested_mapping"]["name"], "GGKSMC")
+        # 给定的值（字段映射或登记快照）优先，其次按候选字段顺序取第一个非空值；不区分大小写
+        self.assertEqual(resolve_mine_name({"Name": None, "GGKSMC": "甲矿", "mine_name": "乙矿"}), "乙矿")
+        self.assertEqual(resolve_mine_name({"Name": None, "GGKSMC": "甲矿"}, "快照名"), "快照名")
+        self.assertEqual(resolve_mine_name({"name": None, "NAME": "丙矿"}), "丙矿")
+        self.assertIsNone(resolve_mine_name({"Name": None, "GGKSMC": ""}))
+
+        created = create_project({"name": "Dali", "region": "大理州"})
+        previous_root = os.environ.get("PROJECT_STORAGE_ROOT")
+        with tempfile.TemporaryDirectory() as temp_dir:
+            os.environ["PROJECT_STORAGE_ROOT"] = temp_dir
+            try:
+                import_mine_vector(created["id"], "dali.geojson", json.dumps(payload))
+                project = Project.query.get(created["id"])
+                self.assertEqual(project.mines[0].mine_name_snapshot, "大理市某石灰岩矿")
+
+                # 存量项目：登记时的快照就是空的，读矿山要素时补齐，不必重新导入
+                project.mines[0].mine_name_snapshot = None
+                db.session.commit()
+                feature = get_project_geojson(created["id"])["features"][0]
+                self.assertEqual(feature["properties"]["mine_name"], "大理市某石灰岩矿")
+                found = search_project_mines(created["id"], "石灰岩")
+                self.assertEqual(found["properties"]["FID_1"], 424)
+                self.assertEqual(
+                    build_parcel_summary(created["id"])["items"][0]["mine_name"], "大理市某石灰岩矿"
+                )
+            finally:
+                if previous_root is None:
+                    os.environ.pop("PROJECT_STORAGE_ROOT", None)
+                else:
+                    os.environ["PROJECT_STORAGE_ROOT"] = previous_root
+
     def test_custom_mine_fid_mapping_is_available_to_automatic_export(self):
         from applications.project_hub.service import create_export
         from applications.project_hub.spatial_service import import_mine_vector
@@ -499,6 +555,33 @@ class TestProjectSpatialState(unittest.TestCase):
         spatial = get_project_spatial(created["id"])
         self.assertEqual([job["id"] for job in spatial["jobs"]], ["job-newer", "job-older"])
 
+    def test_cancel_queued_tiling_marks_resource_failed_not_retained(self):
+        """后端审查 BR-04：排队中取消的切片若标 retained，会占掉"保留最近 2 份"名额，
+        下次激活时把真正可回切的历史底图删掉。必须与 worker 侧取消一致落 failed。"""
+        from applications.models.project_spatial import ProjectSpatialJob
+        from applications.project_hub.spatial_service import cancel_spatial_job
+        from applications.project_hub.spatial_worker import CANCELLED_TILING_MESSAGE
+
+        created = create_project({"name": "排队取消项目", "region": "昆明"})
+        resource = ProjectSpatialResource(
+            project_id=created["id"], resource_type="basemap", version=3, status="pending",
+            source_path="incoming/queued.tif", source_format="tif",
+        )
+        db.session.add(resource)
+        db.session.flush()
+        db.session.add(ProjectSpatialJob(
+            id="job-queued", project_id=created["id"], resource_id=resource.id,
+            job_type="basemap_tiles", status="queued", stage="queued",
+        ))
+        db.session.commit()
+
+        cancel_spatial_job(created["id"], "job-queued")
+
+        refreshed = ProjectSpatialResource.query.get(resource.id)
+        self.assertEqual(refreshed.status, "failed")
+        self.assertEqual(refreshed.error_message, CANCELLED_TILING_MESSAGE)
+        self.assertEqual(ProjectSpatialJob.query.get("job-queued").status, "cancelled")
+
     def test_basemap_candidate_is_scoped_to_incoming_and_queues_job(self):
         from applications.project_hub.spatial_service import list_basemap_candidates, register_basemap
 
@@ -537,6 +620,14 @@ class TestProjectSpatialState(unittest.TestCase):
                 result = register_basemap(project.id, "incoming/kunming.tif", 8, 15)
                 self.assertEqual(result["resource"]["status"], "pending")
                 self.assertEqual(result["job"]["status"], "queued")
+                # 候选带地面分辨率与原生层级（10×10 像素覆盖 0.5°，约 5 公里/像素 → 5 级）
+                self.assertGreater(candidates[0]["ground_resolution_m"], 4000)
+                self.assertEqual(candidates[0]["native_zoom"], 5)
+                # 不传 max_zoom：按原生分辨率切，且不低于 min_zoom（原先写死 15 级）
+                native = register_basemap(project.id, "incoming/kunming.tif", 8)
+                self.assertEqual(native["resource"]["max_zoom"], 8)
+                with self.assertRaises(ValueError):
+                    register_basemap(project.id, "incoming/kunming.tif", 12, 8)
                 with self.assertRaisesRegex(ValueError, "incoming"):
                     register_basemap(project.id, "../outside.tif", 8, 15)
             finally:
@@ -544,6 +635,38 @@ class TestProjectSpatialState(unittest.TestCase):
                     os.environ.pop("PROJECT_STORAGE_ROOT", None)
                 else:
                     os.environ["PROJECT_STORAGE_ROOT"] = previous_root
+
+    def test_tile_zoom_follows_native_resolution(self):
+        """2026-12-01 使用人视角审视：切片层级按影像原生分辨率决定。
+
+        原先前端与接口都写死切到 15 级（约 4.8 米/像素）：生产的 Level 15 底图刚好够，
+        但换成 0.5 米正射影像，高清就被直接丢掉。"""
+        import math
+
+        from applications.project_hub.spatial_service import ground_resolution_m, native_tile_zoom
+
+        latitude = 25.6415
+        scale = math.cos(math.radians(latitude))
+        # 生产 Level 15 底图：Web 墨卡托 4.777 米/像素（bounds 已统一成经纬度）
+        level15 = {
+            "crs": "EPSG:3857", "geographic": False, "pixel_size": 4.77731427,
+            "bounds": [100.3396, 25.6406, 100.3438, 25.6430],
+        }
+        self.assertEqual(native_tile_zoom(level15), 15, "恰为 15 级的影像不得因浮点误差进位到 16")
+        self.assertAlmostEqual(ground_resolution_m(level15), 4.77731427 * scale, places=2)
+        # 0.5 米正射：原生 18 级
+        ortho = {**level15, "pixel_size": 0.5972}
+        self.assertEqual(native_tile_zoom(ortho), 18)
+        # 经纬度影像：度按纬度换算成米（r02 验收用的 1.08 米登记影像 → 17 级）
+        wgs84 = {
+            "crs": "EPSG:4326", "geographic": True, "pixel_size": 1.073e-05,
+            "bounds": [100.337088, 25.638344, 100.346304, 25.645232],
+        }
+        self.assertAlmostEqual(ground_resolution_m(wgs84), 1.077, places=2)
+        self.assertEqual(native_tile_zoom(wgs84), 17)
+        # 识别不出分辨率时不编造
+        self.assertIsNone(native_tile_zoom({"bounds": [1.0, 2.0, 3.0, 4.0], "pixel_size": None}))
+        self.assertIsNone(ground_resolution_m({"crs": "EPSG:4326"}))
 
     def test_basemap_scan_skips_in_progress_copies(self):
         """甲方建议 2026-09-03：.staging/.part 命名的半文件不得进入候选列表，
@@ -862,8 +985,13 @@ class TestSpatialTerminateKillsWholeProcessGroup(unittest.TestCase):
 
     gdal2tiles --processes=N 的 multiprocessing 池子进程不在 _terminate 的
     单点 terminate 范围内——孤儿池会继续切瓦片占 CPU/写盘。江西教训：取消
-    链路不能只靠 mock 单测（曾有取消传参 TypeError 被 mock 静默吞掉），
+    链路不能只靠 mock 单测（曾有取消入参 TypeError 被 mock 静默吞掉），
     本用例用真实三进程组验证 killpg 行为。
+
+    职责边界（2026-11-24）：这里只验证代码职责——整组杀、不留还在跑的孤儿。
+    "被杀子进程的僵尸条目被收尸"是 PID 1 的职责，部署上由 compose 的 init: true
+    保证（见 TestSpatialWorkerRunsUnderInitReaper 的静态断言）。此前把僵尸条目
+    也算作"存活"，在没配 init 的一次性测试容器里必然假红。
     """
 
     PARENT_SCRIPT = (
@@ -875,14 +1003,25 @@ class TestSpatialTerminateKillsWholeProcessGroup(unittest.TestCase):
     )
 
     @staticmethod
-    def _alive(pid):
+    def _is_zombie(pid):
+        """Linux：/proc/<pid>/stat 第 3 个字段为 Z 即已退出待收尸。无 /proc 的平台一律不是。"""
+        try:
+            with open(f"/proc/{int(pid)}/stat", "r", encoding="utf-8") as handle:
+                fields = handle.read().rsplit(")", 1)[-1].split()
+            return bool(fields) and fields[0] == "Z"
+        except (OSError, ValueError, IndexError):
+            return False
+
+    @classmethod
+    def _alive(cls, pid):
+        """进程是否仍在运行。已退出、只剩待收尸的僵尸条目不算运行。"""
         try:
             os.kill(int(pid), 0)
-            return True
         except ProcessLookupError:
             return False
         except PermissionError:
-            return True  # 存在但属他人（zombie 转收尸中）
+            return True  # 存在但属他人
+        return not cls._is_zombie(pid)
 
     def test_terminate_kills_parent_and_pool_children(self):
         import subprocess as sp
@@ -921,6 +1060,33 @@ class TestSpatialTerminateKillsWholeProcessGroup(unittest.TestCase):
                     os.killpg(os.getpgid(int(pid)), 9)
                 except (ProcessLookupError, PermissionError, OSError):
                     pass
+
+
+class TestSpatialWorkerRunsUnderInitReaper(unittest.TestCase):
+    """部署半边的静态断言：切片 worker 的容器必须由 init（tini）任 PID 1。
+
+    _terminate 整组杀 gdal2tiles 的 multiprocessing 池后，被杀子进程重挂到 PID 1；
+    入口是 exec python，不 reap 孤儿，反复取消任务会积累 Z 状态进程（2026-11-13
+    风险复盘）。进程组 terminate 的行为由上一个用例验证，这里锁定它的部署前提，
+    避免 compose 改动把 init 悄悄拿掉。"""
+
+    def test_spatial_worker_service_declares_init(self):
+        compose_path = Path(__file__).resolve().parents[1] / "docker-compose.prod.yml"
+        lines = compose_path.read_text(encoding="utf-8").splitlines()
+        start = next(
+            (index for index, line in enumerate(lines) if line.rstrip() == "  spatial-worker:"),
+            None,
+        )
+        self.assertIsNotNone(start, "compose 里应有 spatial-worker 服务")
+        block = []
+        for line in lines[start + 1:]:
+            if re.match(r"^  [A-Za-z0-9_-]+:\s*$", line):  # 下一个服务头
+                break
+            block.append(line)
+        self.assertTrue(
+            any(line.strip() == "init: true" for line in block),
+            "spatial-worker 必须 init: true（tini 任 PID 1 负责收尸）",
+        )
 
 
 class TestSpatialJobDeadlineKillsHangingProcess(unittest.TestCase):

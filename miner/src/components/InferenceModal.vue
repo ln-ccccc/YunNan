@@ -34,7 +34,7 @@
           </div>
 
           <div v-if="result" class="task-status">
-            <div>任务状态：{{ result.status || '--' }}</div>
+            <div>任务状态：{{ formatJobStatus(result.status) }}</div>
             <div v-if="result.progress">进度：{{ result.progress.current || 0 }} / {{ result.progress.total || 0 }}</div>
             <div v-if="result.effective_device">实际设备：{{ result.effective_device }}</div>
             <div v-if="result.fallback_reason" class="fallback-msg">降级原因：{{ formatFallbackReason(result.fallback_reason) }}</div>
@@ -56,6 +56,7 @@
 
 <script setup>
 import { defineEmits, defineProps, reactive, ref, watch } from 'vue';
+import { formatJobStatus } from '../utils/projectStatusLabels.js';
 
 const props = defineProps({
   visible: Boolean,

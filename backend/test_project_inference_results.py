@@ -130,10 +130,19 @@ class TestProjectInferenceResults(unittest.TestCase):
             dataset.write(labels, 1)
         return path
 
-    def _publish(self, project_id, fid, year, mask_values=None):
+    def _publish(self, project_id, fid, year, mask_values=None, with_label=False):
         from applications.project_hub.inference_results import publish_project_inference_result
 
         stage_root = self._stage_year(fid, year, mask_values=mask_values)
+        if with_label:
+            # 真实推理每期都产出带地理参考的 label；矩阵按 label 对齐计算
+            values = np.asarray(mask_values if mask_values is not None else [[0, 0, 1, 1]] * 4, dtype=np.uint8)
+            with rasterio.open(
+                stage_root / str(fid) / f"{fid}+{year}_label.tif", "w", driver="GTiff",
+                height=values.shape[0], width=values.shape[1], count=1, dtype="uint8", nodata=255,
+                crs="EPSG:4326", transform=from_origin(100.34, 25.64, 0.0001, 0.0001),
+            ) as dataset:
+                dataset.write(values, 1)
         return publish_project_inference_result(
             project_id,
             {
@@ -188,9 +197,9 @@ class TestProjectInferenceResults(unittest.TestCase):
 
     def test_latest_two_years_drive_matrix_even_after_older_backfill(self):
         project_id = self._create_project()
-        self._publish(project_id, 101, 2018, [[0, 0, 1, 1]] * 4)
-        self._publish(project_id, 101, 2020, [[0, 1, 1, 1]] * 4)
-        self._publish(project_id, 101, 2022, [[1, 1, 1, 0]] * 4)
+        self._publish(project_id, 101, 2018, [[0, 0, 1, 1]] * 4, with_label=True)
+        self._publish(project_id, 101, 2020, [[0, 1, 1, 1]] * 4, with_label=True)
+        self._publish(project_id, 101, 2022, [[1, 1, 1, 0]] * 4, with_label=True)
 
         summary_path = (
             Path(os.environ["PROJECT_STORAGE_ROOT"])
@@ -202,10 +211,25 @@ class TestProjectInferenceResults(unittest.TestCase):
         self.assertEqual(len(summary["headers"]), 6)
         self.assertEqual(len(summary["matrix"]), 6)
 
-        self._publish(project_id, 101, 2017, [[0, 0, 0, 0]] * 4)
+        self._publish(project_id, 101, 2017, [[0, 0, 0, 0]] * 4, with_label=True)
 
         backfilled = json.loads(summary_path.read_text(encoding="utf-8"))
         self.assertEqual((backfilled["old_year"], backfilled["new_year"]), (2020, 2022))
+        self.assertEqual(backfilled["coverage"]["old_year"], 2020)
+        self.assertGreater(backfilled["coverage"]["common_valid_area_m2"], 0)
+
+    def test_matrix_not_built_from_ungeoreferenced_masks(self):
+        """只有掩膜 PNG、没有带地理参考的 label 时不出矩阵（不能按行列下标硬比），
+        且上一次发布遗留的矩阵文件被清掉。"""
+        project_id = self._create_project()
+        self._publish(project_id, 101, 2020, [[0, 1, 1, 1]] * 4, with_label=True)
+        self._publish(project_id, 101, 2022, [[1, 1, 1, 0]] * 4, with_label=True)
+        self._publish(project_id, 101, 2024, [[1, 1, 1, 1]] * 4, with_label=False)
+
+        root = Path(os.environ["PROJECT_STORAGE_ROOT"]) / f"projects/{project_id}/outputs"
+        summary = json.loads((root / "change_matrix/101.json").read_text(encoding="utf-8"))
+        self.assertFalse(summary["has_change_matrix"])
+        self.assertFalse((root / "inference/101/change_matrix_pixels.csv").exists())
 
     def test_same_year_rerun_upserts_dataset(self):
         project_id = self._create_project()
@@ -353,6 +377,12 @@ class TestProjectInferenceResults(unittest.TestCase):
         )
         self.assertEqual(vector.current_revision_no, 0)
         self.assertEqual(ClassificationRevision.query.filter_by(result_id=vector.id).count(), 1)
+        # 自动版本（版本 0）的派生统计随发布落盘并带解译范围：趋势表与矿山详情直接读，不必现算
+        from applications.project_hub.classification_stats import read_revision_stats
+
+        baseline = read_revision_stats(project_id, vector.id, 0)
+        self.assertIsNotNone(baseline)
+        self.assertIsNotNone(baseline.get("coverage"))
         published_png = (
             Path(os.environ["PROJECT_STORAGE_ROOT"])
             / f"projects/{project_id}/outputs/inference/101/101+2024.png"
@@ -466,10 +496,12 @@ class TestProjectInferenceResults(unittest.TestCase):
             / f"projects/{project_id}/outputs/indices/101.json"
         )
         payload = json.loads(path.read_text(encoding="utf-8"))
+        # 每个点带来源（系统计算）与统计周期（单年：起止同年），口径见 index_series
         self.assertEqual(payload["ndvi"]["data"], [
-            {"year": 2022, "value": 0.3},
-            {"year": 2024, "value": 0.4},
+            {"year": 2022, "year_end": 2022, "value": 0.3, "origin": "computed", "label": "2022"},
+            {"year": 2024, "year_end": 2024, "value": 0.4, "origin": "computed", "label": "2024"},
         ])
+        self.assertEqual(payload["ndvi"]["origin"], "computed")
         self.assertAlmostEqual(payload["ndvi"]["mean"], 0.35)
         self.assertGreater(payload["ndvi"]["trend"], 0)
 

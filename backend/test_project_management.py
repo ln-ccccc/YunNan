@@ -13,7 +13,14 @@ sys.path.append(os.path.join(os.path.dirname(__file__), "."))
 
 from applications import create_app
 from applications.extensions import db
-from applications.models.project import Project, ProjectMineBinding
+from applications.models.inference_job import InferenceJob
+from applications.models.project import (
+    Project,
+    ProjectActivityLog,
+    ProjectDataset,
+    ProjectExportRecord,
+    ProjectMineBinding,
+)
 from applications.project_hub.service import create_backup, ProjectDeleteNotAllowed, delete_project
 from test_project_api import TestProjectAPI
 
@@ -71,6 +78,24 @@ class TestProjectDelete(ProjectManageBase):
         self.assertEqual(response.status_code, 200)
         self.assertIsNone(response.get_json()["data"]["trash_target"])
 
+    def test_archived_project_without_storage_dir_restores_as_archived(self):
+        self.login_as_admin()
+        project_id = self._create_project("空项目回收")
+        self._archive(project_id)
+        deleted = self.client.delete(f"/api/projects/{project_id}")
+        self.assertEqual(deleted.status_code, 200)
+        self.assertIsNone(deleted.get_json()["data"]["trash_target"])
+
+        recovery = self.client.post(f"/api/projects/{project_id}/undelete", json={})
+
+        self.assertEqual(recovery.status_code, 200, recovery.get_data(as_text=True))
+        project = db.session.get(Project, project_id)
+        self.assertEqual(project.status, "archived")
+        self.assertIsNone(project.deleted_at)
+        self.assertFalse((self.storage_root / "projects" / str(project_id)).exists())
+        self._timeline_item(project_id, "project_undeleted")
+        self.assertEqual(self.client.post(f"/api/projects/{project_id}/undelete", json={}).status_code, 409)
+
     def test_delete_requires_login(self):
         self.login_as_admin()
         project_id = self._create_project("鉴权项目")
@@ -107,12 +132,17 @@ class TestProjectBatch(ProjectManageBase):
             "/api/projects/batch/delete",
             json={"project_ids": [active, archived, "not-int"]},
         )
+        # R08 EM-04 新契约：含非法 ID 整批 400，不产生任何写入
+        self.assertEqual(response.status_code, 400)
+        response = self.client.post(
+            "/api/projects/batch/delete",
+            json={"project_ids": [active, archived]},
+        )
         data = response.get_json()["data"]
         by_id = {r["project_id"]: r for r in data["results"]}
         self.assertFalse(by_id[active]["ok"])
         self.assertIn("归档", by_id[active]["msg"])
         self.assertTrue(by_id[archived]["ok"])
-        self.assertFalse(by_id["not-int"]["ok"])
         self.assertEqual(data["succeeded"], 1)
 
     def test_batch_rejects_invalid_payloads(self):
@@ -161,7 +191,9 @@ class TestBackupImport(ProjectManageBase):
         )
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
         project = db.session.get(Project, target)
-        self.assertEqual(project.name, "迁移后的项目")
+        # 项目名称保留目标项目自己的（导入是在新建的项目上做的，用快照里的旧名覆盖会出现同名项目）；
+        # 地区等属于快照内容，照常恢复
+        self.assertEqual(project.name, "导入目标")
         self.assertEqual(project.region, "大理")
         fids = sorted(b.mine_fid for b in project.mines)
         self.assertEqual(fids, [101, 102])
@@ -175,6 +207,70 @@ class TestBackupImport(ProjectManageBase):
         events = [a.event_type for a in project.activities]
         self.assertIn("project_imported", events)
         self.assertEqual(events.count("project_created"), 1)
+
+    def test_own_downloaded_snapshot_requires_restore_without_changing_imagery(self):
+        self.login_as_admin()
+        target = self._create_project("原位恢复项目")
+        key = self._create_incoming_tif("snapshot-own.tif")
+        dataset_id = self.client.post(
+            f"/api/projects/{target}/datasets",
+            json={"display_name": "原影像", "dataset_kind": "imagery", "storage_key": key},
+        ).get_json()["data"]["id"]
+        snapshot = self.client.post(f"/api/projects/{target}/backups", json={})
+        backup_id = snapshot.get_json()["data"]["id"]
+        with self.client.get(f"/api/projects/{target}/backups/{backup_id}/manifest") as download:
+            manifest = download.get_json()
+        original_bytes = (self.storage_root / key).read_bytes()
+
+        response = self.client.post(
+            f"/api/projects/{target}/backups/import", json={"manifest": manifest}
+        )
+
+        self.assertEqual(response.status_code, 422, response.get_data(as_text=True))
+        self.assertIn("恢复配置", response.get_json()["msg"])
+        self.assertEqual(db.session.get(ProjectDataset, dataset_id).file_path, key)
+        self.assertEqual((self.storage_root / key).read_bytes(), original_bytes)
+        self.assertFalse(any(a.event_type == "project_imported" for a in db.session.get(Project, target).activities))
+        assets = self.client.get(f"/api/projects/{target}/assets?type=imagery&status=ready").get_json()["data"]["items"]
+        self.assertEqual([asset["source_id"] for asset in assets], [dataset_id])
+        restored = self.client.post(f"/api/projects/{target}/backups/{backup_id}/restore", json={})
+        self.assertEqual(restored.status_code, 200, restored.get_data(as_text=True))
+        self.assertEqual(db.session.get(ProjectDataset, dataset_id).file_path, key)
+
+    def test_import_cannot_replace_ready_imagery_with_missing_target_file(self):
+        self.login_as_admin()
+        target = self._create_project("已有就绪影像")
+        key = self._create_incoming_tif("migration-a.tif")
+        dataset_id = self.client.post(
+            f"/api/projects/{target}/datasets",
+            json={"display_name": "已有影像", "dataset_kind": "imagery", "storage_key": key},
+        ).get_json()["data"]["id"]
+        saved = self.client.post(f"/api/projects/{target}/backups", json={}).get_json()["data"]
+        manifest = self._build_manifest(target, name="外部迁移", dataset_path_prefix="incoming")
+        manifest["backup_id"] = saved["id"]
+        manifest["datasets"][0].update(file_path=key, source_format="tif")
+
+        response = self.client.post(
+            f"/api/projects/{target}/backups/import", json={"manifest": manifest}
+        )
+
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("就绪影像", response.get_json()["msg"])
+        project = db.session.get(Project, target)
+        self.assertEqual(project.name, "已有就绪影像")
+        self.assertEqual([(row.id, row.file_path) for row in project.datasets], [(dataset_id, key)])
+        self.assertFalse((self.storage_root / "projects" / str(target) / "imports").exists())
+        target_file = self.storage_root / "projects" / str(target) / "inputs" / "imagery" / "migration-a.tif"
+        target_file.parent.mkdir(parents=True, exist_ok=True)
+        target_file.write_bytes((self.storage_root / key).read_bytes())
+        migrated = self.client.post(
+            f"/api/projects/{target}/backups/import", json={"manifest": manifest}
+        )
+        self.assertEqual(migrated.status_code, 200, migrated.get_data(as_text=True))
+        # 导入成功后项目名称仍是目标项目自己的（不被快照里的名字覆盖）
+        self.assertEqual(db.session.get(Project, target).name, "已有就绪影像")
+        assets = self.client.get(f"/api/projects/{target}/assets?type=imagery&status=ready").get_json()["data"]["items"]
+        self.assertEqual([a["name"] for a in assets], ["影像A"])
 
     def test_import_rejects_dataset_path_outside_project_root(self):
         """收官审查 S1：manifest 直传任意路径曾被原样入库，间接读取服务器任意栅格。"""
@@ -234,6 +330,275 @@ class TestBackupImport(ProjectManageBase):
             json={"manifest": {"snapshot_version": 1}},
         )
         self.assertEqual(response.status_code, 401)
+
+    def test_import_creates_new_identity_with_explicit_dataset_mapping(self):
+        """问题3 跨环境规则：导入生成新身份并显式记录 源ID→新ID 映射，
+        旧引用不得视为新环境有效引用（映射随事件与导入存档可查）。"""
+        self.login_as_admin()
+        target = self._create_project("映射目标")
+        manifest = self._build_manifest(999, name="映射项目")
+        manifest["datasets"] = [
+            {"id": 501, "dataset_kind": "imagery", "display_name": "源影像A",
+             "file_path": f"projects/{target}/inputs/imagery/map_a.tif"},
+            {"id": 502, "dataset_kind": "imagery", "display_name": "源影像B",
+             "file_path": f"projects/{target}/inputs/imagery/map_b.tif"},
+        ]
+        response = self.client.post(
+            f"/api/projects/{target}/backups/import",
+            json={"manifest": manifest},
+        )
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        rows = {d.id for d in db.session.get(Project, target).datasets}
+        self.assertEqual(len(rows), 2)
+        event = (
+            ProjectActivityLog.query.filter_by(project_id=target, event_type="project_imported")
+            .order_by(ProjectActivityLog.id.desc())
+            .first()
+        )
+        payload = json.loads(event.payload_json)
+        mapping = payload["dataset_id_map"]
+        self.assertEqual(sorted(mapping), ["501", "502"])
+        for source_id, new_id in mapping.items():
+            self.assertIn(new_id, rows)
+            self.assertNotEqual(int(source_id), new_id, "跨环境导入必须生成新身份")
+        # 导入存档携带映射，供追溯新旧引用
+        archived = sorted(
+            (self.storage_root / "projects" / str(target) / "imports").glob("manifest_*.json")
+        )[-1]
+        archived_data = json.loads(archived.read_text(encoding="utf-8"))
+        self.assertEqual(archived_data["import_result"]["dataset_id_map"], mapping)
+
+    def test_import_keeps_target_dataset_referenced_by_jobs(self):
+        """问题3 引用保护同口径：目标项目被推理任务引用的登记不随导入删除。"""
+        self.login_as_admin()
+        target = self._create_project("引用保护目标")
+        referenced = ProjectDataset(
+            project_id=target,
+            dataset_kind="imagery",
+            display_name="目标既有影像",
+            file_path=f"projects/{target}/inputs/imagery/keep.tif",
+        )
+        db.session.add(referenced)
+        db.session.flush()
+        db.session.add(InferenceJob(
+            id="job-import-keep-1",
+            project_id=target,
+            request_payload_json=json.dumps(
+                {"project_id": target, "dataset_id": referenced.id}
+            ),
+        ))
+        db.session.commit()
+        response = self.client.post(
+            f"/api/projects/{target}/backups/import",
+            json={"manifest": self._build_manifest(
+                999, dataset_path_prefix=f"projects/{target}/inputs/imagery",
+            )},
+        )
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        self.assertIsNotNone(
+            db.session.get(ProjectDataset, referenced.id),
+            "被任务引用的目标登记必须保留",
+        )
+        event = (
+            ProjectActivityLog.query.filter_by(project_id=target, event_type="project_imported")
+            .order_by(ProjectActivityLog.id.desc())
+            .first()
+        )
+        payload = json.loads(event.payload_json)
+        self.assertIn(referenced.id, payload["retained_dataset_ids"])
+
+
+class TestBackupRestoreIdentity(ProjectManageBase):
+    """问题3+4（2026-11 审查）：恢复按记录身份原位更新，不删表重建；
+    审计只追加；旧快照缺身份时限制恢复范围。"""
+
+    def _register_dataset(self, project_id, display_name, filename):
+        return self._json(self.client.post(
+            f"/api/projects/{project_id}/datasets",
+            json={
+                "dataset_kind": "imagery",
+                "display_name": display_name,
+                "storage_key": self._create_incoming_tif(filename),
+            },
+        ))["data"]["id"]
+
+    def _make_export_record(self, project_id, artifact="ledger.csv"):
+        record = ProjectExportRecord(
+            project_id=project_id,
+            format="csv",
+            file_path=f"projects/{project_id}/exports/pending/{artifact}",
+            status="completed",
+            request_params_json="{}",
+        )
+        db.session.add(record)
+        db.session.flush()
+        export_dir = (
+            self.storage_root / "projects" / str(project_id) / "exports" / str(record.id)
+        )
+        export_dir.mkdir(parents=True, exist_ok=True)
+        (export_dir / artifact).write_text("id,name\n1,demo\n", encoding="utf-8")
+        db.session.commit()
+        return record.id
+
+    def _restore(self, project_id, backup_id):
+        response = self.client.post(
+            f"/api/projects/{project_id}/backups/{backup_id}/restore", json={}
+        )
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        return self._json(response)
+
+    def _restore_event_payload(self, project_id):
+        event = (
+            ProjectActivityLog.query.filter_by(
+                project_id=project_id, event_type="backup_restored"
+            )
+            .order_by(ProjectActivityLog.id.desc())
+            .first()
+        )
+        self.assertIsNotNone(event)
+        return json.loads(event.payload_json)
+
+    def test_restore_preserves_identity_and_reference_targets(self):
+        self.login_as_admin()
+        project_id = self._create_project("身份保留项目")
+        dataset_id = self._register_dataset(project_id, "快照时影像", "identity-a.tif")
+        export_id = self._make_export_record(project_id)
+        db.session.add(InferenceJob(
+            id="job-restore-identity-1",
+            project_id=project_id,
+            request_payload_json=json.dumps(
+                {"project_id": project_id, "dataset_id": dataset_id}
+            ),
+        ))
+        db.session.commit()
+        backup_id = self._json(self.client.post(
+            f"/api/projects/{project_id}/backups", json={"scope": "metadata_index"}
+        ))["data"]["id"]
+
+        # 快照后的演化：改名、新增登记、新增导出
+        db.session.get(ProjectDataset, dataset_id).display_name = "快照后改名"
+        post_dataset_id = self._register_dataset(project_id, "快照后新增", "identity-b.tif")
+        post_export_id = self._make_export_record(project_id, "post.csv")
+
+        self._restore(project_id, backup_id)
+
+        dataset = db.session.get(ProjectDataset, dataset_id)
+        self.assertIsNotNone(dataset, "快照时数据集必须保留原身份（不删表重建）")
+        self.assertEqual(dataset.display_name, "快照时影像", "快照时记录恢复到快照时刻字段值")
+        self.assertIsNotNone(
+            db.session.get(ProjectExportRecord, export_id),
+            "快照时导出记录是不可变历史，不得删除",
+        )
+        self.assertIsNotNone(
+            db.session.get(ProjectExportRecord, post_export_id),
+            "快照后导出记录必须保留",
+        )
+        artifact = (
+            self.storage_root / "projects" / str(project_id)
+            / "exports" / str(export_id) / "ledger.csv"
+        )
+        self.assertTrue(artifact.is_file(), "原导出物理文件必须仍可按原记录 ID 定位下载")
+        payload = json.loads(
+            db.session.get(InferenceJob, "job-restore-identity-1").request_payload_json
+        )
+        self.assertIsNotNone(
+            db.session.get(ProjectDataset, payload["dataset_id"]),
+            "历史任务载荷 dataset_id 必须仍能定位输入",
+        )
+        self.assertIsNone(
+            db.session.get(ProjectDataset, post_dataset_id),
+            "快照后新增且未被引用的登记按恢复语义移除",
+        )
+
+    def test_restore_keeps_referenced_dataset_added_after_snapshot(self):
+        self.login_as_admin()
+        project_id = self._create_project("引用保留项目")
+        self._register_dataset(project_id, "快照时影像", "keepref-a.tif")
+        backup_id = self._json(self.client.post(
+            f"/api/projects/{project_id}/backups", json={"scope": "metadata_index"}
+        ))["data"]["id"]
+
+        post_dataset_id = self._register_dataset(project_id, "快照后被引用影像", "keepref-b.tif")
+        db.session.add(InferenceJob(
+            id="job-restore-keepref-1",
+            project_id=project_id,
+            request_payload_json=json.dumps(
+                {"project_id": project_id, "dataset_id": post_dataset_id}
+            ),
+        ))
+        db.session.commit()
+
+        self._restore(project_id, backup_id)
+
+        self.assertIsNotNone(
+            db.session.get(ProjectDataset, post_dataset_id),
+            "快照后新增但被任务引用的登记不得删除（引用保护）",
+        )
+        payload = self._restore_event_payload(project_id)
+        self.assertIn(post_dataset_id, payload["retained_referenced_datasets"])
+
+    def test_restore_appends_audit_instead_of_truncating_history(self):
+        self.login_as_admin()
+        project_id = self._create_project("审计追加项目")
+        self._register_dataset(project_id, "快照时影像", "audit-a.tif")
+        backup_id = self._json(self.client.post(
+            f"/api/projects/{project_id}/backups", json={"scope": "metadata_index"}
+        ))["data"]["id"]
+
+        self._register_dataset(project_id, "快照后新增", "audit-b.tif")
+        events_before = [
+            a.id for a in ProjectActivityLog.query.filter_by(project_id=project_id).all()
+        ]
+
+        self._restore(project_id, backup_id)
+
+        events_after = [
+            a.id for a in ProjectActivityLog.query.filter_by(project_id=project_id).all()
+        ]
+        for activity_id in events_before:
+            self.assertIn(activity_id, events_after, "快照后活动不得随恢复消失（审计只追加）")
+        payload = self._restore_event_payload(project_id)
+        self.assertEqual(payload["backup_id"], backup_id)
+        self.assertIn("restored", payload)
+
+    def test_restore_legacy_manifest_limits_scope_without_guessing(self):
+        self.login_as_admin()
+        project_id = self._create_project("旧快照项目")
+        dataset_id = self._register_dataset(project_id, "快照时影像", "legacy-a.tif")
+        backup_id = self._json(self.client.post(
+            f"/api/projects/{project_id}/backups", json={"scope": "metadata_index"}
+        ))["data"]["id"]
+
+        # 改写为旧版 manifest（序列化不含记录 id），模拟历史快照
+        manifest_path = (
+            self.storage_root / "projects" / str(project_id)
+            / "snapshots" / str(backup_id) / "manifest.json"
+        )
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        for dataset in manifest["datasets"]:
+            dataset.pop("id", None)
+        for mine in manifest["mines"]:
+            mine.pop("id", None)
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False), encoding="utf-8")
+
+        db.session.get(Project, project_id).name = "旧快照项目-改名"
+        db.session.get(ProjectDataset, dataset_id).display_name = "快照后改名"
+        db.session.commit()
+
+        self._restore(project_id, backup_id)
+
+        dataset = db.session.get(ProjectDataset, dataset_id)
+        self.assertIsNotNone(dataset)
+        self.assertEqual(
+            dataset.display_name, "快照后改名",
+            "旧快照缺记录身份：不得猜测关联重建，数据集段跳过",
+        )
+        self.assertEqual(
+            db.session.get(Project, project_id).name, "旧快照项目",
+            "summary 段仍按快照恢复（限制范围≠拒绝恢复）",
+        )
+        payload = self._restore_event_payload(project_id)
+        self.assertIn("datasets", payload["skipped_sections"])
 
 
 class TestDeleteServiceDirect(ProjectManageBase):

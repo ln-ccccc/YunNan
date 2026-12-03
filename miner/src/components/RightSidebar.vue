@@ -17,7 +17,7 @@
         <div class="metric-card">
           <div class="metric-label">NDVI 趋势</div>
           <div class="metric-value" :class="ndviTrendClass">{{ formatNdviDelta(ndviStats?.trend) }}</div>
-          <div class="metric-unit">首末差值</div>
+          <div class="metric-unit">{{ ndviTrendUnit }}</div>
         </div>
         <div class="metric-card full-width">
           <div class="metric-label">光谱覆盖矿山</div>
@@ -53,6 +53,7 @@
 import { defineProps, ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue';
 import * as echarts from 'echarts';
 import { makeStatBarOption } from './statBarOption.js';
+import { isPieEmpty } from '../utils/displayHelpers.js';
 
 const props = defineProps({
   collapsed: Boolean,
@@ -72,20 +73,39 @@ const props = defineProps({
   }
 });
 
-const formatNdvi = (value) => {
+// Number(null) === 0：缺失值必须先判空，否则"暂无数据"会显示成真实的 0
+const finiteOrNull = (value) => {
+  if (value === null || value === undefined || value === '') return null;
   const num = Number(value);
-  return Number.isFinite(num) ? num.toFixed(3) : '--';
+  return Number.isFinite(num) ? num : null;
+};
+
+const formatNdvi = (value) => {
+  const num = finiteOrNull(value);
+  return num === null ? '暂无数据' : num.toFixed(3);
 };
 
 const formatNdviDelta = (value) => {
-  const num = Number(value);
-  if (!Number.isFinite(num)) return '--';
+  const num = finiteOrNull(value);
+  if (num === null) {
+    return props.ndviStats?.status === 'single_period' ? '样本不足' : '暂无数据';
+  }
   return (num >= 0 ? '+' : '') + num.toFixed(4);
 };
 
+const ndviTrendUnit = computed(() => {
+  // 历史导入的两年均值按周期标注（"2017–2018→2025"）；接口没给周期标注时退回起始年
+  const periods = props.ndviStats?.trend_periods || [];
+  if (periods.length === 2) return `${periods[0]}→${periods[1]} 首末差值`;
+  const years = props.ndviStats?.trend_years || [];
+  if (years.length === 2) return `${years[0]}→${years[1]} 首末差值`;
+  if (props.ndviStats?.status === 'single_period') return '仅一期，不计算趋势';
+  return '首末差值';
+});
+
 const ndviTrendClass = computed(() => {
-  const num = Number(props.ndviStats?.trend);
-  if (!Number.isFinite(num) || num === 0) return 'text-blue';
+  const num = finiteOrNull(props.ndviStats?.trend);
+  if (num === null || num === 0) return 'text-blue';
   return num > 0 ? 'text-cyan' : 'text-yellow';
 });
 
@@ -111,7 +131,16 @@ const landChartMinHeight = computed(() => {
 
 const landChartRows = () => (props.landTypeList || []).slice(0, 12);
 
-const getPieData = () => ([
+// 治理/未治理合计为 0 时不画环（否则 ECharts 会画出红绿各半的假环），改显示空状态文字
+const getPieTitle = () => ({
+  show: isPieEmpty(props.treatedCount, props.untreatedCount),
+  text: '暂无数据',
+  left: 'center',
+  top: '36%',
+  textStyle: { color: '#61767b', fontSize: 13, fontWeight: 'normal' }
+});
+
+const getPieData = () => isPieEmpty(props.treatedCount, props.untreatedCount) ? [] : ([
   { value: props.treatedCount, name: '已治理', itemStyle: { color: '#408471' } },
   { value: props.untreatedCount, name: '未治理', itemStyle: { color: '#c36a60' } }
 ]);
@@ -124,6 +153,7 @@ const initPieChart = () => {
     animation: !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
     animationDuration: 240,
     animationDurationUpdate: 180,
+    title: getPieTitle(),
     tooltip: { trigger: 'item', confine: true, backgroundColor: '#fcfdfd', borderColor: '#dbe5e2', textStyle: { color: '#16383c' } },
     legend: {
       bottom: 2,
@@ -162,6 +192,7 @@ const initLandChart = () => {
 const updateCharts = () => {
   if (pieChartInst) {
     pieChartInst.setOption({
+      title: getPieTitle(),
       series: [{ data: getPieData() }]
     });
   }

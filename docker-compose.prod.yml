@@ -1,5 +1,12 @@
 name: yunnan
 
+# 源码根目录（2026-11-25 发布隔离）：应用代码一律从 YUNNAN_SOURCE_ROOT 指向的目录挂载。
+#   不设置 → "."，即本文件所在的开发树（与改造前完全相同）。
+#   发布时 → deploy/make_release.sh <commit> 导出的发布目录（只含这一个提交的文件），
+#            切换与回滚只改这个变量再 up -d，见 docs/deployment-release-isolation.md。
+# 只影响源码：project_storage、离线底图、miner/yunnan.kml 与 miner/*.xlsx 是数据，
+# 不属于任何提交（后两类被 .gitignore 忽略），仍相对本文件所在目录解析。
+
 x-app-env: &app-env
   MYSQL_HOST: mysql
   MYSQL_PORT: 3306
@@ -12,6 +19,13 @@ x-app-env: &app-env
   # 会话 Cookie Secure 标记（后端 configs/config.py 经 _bool_env 读取）：
   # TLS 终止后置 true，默认 false 不破坏 http 内网部署（2026-10-24 审查 P2-12）
   SESSION_COOKIE_SECURE: "${SESSION_COOKIE_SECURE:-false}"
+  # 浏览器访问地址白名单（2026-11-28 前端审查 FR-12）：GeoView 跨源调用后端且带登录 Cookie。
+  # 未配置时只放行 localhost/127.0.0.1，其他电脑用 IP/域名访问会被浏览器拦截。
+  # 填写用户实际打开的地址（逗号分隔，含端口），例如 http://10.0.0.5:3000,http://10.0.0.5:4000
+  CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-}"
+  # 变化矩阵低覆盖业务提醒阈值（0~1，可选）：两期共同有效区占矿区比例低于该值时提示
+  # "不代表整个矿区"。业务门槛，暂定 0.8（2026-11-28 用户确认），设为空串可关闭；只影响提示，不影响计算
+  CHANGE_MATRIX_COVERAGE_WARN_RATIO: "${CHANGE_MATRIX_COVERAGE_WARN_RATIO-0.8}"
   FLASK_CONFIG: production
   # 运行版本自描述（2026-11-05 生产化检查）：宿主 up 前可
   # export YUNNAN_GIT_SHA=$(git rev-parse --short HEAD) 注入，/api/system/version 对账
@@ -52,8 +66,8 @@ x-app-env: &app-env
 x-runtime-base: &runtime-base
   image: ${APP_IMAGE:-yunnan-runtime:current}
   volumes:
-    - ./config.yaml:/app/config.yaml:ro
-    - ./docker:/app/docker:ro
+    - ${YUNNAN_SOURCE_ROOT:-.}/./config.yaml:/app/config.yaml:ro
+    - ${YUNNAN_SOURCE_ROOT:-.}/./docker:/app/docker:ro
   restart: unless-stopped
   # 日志轮转（2026-11-05 生产化检查）：json-file 默认无上限，7 容器长跑会
   # 静默吃满磁盘后所有写入类功能失败；20m×3 = 每容器上限 60MB
@@ -78,9 +92,20 @@ services:
     depends_on:
       - mysql
     volumes:
-      - ./config.yaml:/app/config.yaml:ro
-      - ./docker:/app/docker:ro
-      - ./backend:/app/backend:ro
+      - ${YUNNAN_SOURCE_ROOT:-.}/./config.yaml:/app/config.yaml:ro
+      - ${YUNNAN_SOURCE_ROOT:-.}/./docker:/app/docker:ro
+      - ${YUNNAN_SOURCE_ROOT:-.}/./backend:/app/backend:ro
+      # 运行时资产（2026-11-25 发布隔离）：推理权重、预训练骨干权重和随附的 mmseg / dinov3 源码不入库
+      # （见 .gitignore），由 YUNNAN_ASSET_ROOT 指向的目录提供（不设置即本目录，与改造前相同）。
+      # 源码改从发布目录挂载后，这些必须单独挂进来，否则容器能起来但推理找不到权重。
+      # 发布目录里对应的路径只是空挂载点，见 deploy/release_tool.py。
+      - ${YUNNAN_ASSET_ROOT:-.}/backend/model/mmseg_config/model.inference.pth:/app/backend/model/mmseg_config/model.inference.pth:ro
+      - ${YUNNAN_ASSET_ROOT:-.}/backend/model/mmseg_config/model.pth:/app/backend/model/mmseg_config/model.pth:ro
+      - ${YUNNAN_ASSET_ROOT:-.}/backend/model/mmseg_config/dinov3_swinV1:/app/backend/model/mmseg_config/dinov3_swinV1:ro
+      - ${YUNNAN_ASSET_ROOT:-.}/backend/model/change_detection:/app/backend/model/change_detection:ro
+      - ${YUNNAN_ASSET_ROOT:-.}/backend/model/classification:/app/backend/model/classification:ro
+      - ${YUNNAN_ASSET_ROOT:-.}/backend/model/object_detection:/app/backend/model/object_detection:ro
+      - ${YUNNAN_ASSET_ROOT:-.}/backend/model/semantic_segmentation:/app/backend/model/semantic_segmentation:ro
       - ./miner/yunnan.kml:/app/miner/yunnan.kml:ro
       - ./miner/NDVI_2year.xlsx:/app/miner/NDVI_2year.xlsx
       - ./miner/NDBI_by_fid_2year_avg.xlsx:/app/miner/NDBI_by_fid_2year_avg.xlsx
@@ -114,16 +139,21 @@ services:
     depends_on:
       - backend
     volumes:
-      - ./config.yaml:/app/config.yaml:ro
-      - ./docker:/app/docker:ro
-      - ./frontend/src:/app/frontend/src:ro
+      - ${YUNNAN_SOURCE_ROOT:-.}/./config.yaml:/app/config.yaml:ro
+      - ${YUNNAN_SOURCE_ROOT:-.}/./docker:/app/docker:ro
+      - ${YUNNAN_SOURCE_ROOT:-.}/./frontend/src:/app/frontend/src:ro
       # 依赖与源码同源（2026-11-05 迁移审查 P1-5 真身）：镜像基座的 package.json/
       # node_modules 停留在构建时点，src 引用新包时启动构建必炸 MODULE_NOT_FOUND
       # （此前靠 compose 之外的手工整目录挂载漂移掩盖，recreate 后即显形）。
       # node_modules 挂 rw：vue-cli 的 cache-loader 需写 node_modules/.cache；
       # 已核实 frontend 依赖树无 native 二进制（零 .node），Windows 主树可安全共享。
-      - ./frontend/package.json:/app/frontend/package.json:ro
-      - ./frontend/node_modules:/app/frontend/node_modules
+      - ${YUNNAN_SOURCE_ROOT:-.}/./frontend/package.json:/app/frontend/package.json:ro
+      - ${YUNNAN_SOURCE_ROOT:-.}/./frontend/node_modules:/app/frontend/node_modules
+      # 预构建产物（2026-11-25 发布隔离）：make_release 在生成阶段构建好 dist 并写指纹戳
+      # （deploy/release_tool.py prebuild），启动脚本核对一致就跳过构建——切换窗口不再有
+      # 高内存编译（2026-11-25 切换时构建与推理 worker 加载模型争内存，worker 崩溃重启
+      # 3 次）。挂 rw：无戳或指纹不符时现场构建要能写回 dist 与戳。
+      - ${YUNNAN_SOURCE_ROOT:-.}/./frontend/dist:/app/frontend/dist
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:3000/ >/dev/null || exit 1"]
       interval: 30s
@@ -150,11 +180,11 @@ services:
       backend:
         condition: service_healthy
     volumes:
-      - ./config.yaml:/app/config.yaml:ro
-      - ./docker:/app/docker:ro
-      - ./miner/server.js:/app/miner/server.js:ro
-      - ./miner/routes:/app/miner/routes:ro
-      - ./miner/services:/app/miner/services:ro
+      - ${YUNNAN_SOURCE_ROOT:-.}/./config.yaml:/app/config.yaml:ro
+      - ${YUNNAN_SOURCE_ROOT:-.}/./docker:/app/docker:ro
+      - ${YUNNAN_SOURCE_ROOT:-.}/./miner/server.js:/app/miner/server.js:ro
+      - ${YUNNAN_SOURCE_ROOT:-.}/./miner/routes:/app/miner/routes:ro
+      - ${YUNNAN_SOURCE_ROOT:-.}/./miner/services:/app/miner/services:ro
       - ./miner/yunnan.kml:/app/miner/yunnan.kml:ro
       - ./miner/NDVI_2year.xlsx:/app/miner/NDVI_2year.xlsx:ro
       - ./miner/NDBI_by_fid_2year_avg.xlsx:/app/miner/NDBI_by_fid_2year_avg.xlsx:ro
@@ -177,6 +207,9 @@ services:
     <<: *runtime-base
     image: ${INFERENCE_IMAGE:-yunnan-inference-worker:current}
     container_name: yunnan-inference-worker
+    # 固定主机名（2026-11-28 后端审查 BR-01）：worker_id = 主机名:PID，启动时只回收同主机名
+    # 前缀的 running 任务。默认主机名是容器 ID，重建容器后会变，旧任务将永远卡在 running
+    hostname: yunnan-inference-worker
     # CPU 回退路径加载 checkpoint 需 ~4GiB 进程内存，上限给到 4.5GiB
     mem_limit: 4608m
     entrypoint: ["/bin/bash", "/app/docker/start-inference-worker.sh"]
@@ -186,9 +219,20 @@ services:
     depends_on:
       - mysql
     volumes:
-      - ./config.yaml:/app/config.yaml:ro
-      - ./docker:/app/docker:ro
-      - ./backend:/app/backend:ro
+      - ${YUNNAN_SOURCE_ROOT:-.}/./config.yaml:/app/config.yaml:ro
+      - ${YUNNAN_SOURCE_ROOT:-.}/./docker:/app/docker:ro
+      - ${YUNNAN_SOURCE_ROOT:-.}/./backend:/app/backend:ro
+      # 运行时资产（2026-11-25 发布隔离）：推理权重、预训练骨干权重和随附的 mmseg / dinov3 源码不入库
+      # （见 .gitignore），由 YUNNAN_ASSET_ROOT 指向的目录提供（不设置即本目录，与改造前相同）。
+      # 源码改从发布目录挂载后，这些必须单独挂进来，否则容器能起来但推理找不到权重。
+      # 发布目录里对应的路径只是空挂载点，见 deploy/release_tool.py。
+      - ${YUNNAN_ASSET_ROOT:-.}/backend/model/mmseg_config/model.inference.pth:/app/backend/model/mmseg_config/model.inference.pth:ro
+      - ${YUNNAN_ASSET_ROOT:-.}/backend/model/mmseg_config/model.pth:/app/backend/model/mmseg_config/model.pth:ro
+      - ${YUNNAN_ASSET_ROOT:-.}/backend/model/mmseg_config/dinov3_swinV1:/app/backend/model/mmseg_config/dinov3_swinV1:ro
+      - ${YUNNAN_ASSET_ROOT:-.}/backend/model/change_detection:/app/backend/model/change_detection:ro
+      - ${YUNNAN_ASSET_ROOT:-.}/backend/model/classification:/app/backend/model/classification:ro
+      - ${YUNNAN_ASSET_ROOT:-.}/backend/model/object_detection:/app/backend/model/object_detection:ro
+      - ${YUNNAN_ASSET_ROOT:-.}/backend/model/semantic_segmentation:/app/backend/model/semantic_segmentation:ro
       - ./miner/yunnan.kml:/app/miner/yunnan.kml:ro
       - backend-static:/app/backend/static:ro
       - miner-uploads:/app/miner/uploads:ro
@@ -210,15 +254,30 @@ services:
     <<: *runtime-base
     container_name: yunnan-spatial-worker
     mem_limit: 2048m
+    # 僵尸回收（2026-11-13 风险复盘）：_terminate killpg 整组杀 gdal2tiles 的
+    # multiprocessing 池后，被杀子进程重挂到 PID 1；入口是 exec python，不
+    # reap 孤儿，反复取消任务会积累 Z 状态进程。init 让 tini 任 PID 1 收尸。
+    init: true
     entrypoint: ["/bin/bash", "/app/docker/start-spatial-worker.sh"]
     environment:
       <<: *app-env
     depends_on:
       - mysql
     volumes:
-      - ./config.yaml:/app/config.yaml:ro
-      - ./docker:/app/docker:ro
-      - ./backend:/app/backend:ro
+      - ${YUNNAN_SOURCE_ROOT:-.}/./config.yaml:/app/config.yaml:ro
+      - ${YUNNAN_SOURCE_ROOT:-.}/./docker:/app/docker:ro
+      - ${YUNNAN_SOURCE_ROOT:-.}/./backend:/app/backend:ro
+      # 运行时资产（2026-11-25 发布隔离）：推理权重、预训练骨干权重和随附的 mmseg / dinov3 源码不入库
+      # （见 .gitignore），由 YUNNAN_ASSET_ROOT 指向的目录提供（不设置即本目录，与改造前相同）。
+      # 源码改从发布目录挂载后，这些必须单独挂进来，否则容器能起来但推理找不到权重。
+      # 发布目录里对应的路径只是空挂载点，见 deploy/release_tool.py。
+      - ${YUNNAN_ASSET_ROOT:-.}/backend/model/mmseg_config/model.inference.pth:/app/backend/model/mmseg_config/model.inference.pth:ro
+      - ${YUNNAN_ASSET_ROOT:-.}/backend/model/mmseg_config/model.pth:/app/backend/model/mmseg_config/model.pth:ro
+      - ${YUNNAN_ASSET_ROOT:-.}/backend/model/mmseg_config/dinov3_swinV1:/app/backend/model/mmseg_config/dinov3_swinV1:ro
+      - ${YUNNAN_ASSET_ROOT:-.}/backend/model/change_detection:/app/backend/model/change_detection:ro
+      - ${YUNNAN_ASSET_ROOT:-.}/backend/model/classification:/app/backend/model/classification:ro
+      - ${YUNNAN_ASSET_ROOT:-.}/backend/model/object_detection:/app/backend/model/object_detection:ro
+      - ${YUNNAN_ASSET_ROOT:-.}/backend/model/semantic_segmentation:/app/backend/model/semantic_segmentation:ro
       - ./project_storage:/project_storage
       - ${OFFLINE_MAP_DIR:-./maps/dali}:/project_storage/incoming/dali:ro
     # 判活依据（2026-10-24 审查 P2-12）：DB 的 heartbeat_at 仅任务运行中存在，
@@ -244,10 +303,12 @@ services:
     depends_on:
       - miner-api
     volumes:
-      - ./config.yaml:/app/config.yaml:ro
-      - ./docker:/app/docker:ro
-      - ./miner/src:/app/miner/src:ro
-      - ./miner/vite.config.js:/app/miner/vite.config.js:ro
+      - ${YUNNAN_SOURCE_ROOT:-.}/./config.yaml:/app/config.yaml:ro
+      - ${YUNNAN_SOURCE_ROOT:-.}/./docker:/app/docker:ro
+      - ${YUNNAN_SOURCE_ROOT:-.}/./miner/src:/app/miner/src:ro
+      - ${YUNNAN_SOURCE_ROOT:-.}/./miner/vite.config.js:/app/miner/vite.config.js:ro
+      # 预构建产物，与 frontend 的 dist 挂载同一机制（见上方注释）；rw 供回退现场构建写回
+      - ${YUNNAN_SOURCE_ROOT:-.}/./miner/dist:/app/miner/dist
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:4000/ >/dev/null || exit 1"]
       interval: 30s

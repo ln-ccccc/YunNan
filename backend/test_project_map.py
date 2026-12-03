@@ -4,6 +4,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "."))
@@ -540,7 +541,7 @@ class TestProjectStatsAreaAggregation(unittest.TestCase):
                     db.session.add(ProjectMineBinding(project_id=pid, mine_fid=fid, sort_order=fid))
                 db.session.commit()
 
-                def write_ratio(fid, years, percents):
+                def write_ratio(fid, years, percents, totals=None):
                     target = os.path.join(temp_dir, "projects", str(pid), "outputs", "inference", str(fid))
                     os.makedirs(target, exist_ok=True)
                     with open(os.path.join(target, "class_ratio_percent.json"), "w", encoding="utf-8") as stream:
@@ -549,7 +550,7 @@ class TestProjectStatsAreaAggregation(unittest.TestCase):
                                 "fid": str(fid),
                                 "class_names": ["grassland", "bareground"],
                                 "years": years,
-                                "totals": [100, 100],
+                                "totals": totals if totals is not None else [100, 100],
                                 "series_percent": {"grassland": percents, "bareground": percents},
                             },
                             stream,
@@ -557,12 +558,35 @@ class TestProjectStatsAreaAggregation(unittest.TestCase):
 
                 write_ratio(801, [2020, 2024], [10.0, 25.0])  # +15 上升
                 write_ratio(802, [2020, 2024], [40.0, 20.0])  # -20 下降
+                # 两期解译范围的空间交集（推理发布时随矩阵写出的覆盖统计）：升降只统计可比矿山
+                for fid in (801, 802, 803):
+                    matrix_dir = os.path.join(temp_dir, "projects", str(pid), "outputs", "change_matrix")
+                    os.makedirs(matrix_dir, exist_ok=True)
+                    with open(os.path.join(matrix_dir, f"{fid}.json"), "w", encoding="utf-8") as stream:
+                        json.dump({
+                            "has_change_matrix": True, "old_year": 2020, "new_year": 2024,
+                            "coverage": {"old_year": 2020, "new_year": 2024, "common_valid_ratio": 0.96},
+                        }, stream)
                 # 803 无 ratio 文件 → missing
 
-                report = get_project_trend_report(pid, None, class_name="bareground", direction="all")
+                # 可比性只在配了提醒值时才判；801/802/803 的矩阵覆盖统计里共同有效范围都是 96% → 可比
+                def trend(direction="all"):
+                    with patch.dict(os.environ, {"CHANGE_MATRIX_COVERAGE_WARN_RATIO": "0.8"}):
+                        return get_project_trend_report(pid, None, class_name="bareground", direction=direction)
+
+                report = trend()
                 self.assertTrue(report["available"])
                 self.assertEqual(report["mine_total"], 3)
-                self.assertEqual(report["coverage"], {"matrix_ready_count": 2, "matrix_missing_count": 1})
+                self.assertEqual(
+                    report["coverage"],
+                    {
+                        "matrix_ready_count": 2,
+                        "matrix_missing_count": 1,
+                        "comparable_count": 2,
+                        "incomparable_count": 0,
+                        "comparability_unknown_count": 0,
+                    },
+                )
                 self.assertEqual(
                     report["class_trends"]["selected_class"],
                     {"upward_count": 1, "downward_count": 1, "stable_count": 0},
@@ -575,8 +599,25 @@ class TestProjectStatsAreaAggregation(unittest.TestCase):
                 self.assertAlmostEqual(first["start_area_km2"], 0.1, places=3)  # 1e6m²×10%
                 self.assertAlmostEqual(first["delta_area_km2"], 0.15, places=3)
 
-                up_only = get_project_trend_report(pid, None, class_name="bareground", direction="up")
+                up_only = trend("up")
                 self.assertEqual([row["fid"] for row in up_only["tables"]["selected_class_rows"]], [801])
+
+                for direction, ids in (("upward", [801]), ("downward", [802]), ("down", [802]), ("stable", [])):
+                    with self.subTest(direction=direction):
+                        filtered = trend(direction)
+                        self.assertEqual([row["fid"] for row in filtered["tables"]["selected_class_rows"]], ids)
+                self.assertEqual(first["mine_area_m2"], 1_000_000.0)
+                write_ratio(803, [2020, 2024], [40, 40.5])
+                stable = trend("stable")
+                self.assertEqual([row["fid"] for row in stable["tables"]["selected_class_rows"]], [803])
+                write_ratio(803, [2020, 2024], [40, None])
+                missing = trend()
+                self.assertEqual(missing["coverage"]["matrix_ready_count"], 2)
+
+                write_ratio(803, [2020, 2024], [0, 0], totals=[0, 100])
+                no_pixels = trend("stable")
+                self.assertEqual(no_pixels["tables"]["selected_class_rows"], [])
+                self.assertEqual(no_pixels["coverage"]["matrix_ready_count"], 2)
 
                 empty = create_project({"name": "无成果趋势"})
                 empty_report = get_project_trend_report(empty["id"], None, class_name="bareground", direction="all")

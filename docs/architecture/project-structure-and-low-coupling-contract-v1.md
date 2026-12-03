@@ -55,6 +55,8 @@ draft -> active -> completed -> archived
 
 它表达项目管理层面的阶段，不表达资源是否齐备、任务是否运行或成果是否已审核。当前数据库字段 `Project.status` 是兼容期内的存储来源；首期不得为了名称统一而破坏现有 `status` API。
 
+项目基本信息中，区域和负责人各最多 255 个字符，备注最多 65,535 个 UTF-8 字节。创建或编辑项目时超限返回 HTTP 400；导入或恢复配置快照时超限返回 HTTP 422。校验通过后才写入项目信息。
+
 ### 4.2 项目准备情况
 
 `readiness` 是 Project Hub 在读取时计算的只读结果：
@@ -166,7 +168,7 @@ HTTP 响应沿用标准 envelope：`{success, code, data}`。`data` 是完整的
 
 `summary` 复用现有 `ProjectSummary`，完整字段固定为 `id`、`name`、`region`、`manager`、`remark`、`status`、`lifecycle_status`（与 `status` 同值的语义化别名，AGENTS §4）、`monitor_start_year`、`monitor_end_year`、`mine_count`、`dataset_count`、`spatial_status`、`map_ready`、`missing_resources`、`latest_activity_at`、`create_time`、`update_time`。
 
-`readiness` 固定为 `{status, passed, total, checks}`，其 `checks` 的顺序、代码和字段由第 4.2 节定义。`lifecycle_status` 与 `readiness` 是分离状态；归档项目仍照常计算 readiness。
+`readiness` 固定为 `{status, passed, total, checks}`，其 `checks` 的顺序、代码和字段由第 4.2 节定义。`lifecycle_status` 与 `readiness` 是分离状态；归档项目仍照常计算 readiness。工作台、地图和智能解译都以 `/overview` 的 `capabilities.can_start_inference` 决定是否开放推理入口。状态尚未读取时入口保持禁用，提交前重新确认当前项目能力。
 
 `capabilities` 只能包含下列五项，全部由后端计算：
 
@@ -195,10 +197,11 @@ GET /api/projects/{project_id}/assets?type=imagery
 GET /api/projects/{project_id}/assets?status=failed
 ```
 
-首期固定 asset type：
+首期固定 asset type（2026-12-02 新增 `index_source`：光谱指数来源表，来自 `project_dataset.dataset_kind = mine_indices`；
+同一指数类型只有最新登记的为 `ready`，其余为 `superseded`）：
 
 ```text
-mine_boundary | basemap | imagery | inference_result |
+mine_boundary | basemap | imagery | index_source | inference_result |
 vector_revision | report | export | backup_snapshot
 ```
 
@@ -317,6 +320,10 @@ PROJECT_STORAGE_ROOT/projects/{project_id}/
 4. 每个项目配置快照写入 `snapshots/{snapshot_id}/manifest.json`，清单必须包含 `snapshot_version`、`project_id` 和 `backup_id`。恢复仅接受与当前项目和快照记录精确匹配、状态为 completed 且 restorable 的普通清单文件；旧的无身份字段清单需要重新生成快照后才能恢复。
 5. `ProjectDataset.file_path` 的唯一写入形态是 **storage 根相对键**（如 `incoming/a.tif`、`projects/42/inputs/imagery/clip_xxx.tif`）；任何写入端不得再落绝对路径（2026-10-24 审查 P1-1：clip/slice 曾写绝对路径，导致推理输入校验与跨环境快照导入两处死路）。读取端必须走统一双形态解析器：相对键拼 storage 根；legacy 绝对路径仅在位于当前 storage 根内时兼容接受，根外一律拒绝。推理输入校验接受 `incoming/` 与 `projects/<本项目id>/inputs/imagery/` 两种受控前缀下的受支持栅格。快照 manifest 对外输出的 `file_path` 一律为相对键；跨环境导入时 `incoming/` 与他项目键重定位为目标项目 `projects/<目标id>/inputs/imagery/` 下的相对键（物理影像由运维另行搬运，导入成功不代表文件就位）。
 6. 页面把当前元数据备份称作“项目配置快照”；完整灾备仍由数据库、原始数据、瓦片和成果文件的运维恢复流程负责。
+7. 下载的本项目配置清单通过现有快照记录原位恢复。迁移导入会核对本地清单内容，拒绝误用迁移入口导入本项目快照。若迁移会替换现有就绪影像，须先确认目标文件、矿山和年份对应关系，校验失败不更新绑定、登记或活动。
+8. 项目 CSV 中每条登记单独成行。关联全部矿山的数据集留空矿山字段，历史数据集保留原矿山编号。CSV 的数据集 ID 与 manifest 的数据集来源逐条对应。
+9. 项目监测开始和结束年份可空。创建或修改监测年份时，两端都有值则开始年份不得晚于结束年份。已有逆序记录仍允许更新与年份无关的配置。
+10. 项目回收以删除活动记载的存储状态为准。删除时本来没有项目目录的项目仅恢复元数据；记录中有回收目录时须按指定目录恢复。恢复后生命周期仍为归档。
 
 ## 10. 实施顺序与门禁
 

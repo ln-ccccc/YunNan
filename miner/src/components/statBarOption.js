@@ -1,4 +1,5 @@
 import * as echarts from 'echarts';
+import { escapeHtml } from '../utils/displayHelpers.js';
 
 // 横向条形图：长类目名换行不截断，tooltip 限制在面板内。
 // 右栏（修复后地类/开采方式统计）与左栏（修复方式 TOP5）共用，保证柱状图风格一致。
@@ -23,7 +24,8 @@ export function makeStatBarOption({ names, values, unit = '个' }) {
       formatter: (params) => {
         const item = params?.[0];
         if (!item) return '';
-        return `${item.name}<br/>${item.value} ${unit}`;
+        // 类目名来自导入的矢量属性，tooltip 以 HTML 渲染，必须转义
+        return `${escapeHtml(item.name)}<br/>${escapeHtml(item.value)} ${escapeHtml(unit)}`;
       },
     },
     grid: { left: '4%', right: '8%', bottom: '6%', top: '5%', containLabel: true },

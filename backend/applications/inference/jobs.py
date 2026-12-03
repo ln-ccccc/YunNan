@@ -2,12 +2,20 @@
 
 import datetime
 import json
+import math
 import re
 import uuid
 from pathlib import Path
 from applications.common.utils.utc_time import to_utc_z
+from applications.inference.paths import ensure_shared_output_directory
 
 
+STANDALONE_JOB_KIND = "standalone_segmentation"   # 解译平台「独立地物分类」任务；没有 job_kind 的都是项目推理
+MAX_STANDALONE_IMAGES = 20                         # 一次独立分类任务最多处理的图片数
+STANDALONE_PREHANDLE_CHOICES = (0, 2, 4)           # 0 不处理 / 2 CLAHE / 4 锐化
+STANDALONE_DENOISE_CHOICES = (0, 3, 5)             # 0 不处理 / 3 平滑 / 5 滤波
+STANDALONE_OVERLAP_CHOICES = (0.0, 0.125, 0.25, 0.5)   # 切片重叠比例：0 与此前相同；>0 走 logits 中心加权融合
+DEFAULT_TILE_OVERLAP = 0.5        # 请求没指定时的取值；与 inference.standalone.OVERLAP_CHOICES 保持一致（有测试对照）
 _PUBLIC_REQUEST_FIELDS = (
     "project_id",
     "dataset_id",
@@ -18,6 +26,13 @@ _PUBLIC_REQUEST_FIELDS = (
     "new_year",
     "requested_device",
     "limit",
+    "job_kind",
+    "image_count",
+    "display_names",
+    "prehandle",
+    "denoise",
+    "tile_overlap",
+    "roi_bbox",
 )
 _PRIVATE_PATH_FIELDS = {
     "file_path",
@@ -36,8 +51,10 @@ _PRIVATE_PATH_FIELDS = {
 _DROP_PUBLIC_VALUE = object()
 _URL_VALUE = re.compile(r"(?i)\b(?:https?|ftp)://[^\s]+")
 _ABSOLUTE_PATH_VALUE = re.compile(r"(?<![A-Za-z0-9+.\-])(?:[A-Za-z]:[\\/]|[\\/]{1,2})")
-_PUBLIC_PROJECT_RESULT_URL = re.compile(
-    r"^/api/projects/[1-9]\d*/outputs/inference/[1-9]\d*/[A-Za-z0-9._+\-]+$"
+# 可以对外返回的站内结果地址：项目推理成果图、独立地物分类成果（均为后端受登录保护的下载路由）
+_PUBLIC_RESULT_URL = re.compile(
+    r"^/api/(?:projects/[1-9]\d*/outputs/inference/[1-9]\d*/[A-Za-z0-9._+\-]+"
+    r"|analysis/standalone_output/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}/[A-Za-z0-9_\-]+(?:/[A-Za-z0-9._+\-]+)?)$"
 )
 
 
@@ -118,6 +135,98 @@ def normalize_job_request(payload, *, allowed_roots, allowed_output_roots=None):
     return result
 
 
+def _display_name(value, fallback):
+    """历史记录里显示的名字：只取文件名部分，去掉控制字符，限长。"""
+    from pathlib import Path as _Path
+
+    text = str(value or "").replace("\\", "/").rsplit("/", 1)[-1]
+    text = "".join(ch for ch in text if ch.isprintable()).strip()
+    return (text or fallback)[:120]
+
+
+def normalize_standalone_request(payload, *, upload_root, output_root):
+    """独立地物分类任务的请求：只接受上传目录里的影像，参数只有增强/降噪两个开关。
+
+    与项目推理（normalize_job_request）分开：这里没有矿山、KML 和年份，成果也不进项目存储。
+    """
+    source = dict(payload or {})
+    raw_images = source.get("image_paths") or []
+    if not isinstance(raw_images, list) or not raw_images:
+        raise ValueError("缺少影像")
+    if len(raw_images) > MAX_STANDALONE_IMAGES:
+        raise ValueError(f"一次最多处理 {MAX_STANDALONE_IMAGES} 幅影像")
+    upload_root = Path(upload_root).expanduser().resolve()
+    image_paths = []
+    for value in raw_images:
+        if not value:
+            raise ValueError("影像路径为空")
+        path_obj = Path(str(value)).expanduser().resolve()
+        if not path_obj.is_file():
+            raise FileNotFoundError("影像文件不存在")
+        if not _is_within(path_obj, upload_root):
+            raise ValueError("影像路径不在上传目录中")
+        image_paths.append(str(path_obj))
+    prehandle = source.get("prehandle", 0)
+    denoise = source.get("denoise", 0)
+    if prehandle not in STANDALONE_PREHANDLE_CHOICES or denoise not in STANDALONE_DENOISE_CHOICES:
+        raise ValueError("增强/降噪参数只支持 0、2、4 与 0、3、5")
+    try:
+        raw_overlap = source.get("tile_overlap")
+        tile_overlap = float(DEFAULT_TILE_OVERLAP if raw_overlap in (None, "") else raw_overlap)
+    except (TypeError, ValueError):
+        tile_overlap = -1.0
+    if tile_overlap not in STANDALONE_OVERLAP_CHOICES:
+        raise ValueError(f"切片重叠比例只支持 {STANDALONE_OVERLAP_CHOICES}")
+    roi_bbox = normalize_roi_bbox(source.get("roi_bbox"))
+    if roi_bbox is not None and len(image_paths) != 1:
+        raise ValueError("自定义解译区域只支持单幅影像")
+    raw_names = source.get("display_names") or []
+    if not isinstance(raw_names, list):
+        raw_names = []
+    display_names = [
+        _display_name(raw_names[index] if index < len(raw_names) else None, Path(path).name)
+        for index, path in enumerate(image_paths)
+    ]
+    # 后端先建成果根目录，之后由推理 Worker 往里写：属主必须对齐卷根（见 ensure_shared_output_directory）
+    output_path = ensure_shared_output_directory(output_root)
+    return {
+        "job_kind": STANDALONE_JOB_KIND,
+        "image_paths": image_paths,
+        "image_count": len(image_paths),
+        "display_names": display_names,
+        "prehandle": int(prehandle),
+        "denoise": int(denoise),
+        "tile_overlap": tile_overlap,
+        "roi_bbox": roi_bbox,
+        "year": str(source.get("year") or ""),
+        "requested_device": _normalize_requested_device(source.get("device") or source.get("requested_device")),
+        "output_root": str(output_path),
+        # 任务超时按影像规模估算时读的是 old_tif_path，这里指向第一幅影像
+        "old_tif_path": image_paths[0],
+        "new_tif_path": image_paths[0],
+    }
+
+
+def normalize_roi_bbox(value):
+    """自定义解译区域：WGS84 外包框 [西经, 南纬, 东经, 北纬]。没给返回 None；格式或范围不对报 ValueError。"""
+    bad = "自定义解译区域应为 [西经, 南纬, 东经, 北纬]"
+    if value in (None, "", [], ()):
+        return None
+    if isinstance(value, (str, bytes, dict)) or not isinstance(value, (list, tuple)) or len(value) != 4:
+        raise ValueError(bad)
+    if any(isinstance(item, bool) for item in value):
+        raise ValueError(bad)
+    try:
+        west, south, east, north = (float(item) for item in value)
+    except (TypeError, ValueError):
+        raise ValueError(bad) from None
+    if not all(math.isfinite(item) for item in (west, south, east, north)):
+        raise ValueError(bad)
+    if not (-180 <= west < east <= 180 and -90 <= south < north <= 90):
+        raise ValueError("自定义解译区域的经纬度范围无效（需 西经<东经、南纬<北纬）")
+    return [round(west, 7), round(south, 7), round(east, 7), round(north, 7)]
+
+
 def _database_dependencies():
     from applications.extensions import db
     from applications.models.inference_job import InferenceJob
@@ -195,7 +304,7 @@ def _contains_absolute_path(value):
     normalized = value.strip()
     if not normalized:
         return False
-    if _PUBLIC_PROJECT_RESULT_URL.fullmatch(normalized):
+    if _PUBLIC_RESULT_URL.fullmatch(normalized):
         return False
     if _URL_VALUE.search(normalized):
         return True

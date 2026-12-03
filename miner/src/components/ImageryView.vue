@@ -3,11 +3,11 @@
     <header class="view-header">
       <div>
         <p class="kicker">影像管理</p>
-        <h1>影像工作台</h1>
-        <p class="muted-text">影像清单 · 范围裁剪（手绘/矿山边界+外扩） · 自动切片（固定像素/面积）</p>
+        <h1>已登记影像清单</h1>
+        <p class="muted-text">查看各项目已登记的影像及尺寸；上传与登记在项目工作台的「登记推理影像」完成。</p>
       </div>
       <div class="header-actions">
-        <button class="primary-btn" type="button" :disabled="!selectedProjectId" @click="goWorkspace">项目工作台（上传/KML）</button>
+        <button class="primary-btn" type="button" :disabled="!selectedProjectId" @click="goWorkspace">去项目工作台上传影像</button>
       </div>
     </header>
 
@@ -110,7 +110,7 @@
             <div v-if="sliceItems.length" class="slice-list">
               <div v-for="item in sliceItems.slice(0, 8)" :key="item.dataset_id" class="slice-row">
                 <span>r{{ item.row }}c{{ item.col }} · {{ item.width }}×{{ item.height }}</span>
-                <a :href="interpretHref" target="_blank" class="slice-link">去解译</a>
+                <button type="button" class="slice-link" @click="emit('go-interpretation')">去解译</button>
               </div>
               <p v-if="sliceItems.length > 8" class="muted-text">…共 {{ sliceItems.length }} 片（已登记项目数据集）</p>
             </div>
@@ -129,10 +129,9 @@ import 'leaflet/dist/leaflet.css';
 import { getSelectedProjectId, setSelectedProjectId } from '../services/projectSelectionStore.js';
 import { formatLifecycleStatus } from '../utils/projectStatusLabels.js';
 
-const emit = defineEmits(['go-map']);
+const emit = defineEmits(['go-map', 'go-interpretation']);
 
 const MINER_API_BASE_URL = import.meta.env.VITE_MINER_API_BASE_URL || '';
-const GEOVIEW_BASE_URL = `${window.location.protocol}//${window.location.hostname}:3000`;
 const PRESET_KEY = 'imagery_tool_presets_v1';
 
 const projects = ref([]);
@@ -503,12 +502,6 @@ const restorePreset = () => {
   } catch (_) { /* 忽略坏预设 */ }
 };
 
-const interpretHref = computed(() => {
-  const target = new URL(`${GEOVIEW_BASE_URL}/segmentation`);
-  target.searchParams.set('project_id', String(selectedProjectId.value || ''));
-  return target.toString();
-});
-
 const goWorkspace = () => {
   if (selectedProjectId.value) emit('go-map', selectedProjectId.value);
 };
@@ -591,7 +584,15 @@ h3 { font-size: 14px; color: #2f6f61; margin: 12px 0 8px; }
   display: flex; justify-content: space-between; align-items: center;
   background: rgba(255, 255, 255, 0.6); border-radius: 6px; padding: 5px 10px; font-size: 12px;
 }
-.slice-link { color: #2f6f61; text-decoration: none; font-weight: 600; }
+.slice-link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: #2f6f61;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
 
 .error-text { color: #c0392b; font-size: 13px; }
 .empty-block { color: #7ba39a; font-size: 14px; text-align: center; padding: 18px 0; }

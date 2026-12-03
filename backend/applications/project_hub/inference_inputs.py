@@ -146,6 +146,8 @@ def resolve_project_inference_inputs(
     storage_root = get_storage_root()
     tif_path = _resolve_registered_tif(storage_root, dataset.file_path, project.id)
     overview = get_project_overview(project.id)
+    if overview.get("lifecycle_status") == "archived":
+        raise ProjectInferenceInputError("项目已归档，请恢复项目后再启动推理")
     if not bool((overview.get("capabilities") or {}).get("can_start_inference")):
         # 门槛四项（档案/矿山/底图/影像）缺哪项逐一带回：can_start_inference
         # 只由前四项决定，REVIEWABLE_RESULT 不拦推理，不计入

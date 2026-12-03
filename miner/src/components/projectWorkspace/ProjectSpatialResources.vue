@@ -54,6 +54,11 @@
           <button class="secondary-btn" type="button" :disabled="busy || !canConfigure" @click="$emit('load-basemap-candidates')">
             刷新导入目录
           </button>
+          <!-- 2026-12-01 完整闭环验收时自己踩到：已有矿山后向导停在「选择底图」，选错文件或矿山清单
+               更新时界面上没有任何入口能重新导入，只能新建项目重做（底图、影像都要重传） -->
+          <button class="secondary-btn" type="button" data-testid="replace-mines" :disabled="busy || !canConfigure" @click="replaceMineBoundary">
+            更换矿山边界文件
+          </button>
           <span class="muted-text">支持 TIF/TIFF、IMG、JPG/PNG（需同名世界文件+.prj）、ENVI(.dat+.hdr)，请连同同名辅助文件放入项目离线导入目录。</span>
         </div>
         <div class="action-row basemap-upload-row">
@@ -71,7 +76,7 @@
         <p v-if="uploadError" class="error-text">{{ uploadError }}</p>
 
         <article v-if="latestTerminalJob" class="job-item">
-          <p>上次任务：阶段 {{ latestTerminalJob.stage || '--' }} · 状态 {{ latestTerminalJob.status || '--' }}</p>
+          <p>上次任务：阶段 {{ formatSpatialStage(latestTerminalJob.stage) }} · 状态 {{ formatJobStatus(latestTerminalJob.status) }}</p>
           <p class="error-text">失败原因：{{ latestTerminalJob.error_message || '未提供' }}</p>
           <button
             class="secondary-btn"
@@ -93,7 +98,7 @@
           />
           <span>{{ item.filename || '未命名底图' }}（{{ item.type === 'tileset' ? '预切瓦片集' : formatFileSize(item.size_bytes) }}）</span>
           <small v-if="item.type === 'tileset'">XYZ 瓦片 · z{{ item.min_zoom }}-{{ item.max_zoom }} · {{ item.intersects_mines ? '与矿山范围相交' : '不相交' }}</small>
-          <small v-else>{{ item.crs || '--' }} · {{ item.intersects_mines ? '与矿山范围相交' : '不相交' }}</small>
+          <small v-else>{{ describeRasterCandidate(item) }}</small>
         </label>
         <button
           v-if="selectedCandidateType === 'tileset'"
@@ -119,7 +124,7 @@
         <p v-if="spatial?.map_ready" class="success-text">矿山和底图均已激活，项目地图可用。</p>
         <template v-else-if="spatialJobs.length">
           <article v-for="job in spatialJobs" :key="job.id" class="job-item">
-            <p>阶段：{{ job.stage || '--' }} · 状态：{{ job.status || '--' }}</p>
+            <p>阶段：{{ formatSpatialStage(job.stage) }} · 状态：{{ formatJobStatus(job.status) }}</p>
             <template v-if="isRunningJob(job)">
               <progress :value="progressValue(job.progress)" max="100"></progress>
               <span>{{ progressValue(job.progress).toFixed(1) }}%</span>
@@ -160,18 +165,23 @@
           @click="$emit('load-retained-basemaps')"
         >{{ retainedLoading ? '加载中…' : '刷新历史底图' }}</button>
       </div>
-      <p v-if="!retainedBasemaps.length" class="muted-text">无 retained 历史底图（切换底图时自动保留最近 2 个）</p>
+      <p v-if="!retainedBasemaps.length" class="muted-text">暂无历史底图（更换底图时自动保留最近 2 个）</p>
       <div v-else class="mine-list">
         <article v-for="item in retainedBasemaps" :key="item.id" class="mine-item">
           <div>
             <strong>底图 v{{ item.version }}</strong>
-            <small>status: {{ item.status }} · zoom {{ item.min_zoom }}-{{ item.max_zoom }}</small>
+            <small>状态：{{ formatSpatialResourceStatus(item.status) }} · 层级 {{ item.min_zoom }}-{{ item.max_zoom }}</small>
+            <!-- 不可重激活的原因由后端判定（切片任务未成功结束 / 某缩放级别缺瓦片）：
+                 置灰并说明，不让用户点了才知道不行 -->
+            <small v-if="item.reactivatable === false" class="blocked-reason">
+              不可重新激活：{{ item.reactivate_blocked_reason || '瓦片不完整' }}
+            </small>
           </div>
           <button
             class="link-btn"
             type="button"
-            :disabled="busy || !canConfigure"
-            :title="item.tiles_available === false ? '瓦片数据已被清理，无法重激活' : '重新激活此底图'"
+            :disabled="busy || !canConfigure || item.reactivatable === false"
+            :title="item.reactivatable === false ? (item.reactivate_blocked_reason || '瓦片不完整，无法重激活') : '重新激活此底图'"
             @click="$emit('reactivate-basemap', item.id)"
           >重新激活</button>
         </article>
@@ -205,6 +215,7 @@
 import { computed, ref, watch } from 'vue';
 import { resolveSpatialWizardStep } from '../../projectWorkspace/projectWorkspaceViewModel.js';
 import { exceedsChunkedUploadLimit } from '../../utils/basemapChunking.js';
+import { formatJobStatus, formatSpatialResourceStatus, formatSpatialStage } from '../../utils/projectStatusLabels.js';
 
 const MAX_MINE_FILE_BYTES = 50 * 1024 * 1024;
 const mappingTargets = [
@@ -350,6 +361,14 @@ function toggleOpen() {
   emit('update:open', !props.open);
 }
 
+function replaceMineBoundary() {
+  // 回到「导入矿山」重新导入：导入会替换本项目的全部矿山，所以先说明后果
+  const ok = window.confirm(
+    '将用新的文件替换本项目的全部矿山。已上传的底图和影像保留；已有解译成果按矿山编号保留，编号对不上的不再出现在项目里。确定更换吗？',
+  );
+  if (ok) wizardStep.value = 2;
+}
+
 function syncWizardStep({ refreshCandidates = false } = {}) {
   const nextStep = resolveSpatialWizardStep(props.spatial);
   const changedStep = wizardStep.value !== nextStep;
@@ -395,11 +414,24 @@ function importMine() {
 }
 
 function registerBasemap() {
+  // 切片层级不在这里指定：由服务端按影像原生分辨率切到够用为止
+  //（2026-12-01 前这里写死切到 15 级，高清底图的清晰度被直接丢掉）
   emit('register-basemap', {
     candidate: props.selectedBasemapCandidate,
-    min_zoom: 8,
-    max_zoom: 15,
   });
+}
+
+// 底图候选给用户看的说明：分辨率比坐标系名称更能说明“这张图清不清楚”
+function describeRasterCandidate(item) {
+  const parts = [item.intersects_mines ? '与矿山范围相交' : '与矿山范围不相交'];
+  if (item.ground_resolution_m) {
+    const resolution = item.ground_resolution_m >= 10 ? Math.round(item.ground_resolution_m) : item.ground_resolution_m;
+    parts.push(`约 ${resolution} 米/像素`);
+    if (item.ground_resolution_m > 3) parts.push('分辨率偏粗，地图放大后会发虚');
+  } else if (item.crs) {
+    parts.push(item.crs);
+  }
+  return parts.join(' · ');
 }
 
 // 瓦片集直挂（2026-11-01 后续项③）：预切瓦片包跳过切片直接激活
@@ -488,6 +520,10 @@ function formatFileSize(value) {
 .panel-title-row h3,
 .panel-title-row p {
   margin: 0;
+}
+
+.blocked-reason {
+  color: #9a4b1f;
 }
 
 .muted-text {
@@ -654,6 +690,15 @@ button {
   border: none;
   background: transparent;
   color: #2f7a68;
+}
+
+/* 禁用态要看得出来（2026-11-24 浏览器验收）：全局对 button:disabled 只设了鼠标指针，
+   文字链接按钮禁用后与可用态同色——"不可重新激活"的底图、"地图未就绪"时的定位等
+   只能靠点不动来发现 */
+.link-btn:disabled,
+.ghost-btn:disabled {
+  color: #9fb3ae;
+  cursor: not-allowed;
 }
 
 .success-text {

@@ -62,6 +62,23 @@ function requestCookie(req) {
   return req.headers.cookie || '';
 }
 
+/**
+ * 项目路由 catch 的统一出口（2026-11-23 D2）：
+ * - 参数校验错误：service 在发请求前抛出、带 4xx status（见 projectBackend.RouteParamError）。
+ *   此时并未触达上游，按其状态码回 BFF 自己生成的校验文案（不含上游细节，可回显）；
+ *   此前被兜成 502「上游服务不可用，请稍后重试」，把客户端传错参数误报成上游故障。
+ * - 其余异常：口径不变——502 + 固定文案，异常细节只进服务端日志，不回显给浏览器。
+ */
+function sendRouteError(res, error) {
+  const status = Number.isInteger(error?.status) ? error.status : null;
+  if (status !== null && status >= 400 && status < 500) {
+    return res.status(status).json({ success: false, code: 1, msg: error.message });
+  }
+  // 上游异常细节只进服务端日志，不回显给浏览器
+  console.error('projects route upstream error:', error);
+  return res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+}
+
 function validatePositiveRouteParam(req, res, next, value) {
   if (!/^[1-9]\d*$/.test(String(value || ''))) {
     return res.status(400).json({
@@ -111,9 +128,7 @@ export function createProjectRoutes({
         await projectApi.getProjectInferenceOutput(projectId, fid, filename, requestCookie(req)),
       );
     } catch (error) {
-      // 上游异常细节只进服务端日志，不回显给浏览器
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   });
 
@@ -127,9 +142,7 @@ export function createProjectRoutes({
       }, requestCookie(req));
       relayJson(res, upstream);
     } catch (error) {
-      // 上游异常细节只进服务端日志，不回显给浏览器
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   });
 
@@ -137,24 +150,26 @@ export function createProjectRoutes({
     try {
       relayJson(res, await projectApi.createProject(req.body || {}, requestCookie(req)));
     } catch (error) {
-      // 上游异常细节只进服务端日志，不回显给浏览器
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   });
 
-  const relay = (method, suffix, { body = false, query = false } = {}) => async (req, res) => {
+  // GB 级同步 IO 的请求（分片合并落盘、预切瓦片集直挂拷贝）放宽到 10 分钟：沿用默认 15s 时
+  // BFF 先回 502、后端仍继续完成，用户看到失败去重试就是重复登记（与 createProjectExport
+  // 2026-11-23 D1 同一根因；2026-12-01 使用人视角审视纳入整改）
+  const LONG_REQUEST_MS = 600000;
+
+  const relay = (method, suffix, { body = false, query = false, timeoutMs } = {}) => async (req, res) => {
     try {
       const path = `/api/projects/${encodeURIComponent(req.params.projectId)}${suffix(req)}`;
       relayJson(res, await projectApi.request(method, path, {
         ...(body ? { body: req.body || {} } : {}),
         ...(query ? { query: req.query || {} } : {}),
+        ...(timeoutMs ? { timeoutMs } : {}),
         cookie: requestCookie(req),
       }));
     } catch (error) {
-      // 上游异常细节只进服务端日志，不回显给浏览器
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   };
 
@@ -167,14 +182,14 @@ export function createProjectRoutes({
   // 会话暂存后端 static/upload/.chunks，complete 合并落盘 incoming/。
   router.post('/:projectId/spatial/basemap-upload/init', relay('POST', () => '/spatial/basemap-upload/init', { body: true }));
   // 瓦片集直挂登记（2026-11-01 后续项③）：甲方预切瓦片包跳过切片直接激活
-  router.post('/:projectId/spatial/basemap-tileset-register', relay('POST', () => '/spatial/basemap-tileset-register', { body: true }));
+  router.post('/:projectId/spatial/basemap-tileset-register', relay('POST', () => '/spatial/basemap-tileset-register', { body: true, timeoutMs: LONG_REQUEST_MS }));
   router.post('/:projectId/spatial/basemap-upload/chunk/:sessionId/:index', (req, res) => {
     forwardRawStream(req, res, {
       backendOrigin: basemapBackendOrigin,
       path: `/api/projects/${encodeURIComponent(req.params.projectId)}/spatial/basemap-upload/chunk/${encodeURIComponent(req.params.sessionId)}/${encodeURIComponent(req.params.index)}`,
     });
   });
-  router.post('/:projectId/spatial/basemap-upload/complete/:sessionId', relay('POST', (req) => `/spatial/basemap-upload/complete/${encodeURIComponent(req.params.sessionId)}`, { body: true }));
+  router.post('/:projectId/spatial/basemap-upload/complete/:sessionId', relay('POST', (req) => `/spatial/basemap-upload/complete/${encodeURIComponent(req.params.sessionId)}`, { body: true, timeoutMs: LONG_REQUEST_MS }));
   // 底图网页上传（2026-10-31）：BFF 流式转发到后端权威端点（校验+落盘都在
   // 后端，BFF 不落盘业务数据）。express.json 只解析 application/json，
   // octet-stream 在此路由仍是未消费的原始流，可 pipe 转发
@@ -194,6 +209,12 @@ export function createProjectRoutes({
   router.get('/:projectId/mines/indices', relay('GET', () => '/mines/indices', { query: true }));
   router.get('/:projectId/mines/change-matrix', relay('GET', () => '/mines/change-matrix', { query: true }));
 
+  // 光谱指数数据（2026-12-02）：项目现状 / 历史 Excel 预览 / 导入（请求体是 JSON：filename + content_b64）
+  // 565 座矿山的项目预览/导入要读写几百个小文件：放宽到 2 分钟（默认 15 秒会在后端写完后才断开，前端看到 502）
+  router.get('/:projectId/indices', relay('GET', () => '/indices', { timeoutMs: 120000 }));
+  router.post('/:projectId/indices/preview', relay('POST', () => '/indices/preview', { body: true, timeoutMs: 120000 }));
+  router.post('/:projectId/indices/import', relay('POST', () => '/indices/import', { body: true, timeoutMs: 120000 }));
+
   // 地物分类原始影像溯源（列表 + 下载）：路径由后端按任务记录解析，BFF 只做转发
   router.get('/:projectId/mines/original-imagery', relay('GET', () => '/mines/original-imagery', { query: true }));
 
@@ -201,8 +222,7 @@ export function createProjectRoutes({
     try {
       relayJson(res, await projectApi.listImageryCandidates(req.params.projectId, requestCookie(req)));
     } catch (error) {
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   });
   // 影像上手绘底图（2026-10-24 审查 P1-8）：降采样 PNG + 4326 bounds，浏览器据此做地理绑定绘制
@@ -214,24 +234,21 @@ export function createProjectRoutes({
         requestCookie(req),
       ));
     } catch (error) {
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   });
   router.post('/:projectId/imagery/clip', async (req, res) => {
     try {
       relayJson(res, await projectApi.clipImagery(req.params.projectId, req.body || {}, requestCookie(req)));
     } catch (error) {
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   });
   router.post('/:projectId/imagery/slice', async (req, res) => {
     try {
       relayJson(res, await projectApi.sliceImagery(req.params.projectId, req.body || {}, requestCookie(req)));
     } catch (error) {
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   });
   router.get('/:projectId/classification-results', relay('GET', () => '/classification-results'));
@@ -239,6 +256,20 @@ export function createProjectRoutes({
   router.get('/:projectId/classification-results/:resultId/quality-review', relay('GET', (req) => `/classification-results/${encodeURIComponent(req.params.resultId)}/quality-review`, { query: true }));
   router.get('/:projectId/mines/parcel-summary', relay('GET', () => '/mines/parcel-summary', { query: true }));
   router.get('/:projectId/mines/:fid/traceability', relay('GET', (req) => `/mines/${encodeURIComponent(req.params.fid)}/traceability`));
+
+  // 成果当年的原始影像（编辑器的近距离底图）：地图页选中矿山时叠在项目底图之上，核查时才有清晰底图。
+  // 说明（元数据）与图片各一条；后端首次请求要裁切重投影，放宽到 2 分钟
+  router.get('/:projectId/classification-results/:resultId/source-imagery', relay('GET', (req) => `/classification-results/${encodeURIComponent(req.params.resultId)}/source-imagery`, { timeoutMs: 120000 }));
+  router.get('/:projectId/classification-results/:resultId/source-imagery.png', async (req, res) => {
+    try {
+      relayBinary(
+        res,
+        await projectApi.getClassificationSourceImageryPng(req.params.projectId, req.params.resultId, requestCookie(req)),
+      );
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
 
   router.get('/:projectId/mines/original-imagery/:jobId/download', async (req, res) => {
     try {
@@ -255,8 +286,7 @@ export function createProjectRoutes({
       }
       relayBinary(res, upstream);
     } catch (error) {
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   });
   router.get('/:projectId/mines/trend-report', relay('GET', () => '/mines/trend-report', { query: true }));
@@ -265,9 +295,7 @@ export function createProjectRoutes({
     try {
       relayJson(res, await projectApi.getProjectOverview(req.params.projectId, requestCookie(req)));
     } catch (error) {
-      // 上游异常细节只进服务端日志，不回显给浏览器
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   });
 
@@ -275,9 +303,7 @@ export function createProjectRoutes({
     try {
       relayJson(res, await projectApi.listProjectAssets(req.params.projectId, req.query, requestCookie(req)));
     } catch (error) {
-      // 上游异常细节只进服务端日志，不回显给浏览器
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   });
 
@@ -285,9 +311,7 @@ export function createProjectRoutes({
     try {
       relayJson(res, await projectApi.getProjectDetail(req.params.projectId, requestCookie(req)));
     } catch (error) {
-      // 上游异常细节只进服务端日志，不回显给浏览器
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   });
 
@@ -295,9 +319,7 @@ export function createProjectRoutes({
     try {
       relayJson(res, await projectApi.updateProject(req.params.projectId, req.body || {}, requestCookie(req)));
     } catch (error) {
-      // 上游异常细节只进服务端日志，不回显给浏览器
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   });
 
@@ -305,9 +327,7 @@ export function createProjectRoutes({
     try {
       relayJson(res, await projectApi.replaceProjectMines(req.params.projectId, req.body || {}, requestCookie(req)));
     } catch (error) {
-      // 上游异常细节只进服务端日志，不回显给浏览器
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   });
 
@@ -322,9 +342,20 @@ export function createProjectRoutes({
       }
       relayJson(res, await projectApi.createProjectDataset(req.params.projectId, req.body || {}, requestCookie(req)));
     } catch (error) {
-      // 上游异常细节只进服务端日志，不回显给浏览器
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
+    }
+  });
+
+  // 删除影像登记（后端已有能力，BFF 此前缺同构转发——2026-11-22 全功能回归 P3-2）
+  router.delete('/:projectId/datasets/:datasetId', async (req, res) => {
+    try {
+      relayJson(res, await projectApi.deleteProjectDataset(
+        req.params.projectId,
+        req.params.datasetId,
+        requestCookie(req),
+      ));
+    } catch (error) {
+      sendRouteError(res, error);
     }
   });
 
@@ -332,9 +363,7 @@ export function createProjectRoutes({
     try {
       relayJson(res, await projectApi.getProjectTimeline(req.params.projectId, requestCookie(req)));
     } catch (error) {
-      // 上游异常细节只进服务端日志，不回显给浏览器
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   });
 
@@ -343,8 +372,7 @@ export function createProjectRoutes({
     try {
       relayJson(res, await projectApi.deleteProject(req.params.projectId, requestCookie(req)));
     } catch (error) {
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   });
 
@@ -352,8 +380,7 @@ export function createProjectRoutes({
     try {
       relayJson(res, await projectApi.batchArchiveProjects(req.body || {}, requestCookie(req)));
     } catch (error) {
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   });
 
@@ -361,8 +388,7 @@ export function createProjectRoutes({
     try {
       relayJson(res, await projectApi.batchDeleteProjects(req.body || {}, requestCookie(req)));
     } catch (error) {
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   });
 
@@ -370,8 +396,7 @@ export function createProjectRoutes({
     try {
       relayJson(res, await projectApi.importBackupManifest(req.params.projectId, req.body || {}, requestCookie(req)));
     } catch (error) {
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   });
 
@@ -379,9 +404,7 @@ export function createProjectRoutes({
     try {
       relayJson(res, await projectApi.archiveProject(req.params.projectId, req.body || {}, requestCookie(req)));
     } catch (error) {
-      // 上游异常细节只进服务端日志，不回显给浏览器
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   });
 
@@ -389,9 +412,7 @@ export function createProjectRoutes({
     try {
       relayJson(res, await projectApi.restoreProject(req.params.projectId, req.body || {}, requestCookie(req)));
     } catch (error) {
-      // 上游异常细节只进服务端日志，不回显给浏览器
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   });
 
@@ -407,9 +428,7 @@ export function createProjectRoutes({
       const projectId = Number(req.params.projectId);
       relayJson(res, await projectApi.createProjectExport(projectId, req.body || {}, requestCookie(req)));
     } catch (error) {
-      // 上游异常细节只进服务端日志，不回显给浏览器
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   });
 
@@ -417,9 +436,7 @@ export function createProjectRoutes({
     try {
       relayJson(res, await projectApi.listProjectExports(req.params.projectId, requestCookie(req)));
     } catch (error) {
-      // 上游异常细节只进服务端日志，不回显给浏览器
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   });
 
@@ -427,9 +444,7 @@ export function createProjectRoutes({
     try {
       relayJson(res, await projectApi.createProjectBackup(req.params.projectId, req.body || {}, requestCookie(req)));
     } catch (error) {
-      // 上游异常细节只进服务端日志，不回显给浏览器
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   });
 
@@ -437,9 +452,7 @@ export function createProjectRoutes({
     try {
       relayJson(res, await projectApi.listProjectBackups(req.params.projectId, requestCookie(req)));
     } catch (error) {
-      // 上游异常细节只进服务端日志，不回显给浏览器
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   });
 
@@ -457,8 +470,7 @@ export function createProjectRoutes({
       }
       relayBinary(res, upstream);
     } catch (error) {
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   });
 
@@ -476,8 +488,7 @@ export function createProjectRoutes({
       }
       relayBinary(res, upstream);
     } catch (error) {
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   });
 
@@ -497,8 +508,7 @@ export function createProjectRoutes({
         requestCookie(req),
       ));
     } catch (error) {
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   });
 
@@ -506,9 +516,7 @@ export function createProjectRoutes({
     try {
       relayJson(res, await projectApi.restoreProjectBackup(req.params.projectId, req.params.backupId, req.body || {}, requestCookie(req)));
     } catch (error) {
-      // 上游异常细节只进服务端日志，不回显给浏览器
-      console.error('projects route upstream error:', error);
-      res.status(502).json({ success: false, code: 1, msg: '上游服务不可用，请稍后重试' });
+      sendRouteError(res, error);
     }
   });
 

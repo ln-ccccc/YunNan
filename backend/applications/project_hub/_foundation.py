@@ -31,6 +31,10 @@ from applications.project_hub.spatial_storage import SUPPORTED_INCOMING_RASTER_F
 LOGGER = logging.getLogger(__name__)
 
 
+class ProjectNotFoundError(ValueError):
+    """项目不存在/已软删——携带 404 语义（继承 ValueError 保持既有
+    except ValueError 分支兼容）。"""
+
 
 def _log_storage_cleanup_failure(area, project_id, record_id, stage, exc):
     LOGGER.warning(
@@ -60,6 +64,32 @@ def _json_load(value, default):
         return json.loads(value)
     except Exception:
         return default
+
+def dataset_ids_referenced_by_inference_jobs():
+    """被推理任务请求载荷引用的数据集 ID 集合。
+
+    数据集删除、配置快照导入/恢复的引用保护共用（同一口径，改一处即可）。
+
+    只取 id + request_payload_json 两列：InferenceJob 整行含 result_json 大字段
+    （生产项目 10 单条均值 2.4MB、585 个任务共 1.4GB），此前 `query(...).all()`
+    整实体加载会把这批大字段全部拉进内存——删除一条影像登记就要等 GB 级传输，
+    BFF 15s 先超时回 502，而后端仍继续执行（2026-11-24 回收/超时审查）。
+    载荷 JSON 只有 KB 级，整批取回后在进程内解析。
+    """
+    from applications.models.inference_job import InferenceJob
+
+    rows = (
+        db.session.query(InferenceJob.id, InferenceJob.request_payload_json)
+        .filter(InferenceJob.request_payload_json.like('%"dataset_id"%'))
+        .all()
+    )
+    referenced = set()
+    for _job_id, payload_json in rows:
+        payload = _json_load(payload_json, {})
+        dataset_id = payload.get("dataset_id") if isinstance(payload, dict) else None
+        if isinstance(dataset_id, int) and not isinstance(dataset_id, bool):
+            referenced.add(dataset_id)
+    return referenced
 
 def _parse_iso_datetime(value):
     """快照 manifest 里的 ISO 时间串回 datetime；非法/缺失返回 None。"""
@@ -99,10 +129,15 @@ def _validate_incoming_tiff_storage_key(value):
         raise ProjectStorageValidationError("storage_key 指向的文件不存在")
     return source_path.relative_to(storage_root).as_posix(), source_format
 
-def _write_xlsx(path, project, project_id=None, record_id=None):
+def _write_xlsx(path, project, results=None, project_id=None, record_id=None):
+    from flask import current_app
+
     from applications.project_hub.ledger import build_project_ledger_workbook
 
-    path.write_bytes(build_project_ledger_workbook(project).read())
+    # 抽取结果走项目派生缓存；测试环境与概览的 TTL 缓存一样旁路，用例之间不共享
+    path.write_bytes(
+        build_project_ledger_workbook(project, results, use_cache=not current_app.config.get("TESTING")).read()
+    )
 
 def _storage_key(*parts):
     return Path(*parts).as_posix()
@@ -133,8 +168,19 @@ def _append_activity(
 def _get_project_or_404(project_id):
     project = Project.query.filter_by(id=project_id, deleted_at=None).first()
     if not project:
-        raise ValueError(f"项目不存在: {project_id}")
+        raise ProjectNotFoundError(f"项目不存在: {project_id}")
     return project
+
+def _lock_project_row(project_id):
+    """SELECT ... FOR UPDATE 锁定项目行，删除、任务创建与统计发布共享同一行锁序列化
+    （MySQL InnoDB 真互斥；SQLite 忽略 FOR UPDATE，由测试接缝覆盖逻辑）。
+    项目不存在时返回 None——调用方自行决定 404 或拒绝。"""
+    return (
+        db.session.query(Project.id)
+        .filter_by(id=project_id, deleted_at=None)
+        .with_for_update()
+        .first()
+    )
 
 def record_inference_failure(project_id, payload=None, actor="system"):
     """推理任务失败的审计事件（推理 worker 失败路径经此公共服务函数写入，
@@ -250,3 +296,72 @@ def _file_checksum(path_obj):
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             checksum.update(chunk)
     return checksum.hexdigest()
+
+
+# ---- 项目字段校验（R08 EM-01/02/03/04/08）：创建、更新、快照导入共用，失败一律抛 ValueError（API 层映射 400）----
+PROJECT_TEXT_MAX_LENGTH = 255
+PROJECT_REMARK_MAX_BYTES = 65_535
+MONITOR_YEAR_MIN = 1970
+MONITOR_YEAR_MAX = 2100
+
+
+def validate_project_name(value):
+    name = str(value or "").strip()
+    if not name:
+        raise ValueError("项目名称不能为空")
+    if len(name) > PROJECT_TEXT_MAX_LENGTH:
+        raise ValueError(f"项目名称不能超过 {PROJECT_TEXT_MAX_LENGTH} 个字符")
+    return name
+
+
+def validate_project_text_lengths(fields):
+    for field, label in (("region", "区域"), ("manager", "负责人")):
+        value = fields.get(field)
+        if value is not None and len(str(value)) > PROJECT_TEXT_MAX_LENGTH:
+            raise ValueError(f"{label}不能超过 {PROJECT_TEXT_MAX_LENGTH} 个字符")
+    remark = fields.get("remark")
+    if remark is not None and len(str(remark).encode("utf-8")) > PROJECT_REMARK_MAX_BYTES:
+        raise ValueError(f"备注不能超过 {PROJECT_REMARK_MAX_BYTES} 个 UTF-8 字节")
+
+
+def validate_monitor_year(field, value):
+    """年份只接受 None/空串（视为未填）、整数或纯数字字符串；bool/小数/非数字一律拒绝。"""
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    if isinstance(value, bool):
+        raise ValueError(f"{field} 必须为整数年份")
+    if isinstance(value, int):
+        year = value
+    elif isinstance(value, str) and value.strip().isdigit():
+        year = int(value.strip())
+    else:
+        raise ValueError(f"{field} 必须为整数年份")
+    if not MONITOR_YEAR_MIN <= year <= MONITOR_YEAR_MAX:
+        raise ValueError(f"{field} 必须在 {MONITOR_YEAR_MIN}-{MONITOR_YEAR_MAX} 之间")
+    return year
+
+
+def validate_mine_bindings(items):
+    """矿山绑定入参校验：mine_fid 必须为正整数且不重复，快照文本不超过列长。"""
+    if not isinstance(items, list):
+        raise ValueError("mines 必须是数组")
+    seen = set()
+    for index, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise ValueError(f"mines[{index}] 必须是对象")
+        fid = item.get("mine_fid")
+        if isinstance(fid, bool) or not isinstance(fid, int) or fid <= 0:
+            raise ValueError(f"mines[{index}].mine_fid 必须为正整数")
+        if fid in seen:
+            raise ValueError(f"mine_fid 重复: {fid}")
+        seen.add(fid)
+        for field in ("mine_name_snapshot", "city_snapshot", "status_snapshot"):
+            text = item.get(field)
+            if text is not None and len(str(text)) > PROJECT_TEXT_MAX_LENGTH:
+                raise ValueError(f"mines[{index}].{field} 不能超过 {PROJECT_TEXT_MAX_LENGTH} 个字符")
+        order = item.get("sort_order")
+        if order is not None and (isinstance(order, bool) or not isinstance(order, int)):
+            raise ValueError(f"mines[{index}].sort_order 必须为整数")
+        area = item.get("area_snapshot")
+        if area is not None and (isinstance(area, bool) or not isinstance(area, (int, float))):
+            raise ValueError(f"mines[{index}].area_snapshot 必须为数字")

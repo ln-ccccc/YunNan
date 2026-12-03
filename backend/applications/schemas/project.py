@@ -77,6 +77,9 @@ class ProjectExportRecordSchema(ma.Schema):
     id = fields.Integer()
     format = fields.Str()
     artifact_name = fields.Method("get_artifact_name", allow_none=True)
+    # 用户下载到的文件名（项目名_成果格式_时间.扩展名）。落盘名固定是 artifact.<扩展名>，
+    # 只供系统内部使用；整项目序列化时由调用方通过 context={"project": ...} 传入项目，免得逐条查库
+    download_name = fields.Method("get_download_name", allow_none=True)
     status = fields.Str()
     create_time = UtcDateTime()
     update_time = UtcDateTime()
@@ -84,6 +87,17 @@ class ProjectExportRecordSchema(ma.Schema):
     def get_artifact_name(self, obj):
         raw_path = str(obj.file_path or "").replace("\\", "/")
         return Path(raw_path).name or None
+
+    def get_download_name(self, obj):
+        from applications.models.project import Project
+        from applications.project_hub.exports import export_download_name
+
+        project = self.context.get("project") if self.context else None
+        if project is None and getattr(obj, "project_id", None):
+            project = Project.query.filter_by(id=obj.project_id).first()
+        if project is None:
+            return None
+        return export_download_name(project, obj, Path(str(obj.file_path or "artifact")))
 
 
 class ProjectBackupRecordSchema(ma.Schema):

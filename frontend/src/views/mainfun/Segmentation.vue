@@ -23,22 +23,6 @@
           clear-text="清空图片"
           @select="onFilesSelected"
         >
-
-          <el-row justify="center">
-            <p>
-              <label class="prehandle-label container">
-                <input
-                  ref="cut"
-                  type="checkbox"
-                  @change="select()"
-                >
-                <span class="checkmark" />
-                <span class="go-bold label-words">上传时编辑图片</span><i
-                  class="iconfont icon-crop-full"
-                />
-              </label>
-            </p>
-          </el-row>
           <div style="text-align: center; margin-bottom: 20px;">
             <el-input
               v-model="roiYear"
@@ -48,6 +32,47 @@
               clearable
             />
           </div>
+          <el-row
+            justify="center"
+            align="middle"
+          >
+            <p class="option-label">
+              切片重叠：
+            </p>
+            <el-select
+              v-model="tileOverlap"
+              style="width: 330px;"
+              aria-label="切片重叠率"
+            >
+              <el-option
+                v-for="option in tileOverlapOptions"
+                :key="option.value"
+                :label="option.label"
+                :value="option.value"
+              />
+            </el-select>
+          </el-row>
+          <p class="option-hint">
+            相邻切片重叠后在重叠处按离切片中心的远近加权融合：切片接缝消失，换一处下刀结果也最接近。比例越大越稳、越慢。
+          </p>
+          <el-row justify="center">
+            <p>
+              <label class="prehandle-label container">
+                <input
+                  v-model="roiMode"
+                  type="checkbox"
+                  @change="onRoiModeChange"
+                >
+                <span class="checkmark" />
+                <span class="go-bold label-words">只解译框选的区域</span><i
+                  class="iconfont icon-crop-full"
+                />
+              </label>
+            </p>
+          </el-row>
+          <p class="option-hint">
+            默认整幅解译。勾选后（仅单张影像）：点「开始处理」，上传完成时在地图上按住鼠标拖出要解译的范围。
+          </p>
           <el-row
             justify="center"
             align="middle"
@@ -280,23 +305,14 @@
         </div>
       </template>
     </Tabinfor>
-    <el-dialog
-      v-model="cutVisible"
-      :modal="false"
-      title="编辑"
-      width="75%"
-      top="0"
-    >
-      <MyVueCropper
-        :fileimg="fileimg"
-        :funtype="funtype"
-        :file="file"
-        :child-prehandle="uploadSrc.prehandle"
-        :child-denoise="uploadSrc.denoise"
-        @cut-changed="notvisible"
-        @child-refresh="getMore"
-      />
-    </el-dialog>
+    <RoiPickerDialog
+      v-model="roiDialogVisible"
+      :overview="roiOverview"
+      :loading="roiLoading"
+      :error="roiError"
+      @confirm="onRoiConfirm"
+      @whole="onRoiWhole"
+    />
     <ImgShow
       :img-arr="imgArr"
       @delete-item="deleteHistoryItem"
@@ -307,7 +323,7 @@
 
 <script>
 import { atchDownload, downloadimgWithWords, getImgArrayBuffer } from "@/utils/download.js";
-import { imgUpload, createSrc } from "@/api/upload";
+import { imgUpload, createSrc, getStandaloneOverview } from "@/api/upload";
 import {
   flashHistoryClear,
   flashHistoryDeleteOne,
@@ -316,11 +332,12 @@ import {
 } from "@/api/history";
 import { getUploadImg, goCompress, upload } from "@/utils/getUploadImg";
 import { readProjectId } from "@/utils/interpretationContext.mjs";
+import { DEFAULT_TILE_OVERLAP, TILE_OVERLAP_OPTIONS } from "@/utils/roiGeometry.mjs";
 import { selectClahe, selectFilter, selectSharpen, selectSmooth, } from "@/utils/preHandle";
 import ImgShow from "@/components/ImgShow";
 import Tabinfor from "@/components/Tabinfor";
 import Bottominfor from "@/components/Bottominfor";
-import MyVueCropper from "@/components/MyVueCropper";
+import RoiPickerDialog from "@/components/RoiPickerDialog.vue";
 import TiffUploadCard from "@/components/TiffUploadCard.vue";
 
 export default {
@@ -329,7 +346,7 @@ export default {
     ImgShow,
     Tabinfor,
     Bottominfor,
-    MyVueCropper,
+    RoiPickerDialog,
     TiffUploadCard,
   },
   beforeRouteEnter(to, from, next) {
@@ -344,12 +361,7 @@ export default {
       claheImg: [],
       sharpenImg: [],
       before: [],
-      fileimg: "",
-      file: {},
-      isNotCut: true,
-      cutVisible: false,
       fileList: [],
-      funtype: "地物分类",
       scrollTop: "",
       fit: "fill",
 
@@ -362,18 +374,26 @@ export default {
       },
       imgArr:[],
       roiYear: '',
-      projectId: readProjectId(window.location.search)
+      projectId: readProjectId(window.location.search),
+      // 切片重叠率（与后端 OVERLAP_CHOICES 一致）；默认值来自实验，见 roiGeometry.mjs
+      tileOverlap: DEFAULT_TILE_OVERLAP,
+      tileOverlapOptions: TILE_OVERLAP_OPTIONS,
+      // 只解译框选的区域：getUploadImg.upload 在上传完成后调用 pickRoi，等这里给出结果再建任务
+      roiMode: false,
+      roiDialogVisible: false,
+      roiOverview: null,
+      roiLoading: false,
+      roiError: ''
     };
+  },
+  watch: {
+    // 对话框被关闭（右上角叉、Esc）而还没做选择：按取消处理
+    roiDialogVisible(visible) {
+      if (!visible) this.finishRoi(false);
+    }
   },
   created() {
     this.getUploadImg("地物分类");
-  },
-  beforeUnmount() {
-    // 离开页面时释放预览 object URL，避免内存泄漏
-    if (this.fileimg) {
-      window.URL.revokeObjectURL(this.fileimg);
-      this.fileimg = "";
-    }
   },
   methods: {
     getImgArrayBuffer,
@@ -392,23 +412,58 @@ export default {
     downloadimgWithWords,
     flashHistoryDeleteOne,
     flashHistoryClear,
-    notvisible() {
-      this.cutVisible = false;
-      this.fileList = [];
-    },
-    // TiffUploadCard select 联动：空=全部被拒（收起裁剪弹层）；>1 文件=批量，自动关裁剪。
-    // 注：与旧版的差异——旧代码"选择整个文件夹"即使只含 1 个 tiff 也强制关裁剪并告警，
-    // 现统一为按文件数判定（单个 tiff 无论来源都可进裁剪），属有意简化
+    // TiffUploadCard select 联动：空=全部被拒；>1 文件=批量（不支持框选区域）。
     onFilesSelected(items) {
-      if (items.length === 0) {
-        this.cutVisible = false;
-        this.canUpload = false;
-        return;
+      this.canUpload = items.length > 0;
+      if (items.length > 1 && this.roiMode) {
+        this.roiMode = false;
+        this.$message.warning("批量上传不支持框选区域，已改为整幅解译");
       }
-      if (items.length > 1) {
-        this.disableCutForBatchUpload();
+    },
+    onRoiModeChange() {
+      if (this.roiMode && this.fileList.length > 1) {
+        this.roiMode = false;
+        this.$message.warning("框选区域只支持单张影像；批量上传请先取消勾选");
       }
-      this.setPreviewFile(items[items.length - 1]);
+    },
+    // getUploadImg.upload 调用：弹出地图，等用户框选。返回 Promise：
+    //   数组 = 所框的经纬度范围；null = 影像预览不出来，退回整幅；false = 用户取消
+    pickRoi(tifPath) {
+      return new Promise((resolve) => {
+        // 上一次还没收尾（不应发生）时按取消处理，免得悬着
+        this.finishRoi(false);
+        this.roiResolve = resolve;
+        this.roiDialogVisible = true;
+        this.loadRoiOverview(tifPath);
+      });
+    },
+    async loadRoiOverview(tifPath) {
+      this.roiLoading = true;
+      this.roiOverview = null;
+      this.roiError = '';
+      try {
+        const response = await getStandaloneOverview(tifPath);
+        const data = response?.data?.data || {};
+        if (!data.available) throw new Error(data.reason || '影像无法预览');
+        this.roiOverview = data;
+      } catch (error) {
+        this.roiError = error?.response?.data?.msg || error?.message || '影像概览读取失败';
+      } finally {
+        this.roiLoading = false;
+      }
+    },
+    onRoiConfirm(bbox) {
+      this.finishRoi(Array.isArray(bbox) ? bbox : null);
+    },
+    onRoiWhole() {
+      this.finishRoi(null);
+    },
+    finishRoi(result) {
+      const resolve = this.roiResolve;
+      if (!resolve) return;
+      this.roiResolve = null;
+      this.roiDialogVisible = false;
+      resolve(result);
     },
     getMore() {
       this.getUploadImg("地物分类");
@@ -443,30 +498,7 @@ export default {
         this.$message.success("清理完成");
         this.getMore();
       }).catch(() => {});
-    },
-    setPreviewFile(fileLike) {
-      const file = fileLike?.raw || fileLike?.file || fileLike;
-      this.cutVisible = !!this.$refs.cut?.checked;
-      this.canUpload = true;
-      // MyVueCropper 依赖 file.name 生成裁剪产物文件名，缺失会得到 undefined.png
-      this.file = file;
-      // 释放上一张预览的 object URL，避免反复选图累积泄漏
-      if (this.fileimg) {
-        window.URL.revokeObjectURL(this.fileimg);
-      }
-      this.fileimg = window.URL.createObjectURL(file);
-    },
-    disableCutForBatchUpload() {
-      if (this.$refs.cut?.checked) {
-        this.$refs.cut.checked = false;
-        this.cutVisible = false;
-        this.isNotCut = true;
-        this.$message.warning("整文件夹/批量上传不支持上传时编辑，已自动关闭编辑模式");
-      }
-    },
-    select() {
-      this.isNotCut = this.$refs.cut.checked;
-    },
+    }
   },
 };
 </script>
@@ -481,5 +513,16 @@ export default {
   left: 0;
   right: 0;
   width: 220px;
+}
+.option-label {
+  margin-right: 8px;
+  font-weight: 600;
+}
+.option-hint {
+  margin: 4px 24px 14px;
+  color: #64748b;
+  font-size: 13px;
+  line-height: 1.6;
+  text-align: center;
 }
 </style>

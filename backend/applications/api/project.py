@@ -1,10 +1,11 @@
+import base64
 import json
 import logging
 from io import BytesIO
 from pathlib import Path
 
 from flask import Blueprint, current_app, jsonify, request, send_file, send_from_directory, session
-from werkzeug.exceptions import HTTPException
+from werkzeug.exceptions import BadRequest, HTTPException, UnsupportedMediaType
 
 from applications.api.error_responses import business_or_server_failure
 from applications.auth.guard import login_required
@@ -14,6 +15,7 @@ from applications.common.utils.http import fail_api, success_api
 from applications.models.project import Project
 from applications.models.project_spatial import ProjectSpatialResource
 from applications.project_hub.classification_results import (
+    MAX_SAVE_BODY_BYTES,
     ClassificationConflictError,
     ClassificationValidationError,
     export_current_classification_result,
@@ -22,9 +24,13 @@ from applications.project_hub.classification_results import (
     save_classification_revision,
 )
 from applications.project_hub.assets import ProjectAssetFilterError
+from applications.project_hub.index_series import apply_import, preview_import, project_index_summary
+from applications.project_hub._foundation import ProjectNotFoundError, _get_project_or_404
 from applications.project_hub.project_storage import ProjectStorageValidationError
 from applications.project_hub.service import (
+    DatasetDeleteNotAllowed,
     ProjectDeleteNotAllowed,
+    ProjectUndeleteNotAllowed,
     archive_project,
     batch_archive_projects,
     batch_delete_projects,
@@ -34,6 +40,7 @@ from applications.project_hub.service import (
     resolve_project_export_artifact,
     create_export,
     create_project,
+    delete_dataset,
     delete_project,
     get_project_assets,
     get_project_detail,
@@ -46,6 +53,7 @@ from applications.project_hub.service import (
     replace_project_mines,
     restore_backup,
     restore_project,
+    undelete_project,
     update_project,
 )
 from applications.project_hub.spatial_service import (
@@ -89,22 +97,39 @@ def _request_actor():
     return str(session.get("admin_username") or "system")
 
 
+def _http_exception_response(error):
+    """HTTPException 按原状态码收口：服务层写明的原因原样回显，其余用统一文案。
+
+    2026-12-01 界面验收：底图同名重传时服务层抛 Conflict("incoming/ 已存在同名底图，请重命名后重试")，
+    这里原先把所有 HTTPException 都换成“请求数据不合法，请提交正确的 JSON”，用户看不到真实原因。
+    只有带自定义描述的异常才回显；请求体解析问题（BadRequest 400 / UnsupportedMediaType 415）
+    与框架默认描述（英文技术信息）仍用统一文案，也不吞成 500 + 服务端堆栈日志。
+    """
+    description = str(error.description or "").strip()
+    default = str(getattr(type(error), "description", "") or "").strip()
+    if isinstance(error, (BadRequest, UnsupportedMediaType)) or not description or description == default:
+        description = "请求数据不合法，请提交正确的 JSON"
+    return fail_api(msg=description, status=error.code or 400)
+
+
 def _spatial_failure_response(error, message, project_id):
+    if isinstance(error, ProjectNotFoundError):
+        return fail_api(str(error), status=404)
     if isinstance(error, ValueError):
-        return fail_api(str(error))
+        return fail_api(str(error), status=400)
     if isinstance(error, HTTPException):
-        # 客户端请求体问题（非法 JSON 400 / Content-Type 415）按原状态码收口，
-        # 不吞成 500 + 服务端堆栈日志
-        return fail_api(msg="请求数据不合法，请提交正确的 JSON", status=error.code or 400)
+        return _http_exception_response(error)
     LOGGER.exception("%s project_id=%s", message, project_id)
     return fail_api(f"{message}，请检查服务日志", status=500)
 
 
 def _project_hub_failure_response(error, message, project_id=None):
+    if isinstance(error, ProjectNotFoundError):
+        return fail_api(str(error), status=404)
     if isinstance(error, ValueError):
-        return fail_api(str(error))
+        return fail_api(str(error), status=400)
     if isinstance(error, HTTPException):
-        return fail_api(msg="请求数据不合法，请提交正确的 JSON", status=error.code or 400)
+        return _http_exception_response(error)
     if project_id is None:
         LOGGER.exception(message)
     else:
@@ -179,17 +204,22 @@ def project_inference_output_api(project_id, fid, filename):
     return send_from_directory(str(target.parent), target.name)
 
 
+# 1×1 透明 PNG，与 BFF 瓦片路由（miner/routes/tiles.js 的 TRANSPARENT_TILE_PNG）同一张。
+# 2026-12-02 生产走查：此前两处用的都是网上广泛复制的那段"透明 PNG"，解码出来其实是半透明
+# 蓝色像元（B=255、A=127），浏览器把 1×1 拉伸成整格色块。下面这段按 PNG 规范生成，RGBA 全 0
+# （test_classification_result_api.py 会解回去核对 alpha）。
+TRANSPARENT_TILE_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII="
+)
+
+
 @project_api.get("/<int:project_id>/map-resources/<int:resource_id>/tiles/<int:z>/<int:x>/<int:y>.png")
 @login_required
 def project_map_tile_api(project_id, resource_id, z, x, y):
     # 与 BFF 瓦片路由（miner/routes/tiles.js）同款 1×1 透明 PNG：GeoView 编辑器
     # 直连本路由，超金字塔 maxZoom 的请求此前逐格 404 刷屏（地图渲染正常、纯
     # 控制台噪音，2026-10-28 发现）；对齐业界惯例以 200+透明兜底（2026-11-05）
-    import base64
-
-    transparent = base64.b64decode(
-        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
-    )
+    transparent = TRANSPARENT_TILE_PNG
     resource = ProjectSpatialResource.query.filter_by(
         id=resource_id,
         project_id=project_id,
@@ -290,10 +320,18 @@ def project_update_api(project_id):
 @login_required
 def project_replace_mines_api(project_id):
     try:
+        payload = request.json
+        # 请求体形状校验（2026-11-22 回归 P3-1）：裸数组/非对象载荷此前在
+        # .get("mines") 上抛 AttributeError 落 500，按 400 客户端错误收口
+        if payload is not None and not isinstance(payload, dict):
+            return fail_api("请求体必须是包含 mines 数组的 JSON 对象"), 400
+        mines = (payload or {}).get("mines")
+        if mines is not None and not isinstance(mines, list):
+            return fail_api("mines 必须是数组"), 400
         return success_api(
             data=replace_project_mines(
                 project_id,
-                (request.json or {}).get("mines") or [],
+                mines or [],
                 actor=_request_actor(),
             )
         )
@@ -466,8 +504,10 @@ def project_basemap_register_api(project_id):
     try:
         payload = request.json or {}
         min_zoom = _request_zoom(payload.get("min_zoom"), 8)
-        max_zoom = _request_zoom(payload.get("max_zoom"), 15)
-        if min_zoom is None or max_zoom is None:
+        # max_zoom 不传时由服务层按影像原生分辨率决定（原先默认 15 级，高清底图的清晰度被丢掉）
+        max_zoom_given = payload.get("max_zoom") is not None
+        max_zoom = _request_zoom(payload.get("max_zoom"), None) if max_zoom_given else None
+        if min_zoom is None or (max_zoom_given and max_zoom is None):
             return fail_api(msg="min_zoom/max_zoom 必须是整数", status=422)
         return success_api(
             data=register_basemap(
@@ -545,6 +585,38 @@ def classification_result_api(project_id, result_id):
         return _classification_error_response(error)
 
 
+@project_api.get("/<int:project_id>/classification-results/<int:result_id>/source-imagery")
+@login_required
+def classification_result_source_imagery_api(project_id, result_id):
+    """编辑器近距离底图：成果当年的原始影像（矿区窗口，EPSG:3857 四角配准）。"""
+    try:
+        from applications.project_hub.editor_imagery import get_result_source_imagery
+
+        return success_api(data=get_result_source_imagery(project_id, result_id))
+    except Exception as error:
+        return _classification_error_response(error)
+
+
+@project_api.get("/<int:project_id>/classification-results/<int:result_id>/source-imagery.png")
+@login_required
+def classification_result_source_imagery_png_api(project_id, result_id):
+    try:
+        from applications.project_hub.editor_imagery import (
+            EditorImageryUnavailable,
+            get_result_source_imagery_png,
+        )
+
+        png_path = get_result_source_imagery_png(project_id, result_id)
+    except EditorImageryUnavailable as error:
+        return fail_api(str(error)), 404
+    except Exception as error:
+        return _classification_error_response(error)
+    response = send_from_directory(str(png_path.parent), png_path.name, mimetype="image/png")
+    # 地址带内容版本号（缓存键），可长期缓存
+    response.headers["Cache-Control"] = "private, max-age=86400"
+    return response
+
+
 @project_api.get("/<int:project_id>/classification-results/<int:result_id>/revisions")
 @login_required
 def classification_revision_list_api(project_id, result_id):
@@ -574,12 +646,78 @@ def classification_result_quality_review_api(project_id, result_id):
         return _classification_error_response(error)
 
 
+def _read_json_body(limit):
+    """读 JSON 请求体，超过 limit 字节的不再往下读。返回 (payload, 字节数, 是否超限)。
+
+    全局的 MAX_CONTENT_LENGTH 是 GB 级（给影像上传用的），而保存与三个几何接口只收几十 KB 到几 MB 的 JSON。
+    此前它们先把整个请求体读进内存再判断是否超过 10 MiB（2026-11-24 核查）。现在：请求声明了
+    Content-Length 且超限的，读都不读就拒绝；没声明（分块传输）的最多读到 limit + 1 字节。
+    payload 的判定与 request.get_json(silent=True) 相同：不是 JSON、或解析不了，都是 None。
+    """
+    if request.content_length is not None and request.content_length > limit:
+        return None, request.content_length, True
+    raw_body = request.stream.read(limit + 1)
+    if len(raw_body) > limit:
+        return None, len(raw_body), True
+    payload = None
+    if raw_body and request.is_json:
+        try:
+            payload = json.loads(raw_body)
+        except ValueError:
+            payload = None
+    return payload, len(raw_body), False
+
+
+def _classification_geometry_request(project_id, result_id, handler):
+    """编辑期几何接口（校验 / 简化 / 合并）的公共外壳：读请求体、限大小、统一错误映射。
+
+    超限的请求体交给处理函数，由它按「请求 JSON 超过 10 MiB」拒绝（与保存接口同一条规则）。
+    """
+    payload, body_size, oversized = _read_json_body(MAX_SAVE_BODY_BYTES)
+    if payload is None and not oversized:
+        return fail_api(
+            "几何请求不合法",
+            status=422,
+            details={"field": "body", "reason": "必须提交 JSON"},
+        )
+    try:
+        return success_api(data=handler(project_id, result_id, payload, body_size=body_size))
+    except Exception as error:
+        return _classification_error_response(error)
+
+
+@project_api.post("/<int:project_id>/classification-results/<int:result_id>/geometry/validate")
+@login_required
+def classification_geometry_validate_api(project_id, result_id):
+    """编辑操作完成后校验改动的面：结论与保存完全相同，只读。"""
+    from applications.project_hub.classification_results import validate_result_geometries
+
+    return _classification_geometry_request(project_id, result_id, validate_result_geometries)
+
+
+@project_api.post("/<int:project_id>/classification-results/<int:result_id>/geometry/simplify")
+@login_required
+def classification_geometry_simplify_api(project_id, result_id):
+    """消除锯齿：GEOS 拓扑保持简化，容差按成果的像元与图斑面积自适应，结果必须通过保存同款判定与精度门槛。只读。"""
+    from applications.project_hub.classification_results import simplify_result_geometries
+
+    return _classification_geometry_request(project_id, result_id, simplify_result_geometries)
+
+
+@project_api.post("/<int:project_id>/classification-results/<int:result_id>/geometry/union")
+@login_required
+def classification_geometry_union_api(project_id, result_id):
+    """合并面：GEOS unary_union，结果必须通过保存同款判定。只读。"""
+    from applications.project_hub.classification_results import union_result_geometries
+
+    return _classification_geometry_request(project_id, result_id, union_result_geometries)
+
+
 @project_api.post("/<int:project_id>/classification-results/<int:result_id>/revisions")
 @login_required
 def classification_revision_save_api(project_id, result_id):
-    raw_body = request.get_data(cache=True)
-    payload = request.get_json(silent=True)
-    if payload is None:
+    payload, body_size, oversized = _read_json_body(MAX_SAVE_BODY_BYTES)
+    if payload is None and not oversized:
         return fail_api(
             "分类成果保存数据不合法",
             status=422,
@@ -593,7 +731,7 @@ def classification_revision_save_api(project_id, result_id):
                 payload,
                 # actor 语义统一为用户名（与其余活动记录一致），混用 user_id 会导致审计无法按人追溯
                 actor=_request_actor(),
-                body_size=len(raw_body),
+                body_size=body_size,
             )
         )
     except Exception as error:
@@ -603,7 +741,8 @@ def classification_revision_save_api(project_id, result_id):
 @project_api.post("/<int:project_id>/classification-results/<int:result_id>/export")
 @login_required
 def classification_result_export_api(project_id, result_id):
-    if request.get_data(cache=False):
+    # 只读 1 个字节判断有没有请求体：不为拒绝一个大请求体而把它整个读进内存
+    if (request.content_length or 0) > 0 or request.stream.read(1):
         return fail_api(
             "分类成果导出不接受请求体",
             status=422,
@@ -652,6 +791,77 @@ def project_mines_search_api(project_id):
         return business_or_server_failure(
             exc, "项目数据读取失败", logger=LOGGER, business_status=404
         )
+
+
+def _index_workbook_upload(payload):
+    """指数 Excel 上传：JSON 体里的 filename + content_b64（与矿山边界导入同一套 JSON 传法）。"""
+    filename = Path(str(payload.get("filename") or "").strip()).name
+    if not filename:
+        raise ProjectStorageValidationError("缺少文件名")
+    encoded = payload.get("content_b64")
+    if not isinstance(encoded, str) or not encoded.strip():
+        raise ProjectStorageValidationError("缺少文件内容，请重新选择文件")
+    try:
+        content = base64.b64decode(encoded, validate=True)
+    except (ValueError, TypeError) as exc:
+        raise ProjectStorageValidationError("文件内容无法解码，请重新选择文件") from exc
+    index_type = payload.get("index_type") or None
+    if index_type is not None and not isinstance(index_type, str):
+        raise ProjectStorageValidationError("指数类型不合法")
+    return filename, content, index_type
+
+
+@project_api.get("/<int:project_id>/indices")
+@login_required
+def project_indices_api(project_id):
+    """项目里四种指数的现状（多少座矿山有数、来源、周期、来源表），给「指数数据」面板用。"""
+    try:
+        return success_api(data=project_index_summary(_get_project_or_404(project_id)))
+    except Exception as exc:
+        return _project_hub_failure_response(exc, "指数数据读取失败", project_id)
+
+
+@project_api.post("/<int:project_id>/indices/preview")
+@login_required
+def project_indices_preview_api(project_id):
+    """上传一份历史指数 Excel 做预览：字段校验、矿山匹配、将写入的点数、与现有数据的冲突。不写任何文件。"""
+    payload, error = _json_object_payload()
+    if error:
+        return error
+    try:
+        filename, content, index_type = _index_workbook_upload(payload)
+        overwrite = payload.get("overwrite", False)
+        if not isinstance(overwrite, bool):
+            raise ProjectStorageValidationError("overwrite 必须是布尔值")
+        project = _get_project_or_404(project_id)
+        return success_api(data=preview_import(project, content, filename, index_type, overwrite=overwrite))
+    except Exception as exc:
+        return _project_hub_failure_response(exc, "指数文件预览失败", project_id)
+
+
+@project_api.post("/<int:project_id>/indices/import")
+@login_required
+def project_indices_import_api(project_id):
+    """导入历史指数 Excel。dry_run 缺省为 true：不带 dry_run=false 就只返回差异统计，不写文件。"""
+    payload, error = _json_object_payload()
+    if error:
+        return error
+    try:
+        filename, content, index_type = _index_workbook_upload(payload)
+        project = _get_project_or_404(project_id)
+        if project.status == "archived":
+            raise ProjectStorageValidationError("项目已归档，不能导入指数数据；请先恢复项目")
+        dry_run = payload.get("dry_run", True)
+        if not isinstance(dry_run, bool):
+            raise ProjectStorageValidationError("dry_run 必须是布尔值")
+        overwrite = payload.get("overwrite", False)
+        if not isinstance(overwrite, bool):
+            raise ProjectStorageValidationError("overwrite 必须是布尔值")
+        return success_api(data=apply_import(
+            project, content, filename, index_type, overwrite=overwrite, dry_run=dry_run, actor=_request_actor(),
+        ))
+    except Exception as exc:
+        return _project_hub_failure_response(exc, "指数数据导入失败", project_id)
 
 
 @project_api.get("/<int:project_id>/mines/indices")
@@ -829,10 +1039,45 @@ def project_dataset_create_api(project_id):
         )
     except ProjectStorageValidationError as exc:
         return fail_api(str(exc), status=422)
+    except ProjectNotFoundError as exc:
+        return fail_api(str(exc), status=404)
     except ValueError as exc:
-        return fail_api(str(exc))
+        return fail_api(str(exc), status=400)
     except Exception as exc:
         return _project_hub_failure_response(exc, "影像登记失败", project_id)
+
+
+@project_api.delete("/<int:project_id>/datasets/<int:dataset_id>")
+@login_required
+def project_dataset_delete_api(project_id, dataset_id):
+    """删除影像登记（2026-11 验收遗留项）：被推理任务引用或成果目录 409。"""
+    try:
+        return success_api(
+            data=delete_dataset(project_id, dataset_id, actor=_request_actor())
+        )
+    except DatasetDeleteNotAllowed as exc:
+        return fail_api(str(exc), status=409)
+    except ValueError as exc:
+        return fail_api(str(exc), status=404)
+    except Exception as exc:
+        return business_or_server_failure(exc, "数据集删除失败", logger=LOGGER)
+
+
+@project_api.post("/<int:project_id>/undelete")
+@login_required
+def project_undelete_api(project_id):
+    """从回收站恢复已删除项目（trash 目录移回 + 软删位清除）。
+
+    与 POST /restore（归档→active）是不同通道：undelete 只回到 archived。
+    """
+    try:
+        return success_api(data=undelete_project(project_id, actor=_request_actor()))
+    except ProjectUndeleteNotAllowed as exc:
+        return fail_api(str(exc), status=409)
+    except ValueError as exc:
+        return fail_api(str(exc), status=404)
+    except Exception as exc:
+        return business_or_server_failure(exc, "项目恢复失败", logger=LOGGER)
 
 
 @project_api.get("/<int:project_id>/timeline")
@@ -867,9 +1112,12 @@ def project_batch_archive_api():
         return fail_api("project_ids 必须是非空数组", status=422)
     if len(project_ids) > 100:
         return fail_api("单次批量操作最多 100 个项目", status=422)
-    return success_api(
-        data=batch_archive_projects(project_ids, actor=_request_actor())
-    )
+    try:
+        return success_api(
+            data=batch_archive_projects(project_ids, actor=_request_actor())
+        )
+    except ValueError as exc:
+        return fail_api(str(exc), status=400)
 
 
 @project_api.post("/batch/delete")
@@ -881,9 +1129,12 @@ def project_batch_delete_api():
         return fail_api("project_ids 必须是非空数组", status=422)
     if len(project_ids) > 100:
         return fail_api("单次批量操作最多 100 个项目", status=422)
-    return success_api(
-        data=batch_delete_projects(project_ids, actor=_request_actor())
-    )
+    try:
+        return success_api(
+            data=batch_delete_projects(project_ids, actor=_request_actor())
+        )
+    except ValueError as exc:
+        return fail_api(str(exc), status=400)
 
 
 @project_api.post("/<int:project_id>/archive")
@@ -916,8 +1167,10 @@ def project_export_create_api(project_id):
         )
     except ProjectStorageValidationError as exc:
         return fail_api(str(exc), status=422)
+    except ProjectNotFoundError as exc:
+        return fail_api(str(exc), status=404)
     except ValueError as exc:
-        return fail_api(str(exc))
+        return fail_api(str(exc), status=400)
     except Exception as exc:
         # 保持既有 500 响应文案"项目导出失败，请检查服务日志"不变
         return _project_hub_failure_response(exc, "项目导出失败", project_id)
@@ -944,8 +1197,10 @@ def project_backup_create_api(project_id):
         )
     except ProjectStorageValidationError as exc:
         return fail_api(str(exc), status=422)
+    except ProjectNotFoundError as exc:
+        return fail_api(str(exc), status=404)
     except ValueError as exc:
-        return fail_api(str(exc))
+        return fail_api(str(exc), status=400)
     except Exception as exc:
         return _project_hub_failure_response(exc, "项目配置快照创建失败", project_id)
 
@@ -985,14 +1240,14 @@ def project_backup_list_api(project_id):
 def project_export_artifact_download_api(project_id, export_id):
     """导出制品下载（数据管理闭环）：受控目录校验后按附件返回。"""
     try:
-        record, path = resolve_project_export_artifact(project_id, export_id)
+        _record, path, download_name = resolve_project_export_artifact(project_id, export_id)
     except ProjectStorageValidationError as exc:
         return fail_api(str(exc), status=404)
     except ValueError as exc:
         return fail_api(str(exc), status=409)
     except FileNotFoundError as exc:
         return fail_api(str(exc) or "导出制品文件不存在"), 404
-    return send_file(path, as_attachment=True, download_name=path.name)
+    return send_file(path, as_attachment=True, download_name=download_name)
 
 
 @project_api.get("/<int:project_id>/backups/<int:backup_id>/manifest")
@@ -1019,8 +1274,10 @@ def project_backup_restore_api(project_id, backup_id):
         )
     except ProjectStorageValidationError as exc:
         return fail_api(str(exc), status=422)
+    except ProjectNotFoundError as exc:
+        return fail_api(str(exc), status=404)
     except ValueError as exc:
-        return fail_api(str(exc))
+        return fail_api(str(exc), status=400)
     except Exception:
         LOGGER.exception(
             "项目配置快照恢复失败 project_id=%s backup_id=%s", project_id, backup_id

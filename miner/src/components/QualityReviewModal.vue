@@ -20,10 +20,28 @@
               class="form-input threshold-input"
               type="number"
               min="1"
+              :max="MAX_SMALL_AREA_THRESHOLD_M2"
               step="50"
-            />
+              @keyup.enter="loadReview"
+            >
+            <span class="threshold-hint">≈ {{ formatMu(threshold) }}</span>
             <button class="btn-refresh" type="button" :disabled="loading" @click="loadReview">重新筛查</button>
           </div>
+          <div class="threshold-presets">
+            <span class="preset-label">快捷档：</span>
+            <button
+              v-for="preset in THRESHOLD_PRESETS_M2"
+              :key="preset"
+              type="button"
+              class="preset-btn"
+              :class="{ active: Number(threshold) === preset }"
+              :disabled="loading"
+              @click="applyThreshold(preset)"
+            >{{ formatArea(preset) }} m²（{{ formatMu(preset) }}）</button>
+          </div>
+          <p class="review-note threshold-note">
+            面积小于阈值的图斑会被列为疑似细碎图斑。阈值按项目记住上次用的值；矿山面积大或影像较粗时，100 m² 往往偏小，可按需调大。
+          </p>
 
           <p v-if="loading" class="empty-block">质检分析中…</p>
           <p v-else-if="error" class="error-msg">{{ error }}</p>
@@ -107,6 +125,15 @@
 <script setup>
 import axios from 'axios';
 import { ref, watch } from 'vue';
+import { formatLandClass } from '../utils/landClassLabels.js';
+import {
+  MAX_SMALL_AREA_THRESHOLD_M2,
+  THRESHOLD_PRESETS_M2,
+  formatMu,
+  isValidThreshold,
+  readRememberedThreshold,
+  rememberThreshold,
+} from '../utils/qualityReviewThreshold.js';
 
 const props = defineProps({
   visible: { type: Boolean, default: false },
@@ -126,15 +153,24 @@ const error = ref('');
 const report = ref(null);
 const threshold = ref(100);
 
+// 阈值按项目记住（localStorage）：浏览器禁用存储时也能正常筛查，只是每次回到默认值
+const thresholdStorage = () => {
+  try {
+    return globalThis.localStorage || null;
+  } catch {
+    return null;
+  }
+};
+
 // 竞态门控：快速切换成果时旧响应不得落地（同 SmartInterpretationView.loadHistory 惯例）
 let reviewSeq = 0;
 
 const loadReview = async () => {
   if (!props.projectId || !props.resultId) return;
-  // 阈值边界：负数/0/非数字不透传（后端会 400/吞默认，前端先给出明确提示）
+  // 阈值边界：负数/0/非数字/超上限不透传（后端会 400/吞默认，前端先给出明确提示）
   const thresholdValue = Number(threshold.value);
-  if (!Number.isFinite(thresholdValue) || thresholdValue < 1) {
-    error.value = '细碎阈值需为不小于 1 的数字（m²）';
+  if (!isValidThreshold(thresholdValue)) {
+    error.value = `细碎阈值需为 1 到 ${MAX_SMALL_AREA_THRESHOLD_M2.toLocaleString('zh-CN')} 之间的数字（m²）`;
     return;
   }
   const seq = (reviewSeq += 1);
@@ -147,6 +183,8 @@ const loadReview = async () => {
     );
     if (seq !== reviewSeq) return;
     report.value = res.data?.data || null;
+    // 筛查成功才记住：输入到一半的值不会被当成下次的默认值
+    rememberThreshold(thresholdStorage(), props.projectId, thresholdValue);
   } catch (e) {
     if (seq !== reviewSeq) return;
     error.value = e?.response?.data?.msg || '质检数据读取失败';
@@ -155,12 +193,17 @@ const loadReview = async () => {
   }
 };
 
+const applyThreshold = (value) => {
+  threshold.value = value;
+  loadReview();
+};
+
 watch(
   () => [props.visible, props.resultId],
   ([visible]) => {
     if (visible) {
       report.value = null;
-      threshold.value = 100;
+      threshold.value = readRememberedThreshold(thresholdStorage(), props.projectId);
       loadReview();
     }
   },
@@ -172,8 +215,9 @@ const formatArea = (value) => {
   return Number(value).toLocaleString('zh-CN', { maximumFractionDigits: 2 });
 };
 
+// 类别编码 + 中文名（接口给的是英文类名：5 · water → 5 · 水体）
 const formatClass = (row) => {
-  const name = row.class_name || '';
+  const name = formatLandClass(row.class_name || '');
   return row.class_code === null || row.class_code === undefined
     ? (name || '未知类别')
     : (name ? `${row.class_code} · ${name}` : `类别 ${row.class_code}`);
@@ -215,6 +259,16 @@ const formatCentroid = (centroid) => {
   border-radius: 6px; padding: 6px 14px; cursor: pointer; font-size: 12px;
 }
 .btn-refresh:disabled { opacity: 0.55; cursor: not-allowed; }
+.threshold-hint { font-size: 12px; color: #5a7d75; white-space: nowrap; }
+.threshold-presets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: -4px 0 8px; }
+.preset-label { font-size: 12px; color: #5a7d75; }
+.preset-btn {
+  background: #fff; border: 1px solid rgba(38, 75, 69, 0.3); color: #2f6f61;
+  border-radius: 999px; padding: 3px 10px; cursor: pointer; font-size: 12px;
+}
+.preset-btn.active { background: #2f6f61; color: #fff; border-color: #2f6f61; }
+.preset-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.threshold-note { margin: 0 0 10px; }
 
 .stat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px; }
 .stat-cell {

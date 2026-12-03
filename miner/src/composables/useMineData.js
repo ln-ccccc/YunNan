@@ -1,19 +1,29 @@
 import { ref, unref } from 'vue';
 import axios from 'axios';
-import { useProjectInference } from './useProjectInference.js';
+import { saveBlobAsFile } from '../utils/blobDownload.js';
+import { buildCsv, extractErrorMessage, toFiniteOrNull } from '../utils/displayHelpers.js';
+import { comparability } from '../components/trendCoverage.js';
 
-const rawMinerApiBase = import.meta.env.VITE_MINER_API_BASE_URL;
+const rawMinerApiBase = import.meta.env?.VITE_MINER_API_BASE_URL;
 const MINER_API_BASE_URL = rawMinerApiBase ? String(rawMinerApiBase).replace(/\/$/, '') : '';
 const apiUrl = (path) => `${MINER_API_BASE_URL}${path}`;
 const buildEmptyIndexEntry = () => ({
-  mean: 0,
-  trend: 0,
+  mean: null,
+  trend: null,
   mk_trend: '暂无',
   data: [],
   available: false,
-  message: '暂无项目数据',
+  // 没有光谱指标源文件时的说明：只说“项目数据”会让人以为整座矿山什么都没有
+  message: '暂无该矿山的光谱指标数据（需要光谱指数源文件）',
   reason: 'missing_project_data',
   source_file: '',
+});
+
+const buildEmptyIndices = () => ({
+  ndvi: buildEmptyIndexEntry(),
+  ndbi: buildEmptyIndexEntry(),
+  ndwi: buildEmptyIndexEntry(),
+  ndsi: buildEmptyIndexEntry(),
 });
 
 export function useMineData(projectId) {
@@ -63,6 +73,7 @@ export function useMineData(projectId) {
     const mineTraceability = ref(null);
   // fetchIndices/fetchChangeMatrix 的竞态序号：过期响应直接丢弃
   let fetchIndicesSeq = 0;
+  const mineDetailLoading = ref(false);
   const dataLoadError = ref('');
   const trendReportLoading = ref(false);
   const trendReportError = ref('');
@@ -114,7 +125,7 @@ export function useMineData(projectId) {
       }
     } catch (e) {
       console.error('Data load error:', e);
-      dataLoadError.value = e?.response?.data?.error || e?.message || '矿山数据加载失败，请检查 Miner API 服务';
+      dataLoadError.value = extractErrorMessage(e, '矿山数据加载失败，请检查 Miner API 服务');
     }
   };
 
@@ -150,35 +161,44 @@ export function useMineData(projectId) {
     applyFilters();
   };
 
+  // 打开矿山：序号门控 + 先清空上一座矿山数据；四项请求相互独立，任一失败不影响其余
   const fetchIndices = async (fid) => {
-    // 竞态门控：快速连续点击两座矿山时，后到的旧响应不得覆盖新矿山指标
     const seq = (fetchIndicesSeq = (fetchIndicesSeq || 0) + 1);
+    stopMatrixStateRefresh();
+    mineIndices.value = buildEmptyIndices();
+    mineChangeMatrix.value = null;
+    mineOriginalImagery.value = null;
+    mineTraceability.value = null;
+    mineSourceImagery.value = null;
+    mineDetailLoading.value = true;
+    try {
+      await Promise.all([
+        loadIndices(fid, seq),
+        loadChangeMatrix(fid, seq),
+        fetchOriginalImagery(fid, seq),
+        fetchTraceability(fid, seq),
+      ]);
+    } finally {
+      if (seq === fetchIndicesSeq) mineDetailLoading.value = false;
+    }
+    // 原始影像叠层依赖溯源里的成果编号，且后端首次要裁切重投影：放在详情之后取，不拖慢弹窗
+    if (seq === fetchIndicesSeq) await fetchSourceImagery(fid, seq);
+  };
+
+  const loadIndices = async (fid, seq) => {
     try {
       const res = await axios.get(apiUrl(projectApiPath(`/mines/indices?fid=${encodeURIComponent(fid)}`)));
       if (seq !== fetchIndicesSeq) return;
       const merged = unwrap(res) || {};
-      mineIndices.value = merged.available === false
-        ? { ndvi: buildEmptyIndexEntry(), ndbi: buildEmptyIndexEntry(), ndwi: buildEmptyIndexEntry(), ndsi: buildEmptyIndexEntry() }
-        : merged;
-      await fetchChangeMatrix(fid, seq);
+      mineIndices.value = merged.available === false ? buildEmptyIndices() : merged;
     } catch (e) {
       if (seq !== fetchIndicesSeq) return;
       console.warn('No indices data for FID:', fid);
-      mineIndices.value = {
-        ndvi: buildEmptyIndexEntry(),
-        ndbi: buildEmptyIndexEntry(),
-        ndwi: buildEmptyIndexEntry(),
-        ndsi: buildEmptyIndexEntry(),
-      };
-      mineChangeMatrix.value = null;
-      // 失败路径此前不清原始影像：矿山 B 的弹窗会残留矿山 A 的溯源列表
-      mineOriginalImagery.value = null;
-      mineTraceability.value = null;
-      await fetchOriginalImagery(fid, seq);
+      mineIndices.value = buildEmptyIndices();
     }
   };
 
-  const fetchChangeMatrix = async (fid, seq = fetchIndicesSeq) => {
+  const loadChangeMatrix = async (fid, seq) => {
     try {
       const res = await axios.get(apiUrl(projectApiPath(`/mines/change-matrix?fid=${encodeURIComponent(fid)}`)));
       if (seq !== fetchIndicesSeq) return;
@@ -195,8 +215,60 @@ export function useMineData(projectId) {
         data_source: 'none'
       };
     }
+  };
+
+  // 选中矿山的当年原始影像叠层（2026-12-01 使用人视角审视）：地图页放大后项目底图发虚
+  //（生产底图是 Level 15），把编辑器用的同一张“成果当年原始影像”叠上来，核查时才有清晰底图。
+  // 取最新年份的成果；没有可用影像（或只盖住矿区一部分）时如实带出，由地图层决定怎么提示
+  const mineSourceImagery = ref(null);
+  // 优先用覆盖完整的年份（≥90%）：各年影像覆盖范围可能不同，一律取最新年份时，
+  // 用户可能只看到一小条清晰影像加一大片模糊底图。都不完整才用最新的，并在开关上标明覆盖比例
+  const SOURCE_IMAGERY_FULL_COVERAGE = 0.9;
+  const SOURCE_IMAGERY_MAX_YEARS = 4;
+  const fetchSourceImagery = async (fid, seq = fetchIndicesSeq) => {
+    const years = (mineTraceability.value?.years || [])
+      .filter((item) => Number.isSafeInteger(Number(item?.result_id)) && Number(item?.year))
+      .sort((a, b) => Number(b.year) - Number(a.year))
+      .slice(0, SOURCE_IMAGERY_MAX_YEARS);
+    if (!years.length) {
+      if (seq === fetchIndicesSeq) mineSourceImagery.value = null;
+      return;
+    }
+    let fallback = null;
+    for (const item of years) {
+      if (seq !== fetchIndicesSeq) return;
+      let meta = null;
+      try {
+        const res = await axios.get(apiUrl(projectApiPath(`/classification-results/${item.result_id}/source-imagery`)));
+        meta = unwrap(res);
+      } catch (e) {
+        meta = null;
+      }
+      if (seq !== fetchIndicesSeq) return;
+      if (!meta?.available) continue;
+      const coverageRatio = Number.isFinite(Number(meta.coverage_ratio)) ? Number(meta.coverage_ratio) : null;
+      const entry = {
+        year: meta.year,
+        url: meta.image_url,
+        coordinates: meta.coordinates,
+        coverageRatio,
+        partial: coverageRatio !== null && coverageRatio < SOURCE_IMAGERY_FULL_COVERAGE,
+      };
+      if (!entry.partial) {
+        mineSourceImagery.value = entry;
+        return;
+      }
+      fallback = fallback || entry;
+    }
+    mineSourceImagery.value = fallback;
+  };
+
+  // 待重算刷新路径使用：重取矩阵、原始影像与溯源
+  const fetchChangeMatrix = async (fid, seq = fetchIndicesSeq) => {
+    await loadChangeMatrix(fid, seq);
     await fetchOriginalImagery(fid, seq);
     await fetchTraceability(fid, seq);
+    await fetchSourceImagery(fid, seq);
   };
 
   // 图斑溯源聚合（M3）：历年成果/占比/修订一次拉取，驱动详情弹窗"地物分类"溯源视图
@@ -209,7 +281,34 @@ export function useMineData(projectId) {
       if (seq !== fetchIndicesSeq) return;
       mineTraceability.value = { fid: Number(fid), years: [] };
     }
+    if (seq !== fetchIndicesSeq) return;
+    if (mineTraceability.value?.change_matrix_state === 'pending') scheduleMatrixStateRefresh(fid, seq);
   };
+
+  // 审校变化矩阵待重算时的自动刷新（2026-11-24）。保存修订后矩阵在后端后台重算，
+  // 溯源接口以 change_matrix_state=pending 如实报告；这里每 3 秒重取一次矩阵与溯源
+  // （单座矿山最多 8 次），变成现值或到达上限即停。切矿山（fetchIndices）、组件卸载
+  // （stopMatrixStateRefresh）都会清掉定时器，不留悬挂回调。
+  const MATRIX_PENDING_REFRESH_MS = 3000;
+  const MATRIX_PENDING_REFRESH_LIMIT = 8;
+  let matrixRefreshTimer = null;
+  let matrixRefreshAttempts = 0;
+  function stopMatrixStateRefresh() {
+    if (matrixRefreshTimer !== null) {
+      clearTimeout(matrixRefreshTimer);
+      matrixRefreshTimer = null;
+    }
+    matrixRefreshAttempts = 0;
+  }
+  function scheduleMatrixStateRefresh(fid, seq) {
+    if (matrixRefreshTimer !== null || matrixRefreshAttempts >= MATRIX_PENDING_REFRESH_LIMIT) return;
+    matrixRefreshTimer = setTimeout(() => {
+      matrixRefreshTimer = null;
+      if (seq !== fetchIndicesSeq) return;
+      matrixRefreshAttempts += 1;
+      fetchChangeMatrix(fid, seq);
+    }, MATRIX_PENDING_REFRESH_MS);
+  }
 
   // 地物分类原始影像（溯源）：与变化矩阵同竞态门控，列表轻量随详情一并拉取
   const fetchOriginalImagery = async (fid, seq = fetchIndicesSeq) => {
@@ -241,15 +340,7 @@ export function useMineData(projectId) {
         return;
       }
       const blob = res.data instanceof Blob ? res.data : new Blob([res.data]);
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement('a');
-      anchor.href = url;
-      anchor.download = item.filename || `original_${jobId}.tif`;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      // 同步 revoke 在部分浏览器会截断尚未开始的 blob 下载，延迟回收（审查 P3）
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      saveBlobAsFile(blob, item.filename || `original_${jobId}.tif`);
     } catch (e) {
       console.warn('原始影像下载失败:', e);
       // 上游 404/502 经 axios reject 走到这里：error body 是 JSON blob，
@@ -278,7 +369,7 @@ export function useMineData(projectId) {
       trendReport.value = unwrap(res) || null;
       return trendReport.value;
     } catch (e) {
-      trendReportError.value = e?.response?.data?.error || e?.message || '趋势统计加载失败';
+      trendReportError.value = extractErrorMessage(e, '趋势统计加载失败');
       throw e;
     } finally {
       trendReportLoading.value = false;
@@ -287,52 +378,46 @@ export function useMineData(projectId) {
 
   const exportTrendReport = async () => {
     const rows = trendReport.value?.tables?.selected_class_rows || [];
-    const header = ['FID', 'MineName', 'StartYear', 'EndYear', 'StartPercent', 'EndPercent', 'DeltaPercent', 'StartAreaKm2', 'EndAreaKm2', 'DeltaAreaKm2'];
-    const lines = [header.join(',')];
-    rows.forEach((r) => {
-      lines.push([
-        r.fid ?? '',
-        `"${(r.mine_name || '').replace(/"/g, '""')}"`,
-        r.start_year ?? '',
-        r.end_year ?? '',
-        r.start_percent ?? '',
-        r.end_percent ?? '',
-        r.delta_percent ?? '',
-        r.start_area_km2 ?? '',
-        r.end_area_km2 ?? '',
-        r.delta_area_km2 ?? ''
-      ].join(','));
+    const report = trendReport.value || {};
+    // 解译范围、两期共同有效范围与可比性随行导出：不可比的矿山两期占比不能相减，
+    // 页面上不给升降，导出里同样留空，避免拿去当结论
+    const coveragePercent = (value) => {
+      const ratio = toFiniteOrNull(value);
+      return ratio === null ? '' : (ratio * 100).toFixed(1);
+    };
+    const comparableText = (row) => ({ comparable: '是', incomparable: '否', unknown: '未判定' })[comparability(row)];
+    const header = ['FID', 'MineName', 'StartYear', 'EndYear', 'StartCoveragePercent', 'EndCoveragePercent', 'CommonValidPercent', 'Comparable', 'StartPercent', 'EndPercent', 'DeltaPercent', 'StartAreaKm2', 'EndAreaKm2', 'DeltaAreaKm2'];
+    const lines = rows.map((r) => {
+      const comparable = comparability(r) === 'comparable';
+      return [
+        r.fid, r.mine_name, r.start_year, r.end_year,
+        coveragePercent(r.start_coverage_ratio), coveragePercent(r.end_coverage_ratio), coveragePercent(r.common_valid_ratio),
+        comparableText(r),
+        r.start_percent, r.end_percent, comparable ? r.delta_percent : '',
+        comparable ? r.start_area_km2 : '', comparable ? r.end_area_km2 : '', comparable ? r.delta_area_km2 : '',
+      ];
     });
-    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `trend_report_${Date.now()}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+    // BOM 让 Excel 正确识别 UTF-8；单元格已做公式注入中和
+    const blob = new Blob([buildCsv(header, lines)], { type: 'text/csv;charset=utf-8;' });
+    saveBlobAsFile(blob, `trend_report_${Date.now()}.csv`);
   };
 
-  // 推理编排已抽至 useProjectInference（M5.3）：地图工作台与智能解译页共用同一实现
-  const {
-    inferenceRunning,
-    inferenceResult,
-    inferenceError,
-    runProjectInference,
-  } = useProjectInference(resolveProjectId);
+  // Number(null) === 0：null/undefined 表示缺失，不能格式化成 0
+  const toFinite = (v) => (v === null || v === undefined || v === '' ? NaN : Number(v));
 
   const formatMaybeNumber = (v, d = 2) => {
-    const n = Number(v);
+    const n = toFinite(v);
     return Number.isFinite(n) ? n.toFixed(d) : '--';
   };
 
   const formatTrend = (v) => {
-    const n = Number(v);
-    if (!Number.isFinite(n)) return '--';
+    const n = toFinite(v);
+    if (!Number.isFinite(n)) return '样本不足';
     return n > 0 ? `+${n.toFixed(4)}` : `${n.toFixed(4)}`;
   };
 
   const getTrendClass = (v) => {
-    const n = Number(v);
+    const n = toFinite(v);
     if (!Number.isFinite(n)) return '';
     return n > 0 ? 'text-green' : (n < 0 ? 'text-red' : '');
   };
@@ -360,11 +445,10 @@ export function useMineData(projectId) {
     mineChangeMatrix,
     mineOriginalImagery,
     mineTraceability,
+    mineSourceImagery,
+    mineDetailLoading,
     downloadOriginalImagery,
     dataLoadError,
-    inferenceRunning,
-    inferenceResult,
-    inferenceError,
     trendReportLoading,
     trendReportError,
     trendReport,
@@ -374,11 +458,11 @@ export function useMineData(projectId) {
     resetFilters,
     fetchIndices,
     fetchChangeMatrix,
-    runProjectInference,
     fetchTrendReport,
     exportTrendReport,
     formatMaybeNumber,
     formatTrend,
-    getTrendClass
+    getTrendClass,
+    stopMatrixStateRefresh
   };
 }

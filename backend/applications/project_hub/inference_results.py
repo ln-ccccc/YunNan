@@ -9,13 +9,44 @@ import uuid
 from pathlib import Path
 
 from applications.extensions import db
-from applications.kml_roi.change_matrix import write_change_matrix_csv, write_class_ratio_json
+from applications.kml_roi.change_matrix import CLASS_NAMES, write_class_ratio_json
+from applications.project_hub.change_matrix_grid import (
+    aligned_label_matrix,
+    read_grid_sidecar,
+    remove_matrix_files,
+    write_aligned_matrix_files,
+)
 from applications.kml_roi.tiles import scan_year_masks
 from applications.models.project import Project, ProjectDataset
+from applications.project_hub.classification_stats import (
+    _effective_result_refs_by_year,
+    request_change_matrix_rebuild,
+)
+from applications.project_hub.index_series import (
+    COMPUTED_SOURCE_FILE,
+    INDEX_TYPES,
+    ORIGIN_COMPUTED,
+    make_entry,
+    normalize_point,
+    put_entry,
+    upsert_computed_entry,
+    write_mine_payload,
+)
 from applications.project_hub.spatial_storage import get_storage_root, resolve_storage_path
 
 
 LOGGER = logging.getLogger(__name__)
+
+
+def _read_json_document(path):
+    """读一个 JSON 文件为 dict；不存在/不可解析返回 None（发布前快照用，缺失即视为无）。"""
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return payload if isinstance(payload, dict) else None
 
 
 def _parse_year(value):
@@ -130,7 +161,20 @@ def _link_inference_dataset_to_classification_result(dataset, classification_res
     db.session.commit()
 
 
-def _prepare_fid_publication(project_id, fid, stage_dir, target_dir):
+def _mine_roi_geometry(project, fid):
+    """矿山边界（EPSG:4326 GeoJSON）。取不到时返回 None：矩阵仍按两期共同有效区计算，
+    但无法给出占矿区比例（coverage 中比例为 null）。"""
+    try:
+        from applications.project_hub.imagery_processing import _mine_geometry
+
+        return _mine_geometry(project, fid)
+    except Exception as exc:  # noqa: BLE001 - 边界缺失不阻断发布，记录后降级
+        LOGGER.warning("读取矿山边界失败，变化矩阵不计算矿区占比: project_id=%s fid=%s reason=%s",
+                       project.id, fid, exc)
+        return None
+
+
+def _prepare_fid_publication(project_id, fid, stage_dir, target_dir, roi_geometry=None):
     publication_dir = target_dir.parent / f".{fid}.publish-{uuid.uuid4().hex}"
     if target_dir.is_dir():
         shutil.copytree(target_dir, publication_dir)
@@ -165,10 +209,24 @@ def _prepare_fid_publication(project_id, fid, stage_dir, target_dir):
         raise ValueError(f"FID {fid} 没有可发布的推理文件")
 
     year_masks = scan_year_masks(str(fid), publication_dir)
+    # 先清掉上一次发布遗留的矩阵：本次算不出对齐矩阵时宁可没有，也不能沿用旧的
+    remove_matrix_files(publication_dir)
     if len(year_masks) >= 2:
-        _, _, old_mask = year_masks[-2]
-        _, _, new_mask = year_masks[-1]
-        write_change_matrix_csv(old_mask, new_mask, publication_dir)
+        old_year = year_masks[-2][0]
+        new_year = year_masks[-1][0]
+        old_label = publication_dir / f"{fid}+{old_year}_label.tif"
+        new_label = publication_dir / f"{fid}+{new_year}_label.tif"
+        if old_label.is_file() and new_label.is_file():
+            # 两期 label 的 CRS/范围/分辨率各不相同，必须重投影到同一网格再逐像元比较
+            pixels, grid, coverage = aligned_label_matrix(
+                old_label, new_label, roi_geometry, old_year, new_year
+            )
+            write_aligned_matrix_files(publication_dir, CLASS_NAMES, pixels, grid, coverage)
+        else:
+            LOGGER.warning(
+                "缺少带地理参考的 label，跳过变化矩阵: project_id=%s fid=%s years=%s/%s",
+                project_id, fid, old_year, new_year,
+            )
     if year_masks:
         write_class_ratio_json(fid=str(fid), year_masks=year_masks, out_dir=publication_dir)
     return publication_dir, year_masks, copied
@@ -218,10 +276,12 @@ def publish_project_inference_result(project_id, request_payload, pipeline_summa
             fid,
             stage_dir,
             target_dir,
+            roi_geometry=_mine_roi_geometry(project, fid),
         )
         latest = year_masks[-1] if year_masks else None
         previous = year_masks[-2] if len(year_masks) >= 2 else None
         headers, matrix = _parse_matrix(publication_dir / "change_matrix_percent_rownorm.csv")
+        grid_sidecar = read_grid_sidecar(publication_dir) or {}
         old_image = previous[1] if previous and previous[1].is_file() else None
         new_image = latest[1] if latest and latest[1].is_file() else None
         summary_payload = {
@@ -236,6 +296,8 @@ def publish_project_inference_result(project_id, request_payload, pipeline_summa
             },
             "has_change_matrix": bool(previous and headers and matrix),
             "data_source": "project_inference",
+            "coverage": grid_sidecar.get("coverage") if previous else None,
+            "area_m2": grid_sidecar.get("area_m2") if previous else None,
         }
         summary_temp = _write_json_temporary(summary_root, summary_payload)
         summary_target = summary_root / f"{fid}.json"
@@ -243,6 +305,11 @@ def publish_project_inference_result(project_id, request_payload, pipeline_summa
         summary_backup = summary_root / f".{fid}.backup-{uuid.uuid4().hex}.json"
         had_directory = target_dir.exists()
         had_summary = summary_target.exists()
+        # 发布会用推理矩阵覆盖整矿的变化矩阵文件。记下它此前是否为审校口径：成果发布
+        # 完成后，该矿只要有人工修订就按当前有效矢量重算一遍（见下方）
+        previous_matrix_revised = (
+            (_read_json_document(summary_target) or {}).get("basis") == "revised_vector"
+        )
         inference_dataset = None
         try:
             if had_directory:
@@ -330,6 +397,23 @@ def publish_project_inference_result(project_id, request_payload, pipeline_summa
                         fid,
                         exc_info=True,
                     )
+        # 变化矩阵是整矿级派生缓存，刚被推理矩阵覆盖。该矿只要有人工修订（有效成果
+        # 修订号 > 0）或此前就是审校矩阵，就按当前有效矢量重算。逐修订的地类占比存放在
+        # 各修订自己的 sidecar 里，发布碰不到，无需处理。发布本来就在后台任务里：这里
+        # 同步算完再结束，做到"发布完成 ⇒ 统计就绪"；失败只告警——读端发现矩阵不是
+        # 现值会再触发重算
+        try:
+            refs = _effective_result_refs_by_year(project.id, fid)
+            if previous_matrix_revised or any(
+                int(revision_no or 0) > 0 for _result_id, revision_no in refs.values()
+            ):
+                request_change_matrix_rebuild(project.id, fid, background=False)
+        except Exception:  # noqa: BLE001
+            db.session.rollback()
+            LOGGER.warning(
+                "发布后重算审校变化矩阵失败（推理成果不受影响）: project_id=%s fid=%s",
+                project.id, fid, exc_info=True,
+            )
         synced_fids.append(fid)
 
     # 推理成果审计事件（此前已知缺口：推理链路无活动记录）：发布成功后按
@@ -366,44 +450,26 @@ def publish_project_inference_result(project_id, request_payload, pipeline_summa
 
 
 def _index_summary(points):
-    values = [float(point["value"]) for point in points]
-    years = [int(point["year"]) for point in points]
-    mean = sum(values) / len(values)
-    if len(points) < 2:
-        trend = 0.0
-    else:
-        mean_year = sum(years) / len(years)
-        denominator = sum((year - mean_year) ** 2 for year in years)
-        trend = (
-            sum((year - mean_year) * (value - mean) for year, value in zip(years, values))
-            / denominator
-            if denominator
-            else 0.0
-        )
-    if trend > 1e-12:
-        mk_trend = "upward"
-    elif trend < -1e-12:
-        mk_trend = "downward"
-    else:
-        mk_trend = "stable"
-    return {
-        "data": points,
-        "mean": mean,
-        "trend": trend,
-        "mk_trend": mk_trend,
-        "available": True,
-        "source_file": "project_inference",
-        "reason": None,
-        "message": "",
-    }
+    """一组观测点的均值与趋势（口径见 index_series：点带来源与统计周期，两年均值落在周期中点）。"""
+    normalized = [normalize_point(point, ORIGIN_COMPUTED) for point in points]
+    entry = make_entry(
+        [point for point in normalized if point is not None],
+        source_file=COMPUTED_SOURCE_FILE, sources=[],
+        empty_reason="no_valid_observation", empty_message="暂无有效观测",
+    )
+    entry["reason"] = "single_period" if entry["available"] and entry["trend"] is None else entry["reason"]
+    entry["message"] = "仅一期有效观测，无法计算趋势" if entry["reason"] == "single_period" else entry["message"]
+    return entry
 
 
 def upsert_project_index_results(project_id, index_type, year, fid_stats):
+    """系统计算的光谱指数结果写入逐矿序列（口径见 index_series.write 规则三）：
+    只替换同一年的系统计算点，导入的历史数据不动。"""
     project = Project.query.filter_by(id=int(project_id), deleted_at=None).first()
     if project is None:
         raise ValueError("项目不存在")
     index_key = str(index_type or "").strip().lower()
-    if index_key not in {"ndvi", "ndbi", "ndwi", "ndsi"}:
+    if index_key not in INDEX_TYPES:
         raise ValueError("不支持的指数类型")
     year_value = _parse_year(year)
     bound_fids = {binding.mine_fid for binding in project.mines}
@@ -430,21 +496,11 @@ def upsert_project_index_results(project_id, index_type, year, fid_stats):
                 payload = json.loads(target.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError) as exc:
                 raise ValueError(f"FID {fid} 的项目指数文件无法读取") from exc
+            if not isinstance(payload, dict):
+                raise ValueError(f"FID {fid} 的项目指数文件无法读取")
         else:
             payload = {"fid": fid}
-        current = payload.get(index_key) or {}
-        by_year = {
-            int(point["year"]): float(point["value"])
-            for point in current.get("data") or []
-        }
-        by_year[year_value] = value
-        points = [
-            {"year": point_year, "value": by_year[point_year]}
-            for point_year in sorted(by_year)
-        ]
-        payload["fid"] = fid
-        payload[index_key] = _index_summary(points)
-        temporary = _write_json_temporary(output_root, payload)
-        os.replace(temporary, target)
+        entry = upsert_computed_entry(payload.get(index_key), index_key, year_value, value)
+        write_mine_payload(project.id, fid, put_entry(payload, fid, index_key, entry))
         synced_fids.append(fid)
     return {"synced_fids": sorted(set(synced_fids)), "index_type": index_key.upper(), "year": year_value}

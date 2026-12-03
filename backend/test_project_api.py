@@ -1,3 +1,4 @@
+import csv
 import io
 import json
 import os
@@ -208,6 +209,218 @@ class TestProjectAPI(unittest.TestCase):
         item = next(i for i in items if i["id"] == project_id)
         self.assertIn(item["lifecycle_status"], ("draft", "active", "completed", "archived"))
         self.assertEqual(item["lifecycle_status"], item["status"])
+
+    def test_dataset_registration_is_idempotent_for_same_storage_key(self):
+        # 2026-11-13 风险复盘：验收实测脚本重跑同键登记产生重复记录且无删除接口，
+        # 同键（含矿山/年份维度）重复登记必须返回既有记录而非新增
+        self.login_as_admin()
+        project_id = self._json(
+            self.client.post(
+                "/api/projects",
+                json={"name": "登记幂等项目", "monitor_start_year": 2024, "monitor_end_year": 2025},
+            )
+        )["data"]["id"]
+        storage_key = self._create_incoming_tif("idempotent.tif")
+        payload = {"dataset_kind": "imagery", "display_name": "首次登记", "storage_key": storage_key}
+
+        first = self._json(
+            self.client.post(f"/api/projects/{project_id}/datasets", json=payload)
+        )["data"]
+        self.assertNotIn("already_registered", first)
+
+        second = self._json(
+            self.client.post(
+                f"/api/projects/{project_id}/datasets",
+                json={**payload, "display_name": "脚本重跑登记"},
+            )
+        )["data"]
+        self.assertEqual(second["id"], first["id"])
+        self.assertTrue(second["already_registered"])
+
+        other_year = self._json(
+            self.client.post(
+                f"/api/projects/{project_id}/datasets",
+                json={**payload, "year_start": 2023, "year_end": 2023},
+            )
+        )["data"]
+        self.assertNotEqual(other_year["id"], first["id"])
+        self.assertNotIn("already_registered", other_year)
+
+    def test_dataset_delete_contract(self):
+        """数据集删除契约四态（2026-11 验收遗留项）：
+        成功（登记清除+物理文件保留+活动留痕）/ 无数据（404）/
+        参数边界（成果目录 409、被推理任务引用 409、跨项目 404）。"""
+        self.login_as_admin()
+        project_id = self._create_project("数据集删除项目")
+        storage_key = self._create_incoming_tif("deletable.tif")
+        dataset_id = self._json(
+            self.client.post(
+                f"/api/projects/{project_id}/datasets",
+                json={"dataset_kind": "imagery", "display_name": "待删影像", "storage_key": storage_key},
+            )
+        )["data"]["id"]
+        # 同一物理文件的第二条登记（不同年份维度）：登记行不拥有文件，
+        # 删除任意一条都不得影响另一条与物理文件本身
+        shared_id = self._json(
+            self.client.post(
+                f"/api/projects/{project_id}/datasets",
+                json={
+                    "dataset_kind": "imagery",
+                    "display_name": "共享同一物理文件",
+                    "storage_key": storage_key,
+                    "year_start": 2023,
+                    "year_end": 2023,
+                },
+            )
+        )["data"]["id"]
+
+        # 成功：登记清除、物理文件保留、共享登记不受影响、活动可审计
+        response = self.client.delete(f"/api/projects/{project_id}/datasets/{dataset_id}")
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        body = self._json(response)["data"]
+        self.assertTrue(body["deleted"])
+        self.assertNotIn("file_removed", body)
+        self.assertTrue((self.storage_root / storage_key).exists())
+        detail = self._json(self.client.get(f"/api/projects/{project_id}"))["data"]
+        dataset_ids = [item["id"] for item in detail["datasets"]]
+        self.assertNotIn(dataset_id, dataset_ids)
+        self.assertIn(shared_id, dataset_ids)
+        item = self._timeline_item(project_id, "dataset_deleted")
+        self.assertEqual(item["target"]["type"], "dataset")
+
+        # 最后一条登记删除后文件仍保留：登记不等于文件所有权
+        response = self.client.delete(f"/api/projects/{project_id}/datasets/{shared_id}")
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        self.assertTrue((self.storage_root / storage_key).exists())
+
+        # 无数据：重复删除 404
+        response = self.client.delete(f"/api/projects/{project_id}/datasets/{dataset_id}")
+        self.assertEqual(response.status_code, 404)
+
+        # 参数边界：classification_dir 是推理成果注册形态，409 拒绝
+        result_dataset = ProjectDataset(
+            project_id=project_id,
+            dataset_kind="classification_dir",
+            display_name="成果目录",
+            file_path="projects/1/outputs/demo",
+            source_format="classification_dir",
+            slice_config_json="{}",
+        )
+        db.session.add(result_dataset)
+        db.session.commit()
+        response = self.client.delete(
+            f"/api/projects/{project_id}/datasets/{result_dataset.id}"
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("成果", self._json(response)["msg"])
+
+        # 参数边界：被推理任务引用的影像 409（保留复现与重试输入）
+        storage_key2 = self._create_incoming_tif("referenced.tif")
+        referenced_id = self._json(
+            self.client.post(
+                f"/api/projects/{project_id}/datasets",
+                json={"dataset_kind": "imagery", "display_name": "被引用影像", "storage_key": storage_key2},
+            )
+        )["data"]["id"]
+        db.session.add(
+            InferenceJob(
+                id="job-ref-1",
+                project_id=project_id,
+                request_payload_json=json.dumps({"project_id": project_id, "dataset_id": referenced_id}),
+            )
+        )
+        db.session.commit()
+        response = self.client.delete(f"/api/projects/{project_id}/datasets/{referenced_id}")
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("推理任务", self._json(response)["msg"])
+
+        # 参数边界：不属于该项目的数据集 404
+        other_project_id = self._create_project("另一个项目")
+        response = self.client.delete(f"/api/projects/{other_project_id}/datasets/{referenced_id}")
+        self.assertEqual(response.status_code, 404)
+
+    def test_project_undelete_contract(self):
+        """项目恢复契约四态（2026-11 验收遗留：trash 恢复此前只能人工移目录+改库）：
+        成功（目录移回+软删位清除+状态保持 archived）/ 无数据（404）/
+        参数边界（未删除 409、回收站无目录 409）。"""
+        self.login_as_admin()
+        project_id = self._create_project("恢复删除项目")
+        project_dir = self.storage_root / "projects" / str(project_id)
+        project_dir.mkdir(parents=True)
+        (project_dir / "datasets").mkdir()
+        self.assertEqual(
+            self.client.post(f"/api/projects/{project_id}/archive", json={}).status_code, 200
+        )
+        response = self.client.delete(f"/api/projects/{project_id}")
+        self.assertEqual(response.status_code, 200)
+        trash_name = self._json(response)["data"]["trash_target"]
+        self.assertIsNotNone(trash_name)
+        trash_dir = self.storage_root / "trash" / trash_name
+        self.assertTrue(trash_dir.exists())
+        # 软删后详情 404（deleted_at 过滤）
+        self.assertEqual(self.client.get(f"/api/projects/{project_id}").status_code, 404)
+
+        # 成功：undelete 后目录移回、详情可见、生命周期保持 archived
+        response = self.client.post(f"/api/projects/{project_id}/undelete", json={})
+        self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
+        self.assertTrue(self._json(response)["data"]["restored"])
+        self.assertTrue(project_dir.exists())
+        self.assertFalse(trash_dir.exists())
+        detail = self._json(self.client.get(f"/api/projects/{project_id}"))["data"]
+        self.assertEqual(detail["summary"]["status"], "archived")
+        self._timeline_item(project_id, "project_undeleted")
+
+        # 参数边界：未删除的项目 undelete 409
+        response = self.client.post(f"/api/projects/{project_id}/undelete", json={})
+        self.assertEqual(response.status_code, 409)
+
+        # 无数据：不存在的项目 404
+        response = self.client.post("/api/projects/999999/undelete", json={})
+        self.assertEqual(response.status_code, 404)
+
+        # 参数边界：软删但回收站目录丢失 409（不能只翻 DB 造成半恢复态）
+        self.assertEqual(
+            self.client.post(f"/api/projects/{project_id}/archive", json={}).status_code, 200
+        )
+        response = self.client.delete(f"/api/projects/{project_id}")
+        self.assertEqual(response.status_code, 200)
+        trash_name2 = self._json(response)["data"]["trash_target"]
+        (self.storage_root / "trash" / trash_name2).rename(self.storage_root / "trash_moved_aside")
+        try:
+            response = self.client.post(f"/api/projects/{project_id}/undelete", json={})
+            self.assertEqual(response.status_code, 409)
+            self.assertIn("回收站", self._json(response)["msg"])
+        finally:
+            (self.storage_root / "trash_moved_aside").rename(self.storage_root / "trash" / trash_name2)
+
+    def test_project_monitor_years_validate_effective_interval(self):
+        self.login_as_admin()
+        create = self.client.post("/api/projects", json={
+            "name": "倒置年份", "monitor_start_year": 2024, "monitor_end_year": 2023,
+        })
+        self.assertEqual(create.status_code, 400, create.get_data(as_text=True))
+        self.assertIn("开始年份", create.get_json()["msg"])
+        self.assertIsNone(Project.query.filter_by(name="倒置年份").first())
+
+        valid = self.client.post("/api/projects", json={
+            "name": "同年项目", "monitor_start_year": 2024, "monitor_end_year": 2024,
+        })
+        self.assertEqual(valid.status_code, 200)
+        project_id = valid.get_json()["data"]["id"]
+        path = f"/api/projects/{project_id}"
+        failed = self.client.patch(path, json={"monitor_end_year": 2023, "remark": "不能部分写入"})
+        self.assertEqual(failed.status_code, 400)
+        project = db.session.get(Project, project_id)
+        self.assertEqual((project.monitor_end_year, project.remark), (2024, None))
+        self.assertFalse(any(a.event_type == "project_updated" for a in project.activities))
+        self.assertEqual(self.client.patch(path, json={"monitor_end_year": None}).status_code, 200)
+        self.assertEqual(self.client.patch(path, json={"monitor_start_year": None}).status_code, 200)
+
+        project.monitor_start_year, project.monitor_end_year = 2024, 2023
+        db.session.commit()
+        self.assertEqual(self.client.patch(path, json={"remark": "旧项目可维护"}).status_code, 200)
+        self.assertEqual(self.client.patch(path, json={"monitor_start_year": 2025}).status_code, 400)
+        self.assertEqual(self.client.patch(path, json={"monitor_start_year": 2023}).status_code, 200)
 
     def test_dataset_registration_requires_safe_incoming_tiff_storage_key(self):
         self.login_as_admin()
@@ -448,19 +661,30 @@ class TestProjectAPI(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200, response.get_data(as_text=True))
 
+        # 推理占比文件不被保存改写（它只有推理发布一个主人）；修订占比存放在修订
+        # 自己的 sidecar 里，按 (成果, 版本号) 寻址（2026-11-24 派生统计重构）
         ratio = json.loads((fid_dir / "class_ratio_percent.json").read_text(encoding="utf-8"))
-        self.assertEqual(ratio["revised"]["revision_no"], 1)
-        self.assertEqual(ratio["revised"]["area_source"], "vector_shoelace")
-        # 2024 索引位 = 审校值（两块等面积：建筑/裸地各 50%），2023 位保持推理原值
-        self.assertAlmostEqual(ratio["revised"]["series_percent"]["building"][1], 50.0, places=1)
-        self.assertAlmostEqual(ratio["revised"]["series_percent"]["grassland"][1], 0.0, places=1)
+        self.assertNotIn("revised", ratio)
         self.assertAlmostEqual(ratio["series_percent"]["grassland"][1], 40.0, places=1)
+        from applications.project_hub.classification_stats import read_revision_stats
+
+        stored = read_revision_stats(project_id, result_2024.id, 1)
+        self.assertEqual((stored["result_id"], stored["revision_no"]), (result_2024.id, 1))
+        # 两块等面积：建筑/裸地各 50%
+        self.assertAlmostEqual(stored["percent"]["building"], 50.0, places=1)
+        self.assertAlmostEqual(stored["percent"]["grassland"], 0.0, places=1)
 
         response = self.client.get(f"/api/projects/{project_id}/mines/713/traceability")
-        years = self._json(response)["data"]["years"]
+        payload = self._json(response)["data"]
+        years = payload["years"]
         year_2024 = next(entry for entry in years if entry["year"] == 2024)
         self.assertAlmostEqual(year_2024["class_ratio_percent"]["building"], 50.0, places=1)
         self.assertEqual(year_2024["class_ratio_area_source"], "vector_shoelace")
+        year_2023 = next(entry for entry in years if entry["year"] == 2023)
+        # 未修订年份取自动版本（版本 0）的矢量统计（左草右裸各一半），不是掩膜占比文件里的 30%
+        self.assertEqual(year_2023["class_ratio_area_source"], "vector_auto")
+        self.assertAlmostEqual(year_2023["class_ratio_percent"]["grassland"], 50.0, places=1)
+        self.assertEqual(payload["change_matrix_state"], "revised")
 
         response = self.client.get(f"/api/projects/{project_id}/mines/change-matrix?fid=713")
         matrix = self._json(response)["data"]
@@ -540,7 +764,9 @@ class TestProjectAPI(unittest.TestCase):
 
         response = upload("my-basemap_2024.tif")
         self.assertEqual(response.status_code, 409, "重名应返回 409 Conflict")
-        # 项目 API 惯例：ValueError 走 fail_api 信封（HTTP 200 + success:false）
+        # 2026-12-01 界面验收：409 的原因要回显给用户，不能换成“请求数据不合法，请提交正确的 JSON”
+        self.assertIn("已存在同名底图", self._json(response)["msg"])
+        # 项目 API 惯例：ValueError 走 fail_api 信封
         response = upload("map.exe")
         body = self._json(response)
         self.assertFalse(body["success"])
@@ -556,6 +782,31 @@ class TestProjectAPI(unittest.TestCase):
             data=b"x", headers={"Content-Type": "application/octet-stream"},
         )
         self.assertIn(logged_out.status_code, (301, 302, 401), "未登录不得上传")
+
+    def test_http_exception_reasons_are_passed_through(self):
+        """空间/项目接口的 HTTPException 收口：服务层写明的原因回显，其余用统一文案。"""
+        from werkzeug.exceptions import BadRequest, Conflict, NotFound, RequestEntityTooLarge, UnsupportedMediaType
+
+        from applications.api.project import _project_hub_failure_response, _spatial_failure_response
+
+        generic = "请求数据不合法，请提交正确的 JSON"
+        specific = [
+            (Conflict("incoming/ 已存在同名底图，请重命名后重试"), 409, "已存在同名底图"),
+            (RequestEntityTooLarge("底图文件超过 15GB 上限"), 413, "底图文件超过 15GB 上限"),
+        ]
+        for error, status, text in specific:
+            for failure_response in (_spatial_failure_response, _project_hub_failure_response):
+                with self.subTest(mapper=failure_response.__name__, status=status):
+                    response, code = failure_response(error, "底图上传失败", 1)
+                    self.assertEqual(code, status)
+                    self.assertEqual(self._json(response)["msg"], error.description)
+                    self.assertIn(text, error.description)
+        # 请求体解析问题与框架默认描述不回显
+        for error, status in ((BadRequest(), 400), (UnsupportedMediaType(), 415), (NotFound(), 404)):
+            with self.subTest(mapper="spatial", status=status):
+                response, code = _spatial_failure_response(error, "x", 1)
+                self.assertEqual(code, status)
+                self.assertEqual(self._json(response)["msg"], generic)
 
     def test_project_workflow_crud_binding_dataset_timeline_and_status(self):
         self.login_as_admin()
@@ -736,13 +987,33 @@ class TestProjectAPI(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 200)
+        # max_zoom 不传时转发 None：由服务层按影像原生分辨率决定（2026-12-01，原先写死 15 级）
         register_basemap_mock.assert_called_once_with(
             project_id,
             "incoming/audit-basemap.tif",
             8,
-            15,
+            None,
             actor="admin",
         )
+
+        with patch(
+            "applications.api.project.register_basemap",
+            return_value={"resource": {"id": 2}, "job": {"id": "job-2"}},
+        ) as register_basemap_mock:
+            explicit = self.client.post(
+                f"/api/projects/{project_id}/spatial/basemaps",
+                json={"candidate": "incoming/audit-basemap.tif", "min_zoom": 10, "max_zoom": 17},
+            )
+            rejected = self.client.post(
+                f"/api/projects/{project_id}/spatial/basemaps",
+                json={"candidate": "incoming/audit-basemap.tif", "max_zoom": "17"},
+            )
+
+        self.assertEqual(explicit.status_code, 200)
+        register_basemap_mock.assert_called_once_with(
+            project_id, "incoming/audit-basemap.tif", 10, 17, actor="admin",
+        )
+        self.assertEqual(rejected.status_code, 422, "max_zoom 不是整数应被拒绝")
 
     def _seed_spatial_job(self, project_id, status):
         """造一个带资源的空间任务，用于 retry/cancel 契约测试。"""
@@ -1212,6 +1483,40 @@ class TestProjectAPI(unittest.TestCase):
         workbook = load_workbook(self.storage_root / Path(record.file_path))
         statuses = [row[3] for row in workbook["推理成果台账"].iter_rows(min_row=2, values_only=True)]
         self.assertIn("矢量失败", statuses)
+
+    def test_csv_export_roundtrip_keeps_project_wide_and_unbound_datasets(self):
+        self.login_as_admin()
+        for with_mines in (False, True):
+            with self.subTest(with_mines=with_mines):
+                project_id = self._create_project("CSV 年度台账")
+                if with_mines:
+                    for fid in (101, 102):
+                        db.session.add(ProjectMineBinding(project_id=project_id, mine_fid=fid))
+                rows = [(None, 2024)] + ([(101, 2023), (999, 2022)] if with_mines else [])
+                datasets = [
+                    ProjectDataset(
+                        project_id=project_id, dataset_kind="imagery", display_name=f"影像 {year}",
+                        mine_fid=fid, year_start=year, year_end=year, file_path=f"incoming/{year}.tif",
+                    )
+                    for fid, year in rows
+                ]
+                db.session.add_all(datasets)
+                db.session.commit()
+                reply = self.client.post(f"/api/projects/{project_id}/exports", json={"format": "csv"})
+                self.assertEqual(reply.status_code, 200)
+                record = ProjectExportRecord.query.filter_by(project_id=project_id, format="csv").one()
+                content = (self.storage_root / record.file_path).read_bytes()
+                self.assertTrue(content.startswith(b"\xef\xbb\xbf"))
+                written = list(csv.DictReader(io.StringIO(content.decode("utf-8-sig"))))
+                data_rows = [row for row in written if row["dataset_id"]]
+                self.assertCountEqual(
+                    [(row["dataset_id"], row["mine_fid"], row["year_start"]) for row in data_rows],
+                    [(str(dataset.id), "" if fid is None else str(fid), str(year)) for dataset, (fid, year) in zip(datasets, rows)],
+                )
+                if with_mines:
+                    self.assertIn(("102", ""), [(row["mine_fid"], row["dataset_id"]) for row in written])
+                manifest = self._read_export_manifest(project_id, record.id)
+                self.assertCountEqual(manifest["source_asset_ids"], [f'imagery:{r["dataset_id"]}' for r in data_rows])
 
     def test_csv_export_never_contains_legacy_dataset_file_path(self):
         self.login_as_admin()
@@ -1810,7 +2115,8 @@ class TestProjectAPI(unittest.TestCase):
             f"/api/projects/{project_id}/spatial/basemap-tileset-register",
             json={"candidate": "incoming/not-a-tileset"},
         )
-        self.assertEqual(response.status_code, 200)
+        # 业务校验失败按 P2-2 契约返回 400（不再 HTTP 200 + msg）
+        self.assertEqual(response.status_code, 400)
         self.assertIn("不是可识别的 XYZ 瓦片集", self._json(response)["msg"])
 
     def test_basemap_chunked_upload_owner_and_rename_guards(self):
@@ -1988,7 +2294,8 @@ class TestProjectAPI(unittest.TestCase):
             f"/api/projects/{project_id}/spatial/basemap-tileset-register",
             json={"candidate": make_tileset("tiles-c")},
         )
-        self.assertEqual(response.status_code, 200)
+        # 归档项目拒绝直挂登记：业务拒绝按 P2-2 契约返回 400
+        self.assertEqual(response.status_code, 400)
         self.assertIn("归档项目", self._json(response)["msg"])
 
     def test_original_imagery_hd_preview_from_incoming(self):
@@ -2036,6 +2343,34 @@ class TestProjectAPI(unittest.TestCase):
         self.assertIn("png_base64", body)
         self.assertGreater(len(body["png_base64"]), 100)
         self.assertEqual(body["source_width"], 64)
+
+    def test_replace_mines_rejects_malformed_payload_with_400(self):
+        """矿山绑定入参形状校验（2026-11-22 回归 P3-1）。
+
+        裸数组/非对象载荷此前在 .get("mines") 上抛 AttributeError 落 500，
+        必须按 400 客户端错误收口；mines 非数组同理。
+        """
+        self.login_as_admin()
+        project_id = self._create_project("绑定入参校验项目")
+
+        response = self.client.put(
+            f"/api/projects/{project_id}/mines",
+            json=[{"mine_fid": 101}],
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("mines", self._json(response)["msg"])
+
+        response = self.client.put(
+            f"/api/projects/{project_id}/mines",
+            json={"mines": {"mine_fid": 101}},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("数组", self._json(response)["msg"])
+
+        # 空对象等价于清空绑定，仍走正常路径
+        response = self.client.put(f"/api/projects/{project_id}/mines", json={})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self._json(response)["data"]["mine_count"], 0)
 
 
 if __name__ == "__main__":

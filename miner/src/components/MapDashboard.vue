@@ -5,7 +5,6 @@
       :currentTime="currentTime"
       :username="username"
       :secondaryActionLabel="headerActionLabel"
-      :projectId="projectId"
       @secondary-action="emit('back-to-projects')"
       @logout="emit('logout')"
     />
@@ -16,6 +15,7 @@
         v-model:filterStatus="filterStatus"
         v-model:filterMethod="filterMethod"
         v-model:searchMineId="searchMineId"
+        :search-pending="Boolean(pendingSearch)"
         :mineTotal="mineTotal"
         :overviewArea="overviewArea"
         :treatedCount="treatedCount"
@@ -25,10 +25,12 @@
         :cityOptions="cityOptions"
         :miningMethodOptions="miningMethodOptions"
         :dataLoadError="dataLoadError"
+        :can-start-inference="canStartInference && !inferenceRunning"
+        :inference-unavailable-reason="inferenceUnavailableReason"
         @apply-filters="applyFilters"
-        @reset-filters="resetFilters"
-        @search="performSearch"
-        @open-inference="showInferenceModal = true"
+        @reset-filters="pendingSearch = ''; resetFilters()"
+        @search="locateMine(searchMineId)"
+        @open-inference="openInferenceModal"
         @open-trend-report="openTrendReport"
       />
 
@@ -40,6 +42,7 @@
         :min-zoom="mapManifest?.min_zoom"
         :max-zoom="mapManifest?.max_zoom"
         :map-bounds="mapManifest?.bounds || null"
+        :image-overlay="showSourceImagery ? mineSourceImagery : null"
         :leftCollapsed="false"
         :rightCollapsed="false"
         @select-mine="handleSelectMine"
@@ -52,6 +55,15 @@
             title="经纬网辅助线（开关）"
             @click="toggleGraticule"
           >#</button>
+          <!-- 选中矿山后叠加该矿山成果当年的原始影像（编辑器用的同一张），核查时底图才清晰 -->
+          <button
+            v-if="mineSourceImagery"
+            class="map-tool-btn"
+            :class="{ active: showSourceImagery }"
+            type="button"
+            :title="sourceImageryTitle"
+            @click="showSourceImagery = !showSourceImagery"
+          >影</button>
         </div>
       </MapContainer>
       <div v-else class="map-unavailable">{{ dataLoadError || '项目离线地图加载中…' }}</div>
@@ -70,6 +82,7 @@
 
     <MineDetailModal
       :visible="showMineDetail"
+      :loading="mineDetailLoading"
       :mineData="selectedMine"
       :indicesData="mineIndices"
       :changeMatrixData="mineChangeMatrix"
@@ -109,7 +122,7 @@
 </template>
 
 <script setup>
-import { defineEmits, defineExpose, defineProps, nextTick, onMounted, onUnmounted, ref } from 'vue';
+import { computed, defineEmits, defineExpose, defineProps, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import 'leaflet/dist/leaflet.css';
 
 import TheHeader from './TheHeader.vue';
@@ -123,7 +136,7 @@ import TrendReportModal from './TrendReportModal.vue';
 import { useClock } from '../composables/useClock';
 import { useMineData } from '../composables/useMineData';
 import { createWindowResizeListener } from '../composables/windowResizeListener.js';
-import { createProjectWorkspaceApi } from '../projectWorkspace/projectWorkspaceApi.js';
+import { useProjectInference } from '../composables/useProjectInference.js';
 
 const props = defineProps({
   projectId: {
@@ -141,10 +154,7 @@ const props = defineProps({
 });
 
 const emit = defineEmits(['back-to-projects', 'logout']);
-const rawMinerApiBase = import.meta.env.VITE_MINER_API_BASE_URL;
-const projectApi = createProjectWorkspaceApi({
-  baseUrl: rawMinerApiBase ? String(rawMinerApiBase).replace(/\/$/, '') : '',
-});
+
 
 const showMineDetail = ref(false);
 const showInferenceModal = ref(false);
@@ -160,14 +170,30 @@ const toggleGraticule = () => {
   graticuleOn.value = !graticuleOn.value;
 };
 const selectedMine = ref({});
-const selectedTab = ref('NDVI');
+// 默认停在“地物分类”（2026-12-01 使用人视角审视：原先默认 NDVI，没有光谱数据的项目
+// 点开矿山第一眼是“暂无项目数据”，用户以为这座矿山什么数据都没有）
+const DEFAULT_DETAIL_TAB = 'Classification';
+const selectedTab = ref(DEFAULT_DETAIL_TAB);
+// 选中矿山的当年原始影像叠层默认显示；地图工具栏的“影”按钮可开关
+const showSourceImagery = ref(true);
+const sourceImageryTitle = computed(() => {
+  const imagery = mineSourceImagery.value;
+  if (!imagery) return '';
+  const percent = Number.isFinite(imagery.coverageRatio) ? `${Math.round(imagery.coverageRatio * 100)}%` : '一部分';
+  return imagery.partial
+    ? `高清影像（${imagery.year} 年原始影像，仅覆盖矿区约 ${percent}，开关）`
+    : `高清影像（${imagery.year} 年原始影像，开关）`;
+});
 const mapContainerRef = ref(null);
 const resizeListener = createWindowResizeListener(() => {
   mapContainerRef.value?.invalidateSize?.();
 });
-const imageryAssets = ref([]);
-const imageryAssetsLoading = ref(false);
-const imageryAssetsError = ref('');
+const {
+  imageryAssets, imageryAssetsLoading, imageryAssetsError,
+  inferenceRunning, inferenceResult, inferenceError, runProjectInference,
+  canStartInference, inferenceUnavailableReason, refreshInferenceAvailability,
+  loadImageryAssets: loadInferenceImagery,
+} = useProjectInference(() => props.projectId);
 
 const {
   currentDate, currentTime,
@@ -196,6 +222,8 @@ const {
   mineChangeMatrix,
   mineOriginalImagery,
   mineTraceability,
+  mineSourceImagery,
+  mineDetailLoading,
   downloadOriginalImagery,
   loadData,
   applyFilters,
@@ -204,53 +232,31 @@ const {
   formatMaybeNumber,
   formatTrend,
   getTrendClass,
-  inferenceRunning,
-  inferenceResult,
-  inferenceError,
-  runProjectInference,
   trendReportLoading,
   trendReportError,
   trendReport,
   fetchTrendReport,
   exportTrendReport,
   mapManifest,
+  stopMatrixStateRefresh,
 } = useMineData(() => props.projectId);
 
-const loadInferenceImagery = async () => {
-  imageryAssetsLoading.value = true;
-  imageryAssetsError.value = '';
-  try {
-    const response = await projectApi.loadAssets(props.projectId, { type: 'imagery', status: 'ready' });
-    imageryAssets.value = response?.items || [];
-  } catch (error) {
-    imageryAssets.value = [];
-    imageryAssetsError.value = error?.message || '推理影像加载失败';
-  } finally {
-    imageryAssetsLoading.value = false;
-  }
-};
+let mapLoading = true;
+const pendingSearch = ref('');
+watch(searchMineId, () => { pendingSearch.value = ''; }, { flush: 'sync' });
 
-// 定位排队：geojson 未载时先存 fid，数据到位后由 focusByFid 重放
-// （收官审查 P1：工作台清单定位曾在数据未到时弹"未找到矿山"）
-const focusByFid = (fid) => {
-  if (!allMinesData.value || !allMinesData.value.length) {
-    pendingLocateFid = fid;
+const locateMine = (query) => {
+  const term = String(query ?? '');
+  if (!term) return;
+  if (mapLoading) {
+    // 从工作台定位只移动地图；加载过程填入搜索框会把初始图层过滤成一座。
+    pendingSearch.value = term;
     return;
   }
-  performSearchFor(fid);
-};
+  if (dataLoadError.value) return;
+  searchMineId.value = term;
 
-const performSearchFor = (fid) => {
-  searchMineId.value = String(fid);
-  performSearch();
-};
-
-let pendingLocateFid = null;
-
-const performSearch = () => {
-  if (!searchMineId.value) return;
-
-  const keyword = searchMineId.value.toLowerCase();
+  const keyword = term.toLowerCase();
   const target = allMinesData.value.find((feature) => {
     const properties = feature.properties || {};
     return (
@@ -286,32 +292,42 @@ const handleSelectMine = async ({ feature, center }) => {
   };
 
   showMineDetail.value = true;
-  selectedTab.value = 'NDVI';
+  selectedTab.value = DEFAULT_DETAIL_TAB;
 
   await fetchIndices(properties.FID_1);
 };
 
-// 旧名保留：排队版 focusByFid 已在上方定义（数据未载时暂存），此处删除重复定义
+const loadSearchableMap = async () => {
+  mapLoading = true;
+  await loadData();
+  if (unmounted) return;
+  mapLoading = false;
+  const submitted = pendingSearch.value;
+  pendingSearch.value = '';
+  if (submitted) locateMine(submitted);
+};
 
 const handleInferenceSubmit = async (formData) => {
-  if (!Number.isSafeInteger(formData?.datasetId) || formData.datasetId <= 0) return;
+  if (!canStartInference.value || !showInferenceModal.value || !Number.isSafeInteger(formData?.datasetId) || formData.datasetId <= 0) return;
   try {
     const result = await runProjectInference(formData);
     const writtenFids = Array.isArray(result?.result?.written_fid_list)
       ? result.result.written_fid_list
       : [];
     if (['succeeded', 'succeeded_with_fallback', 'partial_failed'].includes(result?.status)) {
-      await loadData();
+      await loadSearchableMap();
       showInferenceModal.value = false;
-      if (writtenFids.length > 0) focusByFid(writtenFids[0]);
+      if (writtenFids.length > 0) locateMine(writtenFids[0]);
     }
   } catch (_) {
     // 错误文案通过 useMineData 暴露给弹窗
   }
 };
 
-const openInferenceModal = () => {
-  showInferenceModal.value = true;
+const openInferenceModal = async () => {
+  if (!inferenceRunning.value && (canStartInference.value || await refreshInferenceAvailability())) {
+    showInferenceModal.value = true;
+  }
 };
 
 const openTrendReport = async () => {
@@ -337,23 +353,22 @@ const handleExportTrendReport = async (filters = {}) => {
   }
 };
 
+let unmounted = false;
 onMounted(async () => {
-  await loadData();
-  // geojson 到位后消费排队的定位（focusByFid 在数据未载时曾只存不搜）
-  if (pendingLocateFid !== null) {
-    const fid = pendingLocateFid;
-    pendingLocateFid = null;
-    performSearchFor(fid);
-  }
   resizeListener.attach();
+  void refreshInferenceAvailability();
+  await loadSearchableMap();
 });
 
 onUnmounted(() => {
+  unmounted = true;
   resizeListener.detach();
+  // 清掉"变化矩阵待重算"的自动刷新定时器，卸载后不再发请求
+  stopMatrixStateRefresh();
 });
 
 defineExpose({
-  focusByFid,
+  focusByFid: locateMine,
   openInferenceModal,
 });
 </script>
