@@ -104,14 +104,16 @@ test('changing the result route is guarded before the address changes', () => {
 });
 
 test('reloading after a conflict preserves the old draft when editing the new revision', async () => {
+  const { completedDraftJson } = await import('../src/utils/editorFeatureList.mjs');
   const source = readFileSync(new URL('../src/views/mainfun/ClassificationResultEditor.vue', import.meta.url), 'utf8');
   const methodsStart = source.indexOf('    currentDraftKey() {');
   const methodsEnd = source.indexOf('    // 打开成果时看本机有没有它的草稿', methodsStart);
   const methods = source.slice(methodsStart, methodsEnd).trim().replace(/,\s*$/, '');
   const saved = new Map();
-  const editor = new Function('sessionDraftKey', 'saveEditDraft', `return ({${methods}})`)(
+  const editor = new Function('sessionDraftKey', 'saveEditDraft', 'completedDraftJson', `return ({${methods}})`)(
     draftStore.sessionDraftKey,
     async (key, draft) => { saved.set(key, structuredClone(draft)); return true; },
+    completedDraftJson,
   );
   const reloadStart = source.indexOf('    async reloadResult() {');
   const reloadEnd = source.indexOf('      this.destroyMap();', reloadStart);
@@ -120,17 +122,17 @@ test('reloading after a conflict preserves the old draft when editing the new re
   Object.assign(editor, {
     context: { projectId: 85, resultId: 11 }, result: { current_revision_no: 1 },
     draftSessionId: 'old', draftWriteQueue: Promise.resolve(true), isDirty: true,
-    draw: { getAll: () => ({ features: [] }) }, currentDrawJson: () => 'old changes',
+    draw: { getAll: () => ({ features: [] }) }, currentDrawJson: () => '{"features":[],"label":"old changes"}', isSketching: () => false,
     $route: { fullPath: '/editor' }, confirmDiscardUnsaved: async () => true,
     newDraftSession: () => 'new', $message: { error: () => {} },
   });
   await editor.reloadHead();
   editor.result.current_revision_no = 2;
-  editor.currentDrawJson = () => 'new changes';
+  editor.currentDrawJson = () => '{"features":[],"label":"new changes"}';
   assert.equal(await editor.writeLocalDraft(editor.currentDraftKey()), true);
   assert.equal(saved.size, 2);
   assert.equal(saved.get('85:11:old').baseRevision, 1);
-  assert.equal(saved.get('85:11:old').drawJson, 'old changes');
+  assert.equal(JSON.parse(saved.get('85:11:old').drawJson).label, 'old changes');
   assert.equal(saved.get('85:11:new').baseRevision, 2);
 });
 

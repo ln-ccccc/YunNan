@@ -115,6 +115,8 @@ async function main() {
         roi_geometry: roiGeometry, map_manifest: { project_id: 42, bounds: [102.68, 25.03, 102.74, 25.09], api_tile_url: null },
         ...(superseded ? { effective: false } : {}),
       };
+    } else if (request.method() === 'GET' && endpoint.endsWith(`/classification-results/${RESULT_ID}/source-imagery`)) {
+      data = { available: false, reason: '测试夹具无当年影像' };
     } else if (request.method() === 'GET' && endpoint.endsWith(`/classification-results/${RESULT_ID}/revisions`)) {
       data = { current_revision_no: 0, revisions: [{ revision_no: 0, source: 'auto', feature_count: 1, created_at: '2026-10-09T10:00:00Z' }] };
     } else if (request.method() === 'POST' && endpoint.endsWith(`/classification-results/${RESULT_ID}/revisions`)) {
