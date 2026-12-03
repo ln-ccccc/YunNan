@@ -32,6 +32,7 @@
         @create="startCreateProject"
         @batch-archive="batchArchiveProjects"
         @batch-delete="batchDeleteProjectsWithConfirm"
+        @open-trash="openTrash"
       />
 
       <main class="project-main">
@@ -180,6 +181,18 @@
         </section>
       </main>
     </section>
+
+    <ProjectTrashPanel
+      v-model:open="trashUi.open"
+      :items="trashUi.items"
+      :count="trashUi.count"
+      :loading="trashUi.loading"
+      :error="trashUi.error"
+      :busy="trashUi.busyId !== null"
+      @refresh="loadTrash"
+      @restore="restoreFromTrash"
+      @purge="purgeFromTrash"
+    />
   </div>
 </template>
 
@@ -199,6 +212,7 @@ import ProjectForm from './projectWorkspace/ProjectForm.vue';
 import ProjectOverviewPanel from './projectWorkspace/ProjectOverviewPanel.vue';
 import ProjectSelector from './projectWorkspace/ProjectSelector.vue';
 import ProjectSpatialResources from './projectWorkspace/ProjectSpatialResources.vue';
+import ProjectTrashPanel from './projectWorkspace/ProjectTrashPanel.vue';
 import { createProjectWorkspaceApi } from '../projectWorkspace/projectWorkspaceApi.js';
 import { exportOutcomePendingMessage, isExportOutcomeUncertain } from '../projectWorkspace/exportRequestFeedback.js';
 import { workspaceErrorMessage } from '../projectWorkspace/requestErrorMessage.js';
@@ -259,6 +273,8 @@ const datasetNotice = ref('');
 // 服务器导入目录里的文件清单（登记表单的“从导入目录选择”与上传后的影像说明用）
 const incomingFiles = ref([]);
 const incomingFilesGate = createSelectionGate();
+// 回收站面板状态（项目删除后进回收站，可恢复或彻底删除；2026-12-03）
+const trashUi = reactive({ open: false, loading: false, error: '', busyId: null, items: [], count: 0 });
 const projectForm = ref(defaultProjectForm());
 let spatialPollTimer = null;
 
@@ -623,14 +639,14 @@ async function batchDeleteProjectsWithConfirm(projectIds) {
   const message = [
     `确认删除选中的 ${projectIds.length} 个项目？`,
     '',
-    '· 仅已归档项目会被删除；活动项目将逐项报告"须先归档"',
-    '· 存储目录移入回收区（trash），可人工恢复',
+    '· 活动/归档项目都会移入回收站；有进行中任务（推理/切片）的项目会逐项说明原因',
+    '· 存储目录一并移入回收站，可在「回收站」恢复或彻底删除',
   ].join('\n');
   if (!window.confirm(message)) return;
   try {
     const result = await api.batchDeleteProjects(projectIds);
     const lines = (result?.results || [])
-      .map((r) => (r.ok ? `✓ ${r.project_id} 已删除` : `✗ ${r.project_id}：${r.msg}`));
+      .map((r) => (r.ok ? `✓ ${r.project_id} 已移入回收站` : `✗ ${r.project_id}：${r.msg}`));
     window.alert([`批量删除：成功 ${result?.succeeded ?? 0}，失败 ${result?.failed ?? 0}`, ...lines].join('\n'));
     checkedProjectIds.value = [];
     await loadProjects(null);
@@ -646,9 +662,9 @@ async function deleteProjectWithConfirm() {
   const message = [
     `确认删除项目「${summary.name || currentProjectId.value}」？`,
     '',
-    '· 项目将从列表移除（数据库保留审计记录）',
-    '· 项目存储目录将移入回收区（trash），可由管理员人工恢复',
-    '· 该操作仅对已归档项目可用',
+    '· 项目将从列表移除并进入回收站（活动项目不必先归档）',
+    '· 存储目录一并移入回收站，可在项目工作台「回收站」恢复或彻底删除',
+    '· 有进行中的推理/切片任务时不能删除',
   ].join('\n');
   if (!window.confirm(message)) return;
   const operation = startProjectOperation();
@@ -661,11 +677,78 @@ async function deleteProjectWithConfirm() {
     beginProjectRequest({ reset: true });
     await loadProjects(null);
   } catch (error) {
+    // 被拒（如有进行中任务）时用提示框说明原因：写进 overview.error 会让整个详情面板被一行
+    // 错误顶替，连「刷新详情」按钮都没了（r02 真实浏览器实测）
     if (isCurrentProjectOperation(operation)) {
-      slices.overview.error = messageFrom(error, '项目删除失败');
+      window.alert(messageFrom(error, '项目删除失败'));
     }
   } finally {
     if (projectOperationGate.isCurrent(operation.revision)) projectOperationBusy.value = false;
+  }
+}
+
+// ===== 回收站（2026-12-03：此前删除只能靠管理员进 trash 目录人工恢复，界面没有入口）=====
+function openTrash() {
+  trashUi.open = true;
+  return loadTrash();
+}
+
+async function loadTrash() {
+  trashUi.loading = true;
+  trashUi.error = '';
+  try {
+    const result = await api.listTrashProjects();
+    trashUi.items = Array.isArray(result?.items) ? result.items : [];
+    trashUi.count = Number.isFinite(Number(result?.count)) ? Number(result.count) : trashUi.items.length;
+  } catch (error) {
+    trashUi.error = messageFrom(error, '回收站加载失败');
+  } finally {
+    trashUi.loading = false;
+  }
+}
+
+function forgetTrashItem(projectId) {
+  trashUi.items = trashUi.items.filter((entry) => entry.id !== projectId);
+  trashUi.count = Math.max(0, trashUi.count - 1);
+}
+
+async function restoreFromTrash(item) {
+  if (!item?.id || trashUi.busyId !== null) return;
+  if (!window.confirm(`确认恢复项目「${item.name || item.id}」？恢复后回到删除前的状态。`)) return;
+  trashUi.busyId = item.id;
+  trashUi.error = '';
+  try {
+    await api.undeleteProject(item.id);
+    forgetTrashItem(item.id);
+    // 当前选中不变；列表与看板同步（恢复的项目重新出现在列表里）
+    await loadProjects(null);
+  } catch (error) {
+    trashUi.error = messageFrom(error, '项目恢复失败');
+  } finally {
+    trashUi.busyId = null;
+  }
+}
+
+async function purgeFromTrash(item) {
+  if (!item?.id || trashUi.busyId !== null) return;
+  const message = [
+    `确认彻底删除项目「${item.name || item.id}」？`,
+    '',
+    '· 项目的解译成果、影像登记、空间资源、导出与快照记录都会被清除',
+    '· 回收站里的存储目录一并删除',
+    '· 此操作不可恢复',
+  ].join('\n');
+  if (!window.confirm(message)) return;
+  trashUi.busyId = item.id;
+  trashUi.error = '';
+  try {
+    await api.purgeProject(item.id);
+    forgetTrashItem(item.id);
+    statsPanelRef.value?.fetchOverview?.();
+  } catch (error) {
+    trashUi.error = messageFrom(error, '项目彻底删除失败');
+  } finally {
+    trashUi.busyId = null;
   }
 }
 

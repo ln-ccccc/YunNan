@@ -247,6 +247,7 @@ ACTION_CODE_BY_EVENT_TYPE = {
     "project_archived": "PROJECT_ARCHIVED",
     "project_restored": "PROJECT_RESTORED",
     "project_undeleted": "PROJECT_UNDELETED",
+    "project_purged": "PROJECT_PURGED",
     "dataset_deleted": "DATASET_DELETED",
     "spatial_resource_removed": "SPATIAL_RESOURCE_REMOVED",
     "spatial_resource_activated": "SPATIAL_RESOURCE_ACTIVATED",

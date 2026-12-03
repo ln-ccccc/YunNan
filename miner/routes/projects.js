@@ -307,6 +307,15 @@ export function createProjectRoutes({
     }
   });
 
+  // 回收站清单：必须注册在 /:projectId 之前，否则 "trash" 会被当成项目 id
+  router.get('/trash', async (req, res) => {
+    try {
+      relayJson(res, await projectApi.listTrashProjects(requestCookie(req)));
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
   router.get('/:projectId', async (req, res) => {
     try {
       relayJson(res, await projectApi.getProjectDetail(req.params.projectId, requestCookie(req)));
@@ -411,6 +420,23 @@ export function createProjectRoutes({
   router.post('/:projectId/restore', async (req, res) => {
     try {
       relayJson(res, await projectApi.restoreProject(req.params.projectId, req.body || {}, requestCookie(req)));
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  // 回收站：恢复（trash 目录移回 + 清软删位）/ 彻底删除（清业务数据，保留活动记录）
+  router.post('/:projectId/undelete', async (req, res) => {
+    try {
+      relayJson(res, await projectApi.undeleteProject(req.params.projectId, requestCookie(req)));
+    } catch (error) {
+      sendRouteError(res, error);
+    }
+  });
+
+  router.delete('/:projectId/purge', async (req, res) => {
+    try {
+      relayJson(res, await projectApi.purgeProject(req.params.projectId, requestCookie(req)));
     } catch (error) {
       sendRouteError(res, error);
     }

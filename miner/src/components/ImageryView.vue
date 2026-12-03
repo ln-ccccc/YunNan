@@ -26,9 +26,10 @@
       <p v-else-if="!selectedProjectId" class="empty-block">选择项目后可查看影像并使用裁剪/切片工具</p>
       <template v-else>
         <h3>影像清单（{{ candidates.length }}）</h3>
+        <p v-if="actionError" class="error-text">{{ actionError }}</p>
         <div class="candidate-table">
           <div class="candidate-row head">
-            <span>名称</span><span>尺寸</span><span>波段</span><span>大小</span><span></span>
+            <span>名称</span><span>尺寸</span><span>波段</span><span>大小</span><span>操作</span>
           </div>
           <div
             v-for="item in candidates"
@@ -41,7 +42,18 @@
             <span>{{ item.width ? `${item.width}×${item.height}` : '—' }}</span>
             <span>{{ item.count ?? '—' }}</span>
             <span>{{ formatBytes(item.size_bytes) }}</span>
-            <span class="cand-pick">{{ selectedCandidate?.key === item.key ? '已选' : '选择' }}</span>
+            <span class="cand-actions">
+              <span class="cand-pick">{{ selectedCandidate?.key === item.key ? '已选' : '选择' }}</span>
+              <!-- 只对已登记的影像提供删除（未登记文件没有登记可删）；点按钮不触发行选中 -->
+              <button
+                v-if="item.dataset_id != null"
+                class="cand-delete-btn"
+                type="button"
+                :disabled="deletingDatasetId !== null"
+                :title="item.deletes_file ? '删除这条登记并删除裁剪/切片生成的影像文件' : '删除这条影像登记（不删影像文件）'"
+                @click.stop="deleteRegistration(item)"
+              >{{ deletingDatasetId === item.dataset_id ? '删除中…' : '删除登记' }}</button>
+            </span>
           </div>
           <p v-if="!candidates.length" class="empty-block">暂无可用影像（先在项目工作台登记影像或跑一次解译）</p>
         </div>
@@ -139,6 +151,9 @@ const selectedProjectId = ref(null);
 const candidates = ref([]);
 const candidatesLoading = ref(false);
 const error = ref('');
+// 删除登记的结果提示（单独放：整表级的 error 会把清单整个换成一行错误文字）
+const actionError = ref('');
+const deletingDatasetId = ref(null);
 const selectedCandidate = ref(null);
 const busy = ref(null);
 
@@ -237,6 +252,44 @@ const loadCandidates = async () => {
     error.value = e?.response?.data?.msg || '影像清单读取失败';
   } finally {
     if (seq === candidatesSeq) candidatesLoading.value = false;
+  }
+};
+
+// 删除一条影像登记（2026-12-03：此前后端/BFF 都有能力，界面没有入口）。被解译任务引用的登记
+// 后端回 409，原因直接上屏且不清空清单。
+const deleteRegistration = async (item) => {
+  const datasetId = item?.dataset_id;
+  if (datasetId == null || deletingDatasetId.value !== null) return;
+  // deletes_file 由后端按“裁剪/切片产物且无其它登记共用”判定，界面照此写文案
+  const isClipProduct = item.deletes_file === true;
+  const message = [
+    `确认删除影像登记「${item.display_name}」？`,
+    '',
+    '· 只删除这条登记，项目其它影像不受影响',
+    '· 已被解译任务引用的登记不能删除',
+    isClipProduct ? '· 这是裁剪/切片生成的影像，文件会一并删除，不可恢复' : '· 不删除服务器上的影像文件',
+  ].join('\n');
+  if (!window.confirm(message)) return;
+  const projectIdAtRequest = selectedProjectId.value;
+  deletingDatasetId.value = datasetId;
+  actionError.value = '';
+  try {
+    const res = await axios.delete(
+      `${MINER_API_BASE_URL}/api/projects/${projectIdAtRequest}/datasets/${datasetId}`,
+    );
+    if (res.data?.success === false) throw new Error(res.data.msg || '删除登记失败');
+    if (projectIdAtRequest !== selectedProjectId.value) return;
+    // 本地先移除再刷新：刷新按稳定标识回填选中，被删的那条不会再回来
+    candidates.value = candidates.value.filter((entry) => entry.dataset_id !== datasetId);
+    if (selectedCandidate.value?.dataset_id === datasetId) selectedCandidate.value = null;
+    clipResult.value = '';
+    sliceResult.value = '';
+    await loadCandidates();
+  } catch (e) {
+    if (projectIdAtRequest !== selectedProjectId.value) return;
+    actionError.value = e?.response?.data?.msg || e?.message || '删除登记失败';
+  } finally {
+    deletingDatasetId.value = null;
   }
 };
 
@@ -544,6 +597,13 @@ h3 { font-size: 14px; color: #2f6f61; margin: 12px 0 8px; }
 .candidate-row.selected { background: rgba(47, 111, 97, 0.12); }
 .cand-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cand-pick { color: #2f6f61; font-size: 12px; text-align: right; }
+.cand-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.cand-delete-btn {
+  background: rgba(192, 57, 43, 0.08); border: 1px solid #c0392b; color: #c0392b;
+  border-radius: 6px; padding: 2px 8px; cursor: pointer; font-size: 12px; white-space: nowrap;
+}
+.cand-delete-btn:hover:not(:disabled) { background: #c0392b; color: #fff; }
+.cand-delete-btn:disabled { opacity: 0.55; cursor: not-allowed; }
 
 .tool-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 14px; }
 .tool-card {

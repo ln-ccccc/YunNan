@@ -30,6 +30,7 @@ from applications.project_hub.project_storage import ProjectStorageValidationErr
 from applications.project_hub.service import (
     DatasetDeleteNotAllowed,
     ProjectDeleteNotAllowed,
+    ProjectPurgeNotAllowed,
     ProjectUndeleteNotAllowed,
     archive_project,
     batch_archive_projects,
@@ -50,6 +51,8 @@ from applications.project_hub.service import (
     list_backups,
     list_exports,
     list_projects,
+    list_trash_projects,
+    purge_project,
     replace_project_mines,
     restore_backup,
     restore_project,
@@ -1068,7 +1071,7 @@ def project_dataset_delete_api(project_id, dataset_id):
 def project_undelete_api(project_id):
     """从回收站恢复已删除项目（trash 目录移回 + 软删位清除）。
 
-    与 POST /restore（归档→active）是不同通道：undelete 只回到 archived。
+    与 POST /restore（归档→active）是不同通道：undelete 回到删除前的生命周期状态。
     """
     try:
         return success_api(data=undelete_project(project_id, actor=_request_actor()))
@@ -1089,10 +1092,34 @@ def project_timeline_api(project_id):
         return _project_hub_failure_response(exc, "项目活动读取失败", project_id)
 
 
+@project_api.get("/trash")
+@login_required
+def project_trash_api():
+    """回收站清单：已删除且未彻底删除的项目（恢复走 POST /<id>/undelete，清空走 DELETE /<id>/purge）。"""
+    try:
+        return success_api(data=list_trash_projects())
+    except Exception as exc:
+        return business_or_server_failure(exc, "回收站读取失败", logger=LOGGER)
+
+
+@project_api.delete("/<int:project_id>/purge")
+@login_required
+def project_purge_api(project_id):
+    """彻底删除回收站里的项目：清掉业务数据与回收站目录，不可恢复，只留删除记录。"""
+    try:
+        return success_api(data=purge_project(project_id, actor=_request_actor()))
+    except ProjectPurgeNotAllowed as exc:
+        return fail_api(str(exc), status=409)
+    except ValueError as exc:
+        return fail_api(str(exc), status=404)
+    except Exception as exc:
+        return business_or_server_failure(exc, "项目彻底删除失败", logger=LOGGER)
+
+
 @project_api.delete("/<int:project_id>")
 @login_required
 def project_delete_api(project_id):
-    """删除项目（M2）：仅归档项目可删；目录移入 trash 可人工恢复。"""
+    """删除项目：移入回收站（活动项目也可直接删；有进行中任务的拒删）。"""
     try:
         return success_api(data=delete_project(project_id, actor=_request_actor()))
     except ProjectDeleteNotAllowed as exc:

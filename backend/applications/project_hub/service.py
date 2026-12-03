@@ -7,13 +7,21 @@ from datetime import datetime
 from pathlib import Path
 
 from applications.extensions import db
+from applications.models.classification_result import (
+    ClassificationEditAudit,
+    ClassificationResult,
+    ClassificationRevision,
+)
 from applications.models.inference_job import InferenceJob
 from applications.models.project import (
     Project,
     ProjectActivityLog,
+    ProjectBackupRecord,
     ProjectDataset,
+    ProjectExportRecord,
     ProjectMineBinding,
 )
+from applications.models.project_spatial import ProjectSpatialJob, ProjectSpatialResource
 from applications.schemas.project import (
     ProjectActivityLogSchema,
     ProjectAssetViewSchema,
@@ -31,7 +39,11 @@ from applications.project_hub.readiness import (
     build_next_actions,
     build_readiness,
 )
-from applications.project_hub.spatial_storage import get_storage_root, resolve_storage_path
+from applications.project_hub.spatial_storage import (
+    get_storage_root,
+    resolve_storage_path,
+    resolve_stored_file,
+)
 from applications.project_hub.snapshots import (
     create_backup,
     import_backup_manifest,
@@ -358,6 +370,31 @@ class DatasetDeleteNotAllowed(ValueError):
     """数据集被引用或非影像登记，不可经此接口删除——携带 409 语义。"""
 
 
+def dataset_owned_file(project, dataset):
+    """裁剪/切片产物的物理文件：登记行独有，登记删除时一并删；其它登记返回 None。
+
+    只认 slice_config_json 里 origin 为 clip/slice、且文件落在本项目 inputs/imagery/ 里的登记
+    （影像管理页每裁剪/切片一次就多一个文件，界面上没有清理入口时只会在存储里越积越多）。
+    同一文件还有别的登记引用时不删。
+    """
+    config = _json_load(dataset.slice_config_json, None)
+    if not isinstance(config, dict) or config.get("origin") not in ("clip", "slice") or not dataset.file_path:
+        return None
+    try:
+        path = resolve_stored_file(get_storage_root(), dataset.file_path)
+        owned_root = resolve_storage_path(
+            get_storage_root(), Path("projects") / str(project.id) / "inputs" / "imagery"
+        )
+    except ValueError:
+        return None
+    if owned_root not in path.parents:
+        return None
+    shared = ProjectDataset.query.filter(
+        ProjectDataset.id != dataset.id, ProjectDataset.file_path == dataset.file_path
+    ).first()
+    return None if shared is not None else path
+
+
 def delete_dataset(project_id, dataset_id, actor="system"):
     """删除影像登记（2026-11 验收遗留：重复/误登记此前无删除通道）。
 
@@ -365,9 +402,11 @@ def delete_dataset(project_id, dataset_id, actor="system"):
       生命周期归成果/版本模块管，不经数据集通道删；
     - 被 InferenceJob 引用（任意状态）的影像拒绝删除——任务复现与重试
       依赖原始输入；
-    - 只删登记，不动物理文件：incoming 原始影像可能被多条登记（不同
-      年份/矿山维度）共享，登记行不拥有文件所有权，文件清理归存储
-      生命周期统一处理。
+    - 一般登记只删登记、不动物理文件：incoming 原始影像可能被多条登记（不同
+      年份/矿山维度）共享，登记行不拥有文件所有权；
+    - 裁剪/切片产物（origin 为 clip/slice、文件在本项目 inputs/imagery/ 里）是登记行
+      独有的，删除登记时把文件一并删掉（2026-12-03 负责人反馈：裁剪几次就多几条
+      登记且清不掉）。文件删除失败不影响登记删除，结果里如实报 file_removed。
     """
     project = _get_project_or_404(project_id)
     dataset = ProjectDataset.query.filter_by(
@@ -384,19 +423,33 @@ def delete_dataset(project_id, dataset_id, actor="system"):
         raise DatasetDeleteNotAllowed(
             "该影像已被推理任务引用，不能删除（任务复现与重试依赖原始输入）"
         )
+    owned_file = dataset_owned_file(project, dataset)
     db.session.delete(dataset)
+    payload = {
+        "dataset_id": dataset.id,
+        "display_name": dataset.display_name,
+    }
+    outcome = {"id": dataset.id, "deleted": True}
+    if owned_file is not None:
+        # 先删文件再提交：提交失败时留下的是一条指向缺失文件的登记（列表里看得到、可以再删一次），
+        # 反过来做会留下谁也找不到的孤儿文件
+        file_removed = True
+        try:
+            owned_file.unlink(missing_ok=True)
+        except OSError as exc:
+            file_removed = False
+            LOGGER.warning("影像登记 %s 已删除，但裁剪/切片产物文件未能删除：%s", dataset.id, exc)
+        payload["file_removed"] = file_removed
+        outcome["file_removed"] = file_removed
     _append_activity(
         project.id,
         "dataset_deleted",
-        {
-            "dataset_id": dataset.id,
-            "display_name": dataset.display_name,
-        },
+        payload,
         actor=actor,
         target={"type": "dataset", "id": str(dataset.id)},
     )
     db.session.commit()
-    return {"id": dataset.id, "deleted": True}
+    return outcome
 
 
 def get_project_detail(project_id):
@@ -512,22 +565,42 @@ def archive_project(project_id, actor="system"):
 
 
 class ProjectDeleteNotAllowed(ValueError):
-    """活动项目不可直接删除（须先归档）——携带 409 语义。"""
+    """项目当前不可删除（有进行中的任务）——携带 409 语义。"""
+
+
+# 进行中的推理 / 切片任务（与 assets.py 的在途口径一致）
+ACTIVE_JOB_STATUSES = ("queued", "running", "pending", "processing")
+
+
+def _active_job_counts(project_id):
+    """(进行中的推理任务数, 进行中的切片任务数)。"""
+    inference = db.session.query(InferenceJob.id).filter(
+        InferenceJob.project_id == project_id, InferenceJob.status.in_(ACTIVE_JOB_STATUSES)
+    ).count()
+    spatial = db.session.query(ProjectSpatialJob.id).filter(
+        ProjectSpatialJob.project_id == project_id, ProjectSpatialJob.status.in_(ACTIVE_JOB_STATUSES)
+    ).count()
+    return inference, spatial
 
 
 def delete_project(project_id, actor="system"):
-    """删除项目（M2 计划 §3：仅归档项目可删）。
+    """删除项目：移入回收站。
 
     - DB 软删（deleted_at 置位，审计轨迹保留，列表默认过滤）；
     - project_storage/projects/<id>/ 整目录移入 trash/<id>_<时间戳>/（不物理清除，
-      误删可人工移回恢复）；
-    - 活动项目必须先归档，防止误删在建数据。
+      误删可在回收站恢复），生命周期状态原样保留，恢复后回到删除前的状态；
+    - 2026-12-03 负责人决定：活动项目也可以直接删，不再要求先归档。原规则是 M2 计划 §3
+      "仅归档项目可删"，界面上只能"先归档、再回列表勾选删除"，使用人反馈等于没有删除功能；
+    - 有进行中的推理 / 切片任务时拒删：目录一移，任务就写不进去了。
     """
     project = Project.query.filter_by(id=project_id, deleted_at=None).populate_existing().with_for_update().first()
     if project is None:
         raise ProjectNotFoundError(f"项目不存在: {project_id}")
-    if project.status != "archived":
-        raise ProjectDeleteNotAllowed("仅已归档项目可以删除，请先归档项目")
+    running = _active_job_counts(project.id)
+    if running != (0, 0):
+        raise ProjectDeleteNotAllowed(
+            "项目有进行中的任务（推理 %d 个、切片 %d 个），请等任务结束或取消后再删除" % running
+        )
 
     from applications.project_hub.spatial_storage import get_storage_root, resolve_storage_path
 
@@ -549,6 +622,7 @@ def delete_project(project_id, actor="system"):
             {
                 "had_storage_directory": trash_target is not None,
                 "trash_target": trash_target.name if trash_target else None,
+                "lifecycle_status": project.status,
             },
             actor=actor,
             target={"type": "project", "id": str(project.id)},
@@ -617,7 +691,9 @@ def undelete_project(project_id, actor="system"):
     - 有目录时按删除审计记录从回收站移回，原本无目录的项目仅恢复元数据；
     - 先移目录再提交 DB；提交失败把目录移回 trash，保持删除态一致
       （与 delete_project 的回滚方向对称）；
-    - 恢复后生命周期仍为 archived（删除前置条件），需再归档恢复/激活由上层决定。
+    - 恢复后回到删除前的生命周期状态（活动项目直接删除的恢复后仍是活动；归档后删除的仍是
+      归档，需再"恢复项目"激活由上层决定）。
+    - 已彻底删除（purge_project）的项目不能恢复。
     - 与 restore_project（归档→active）是两条不同生命周期通道，勿混用。
     """
     project = Project.query.filter_by(id=project_id).populate_existing().with_for_update().first()
@@ -625,6 +701,8 @@ def undelete_project(project_id, actor="system"):
         raise ValueError("项目不存在")
     if project.deleted_at is None:
         raise ProjectUndeleteNotAllowed("项目未处于删除状态，无需恢复")
+    if _is_purged(project.id):
+        raise ProjectUndeleteNotAllowed("该项目已彻底删除，不能恢复")
 
     from applications.project_hub.spatial_storage import get_storage_root, resolve_storage_path
 
@@ -654,6 +732,148 @@ def undelete_project(project_id, actor="system"):
             shutil.move(str(project_root), str(trash_target))
         raise
     return {"id": project.id, "name": project.name, "restored": True}
+
+
+PURGE_EVENT = "project_purged"
+
+
+class ProjectPurgeNotAllowed(ValueError):
+    """项目当前不可彻底删除（未删除/已彻底删除）——携带 409 语义。"""
+
+
+# 彻底删除时清掉的业务数据（模型类 → 表名），按外键依赖排序：先子后父。
+# 不在其中的两张表：project（项目行保留软删位）与 project_activity_log（活动记录保留）——
+# 删除与彻底删除本身要留痕。新出现带 project_id 列的表时必须在这里归类，
+# backend/test_project_management.py 的守护测试会在漏掉时报错。
+PURGE_DEPENDENT_MODELS = (
+    ClassificationEditAudit,   # result_id → classification_results
+    ClassificationRevision,    # result_id → classification_results
+    ClassificationResult,
+    ProjectSpatialJob,         # resource_id → project_spatial_resource
+    ProjectSpatialResource,
+    ProjectDataset,
+    ProjectExportRecord,
+    ProjectBackupRecord,
+    ProjectMineBinding,
+    InferenceJob,
+)
+# 带 project_id 列、但彻底删除时保留的表
+PURGE_KEPT_TABLES = ("project", "project_activity_log")
+
+
+def _is_purged(project_id):
+    return (
+        ProjectActivityLog.query.filter_by(project_id=project_id, event_type=PURGE_EVENT).first()
+        is not None
+    )
+
+
+def list_trash_projects(limit=200):
+    """回收站清单：已删除且未彻底删除的项目，按删除时间倒序。
+
+    has_storage_directory：回收站里还有它的目录。只剩记录的（目录已被人工清掉）恢复后是空项目。
+    """
+    storage_root = get_storage_root()
+    projects = (
+        Project.query.filter(Project.deleted_at.isnot(None))
+        .order_by(Project.deleted_at.desc(), Project.id.desc())
+        .limit(limit)
+        .all()
+    )
+    purged_ids = {
+        row[0]
+        for row in db.session.query(ProjectActivityLog.project_id)
+        .filter(ProjectActivityLog.event_type == PURGE_EVENT)
+        .all()
+    }
+    items = []
+    for project in projects:
+        if project.id in purged_ids:
+            continue
+        try:
+            has_directory = _deleted_storage_directory(project.id, storage_root) is not None
+        except ProjectUndeleteNotAllowed:
+            has_directory = False
+        items.append(
+            {
+                "id": project.id,
+                "name": project.name,
+                "region": project.region,
+                "status": project.status,
+                "monitor_start_year": project.monitor_start_year,
+                "monitor_end_year": project.monitor_end_year,
+                "deleted_at": _utc_timestamp(project.deleted_at),
+                "has_storage_directory": has_directory,
+            }
+        )
+    return {"items": items, "count": len(items)}
+
+
+def purge_project(project_id, actor="system"):
+    """彻底删除回收站里的项目：清掉业务数据与回收站目录，只留项目行和活动记录。
+
+    - 只对已删除（deleted_at 置位）且未彻底删除的项目执行；目录已不在回收站（被人工
+      清掉）时照常清数据；
+    - 先提交数据库、再删目录：删目录失败时记录已经清掉，结果里 storage_removed=False，
+      目录留在回收站可以人工处理；反过来做会留下指向已删文件的记录；
+    - 彻底删除后不能恢复，也不再出现在回收站清单里。
+    """
+    project = Project.query.filter_by(id=project_id).populate_existing().with_for_update().first()
+    if project is None:
+        raise ProjectNotFoundError(f"项目不存在: {project_id}")
+    if project.deleted_at is None:
+        raise ProjectPurgeNotAllowed("项目还在使用中，请先删除到回收站，再彻底删除")
+    if _is_purged(project.id):
+        raise ProjectPurgeNotAllowed("该项目已经彻底删除")
+
+    removed = {}
+    result_ids = [
+        row[0] for row in db.session.query(ClassificationResult.id).filter_by(project_id=project.id).all()
+    ]
+    if result_ids:
+        for model in (ClassificationEditAudit, ClassificationRevision):
+            removed[model.__tablename__] = (
+                model.query.filter(model.result_id.in_(result_ids)).delete(synchronize_session=False)
+            )
+    for model in PURGE_DEPENDENT_MODELS[2:]:
+        removed[model.__tablename__] = (
+            model.query.filter_by(project_id=project.id).delete(synchronize_session=False)
+        )
+    _append_activity(
+        project.id,
+        PURGE_EVENT,
+        {"removed": removed},
+        actor=actor,
+        target={"type": "project", "id": str(project.id)},
+    )
+    db.session.commit()
+
+    storage_removed = True
+    storage_root = get_storage_root()
+    try:
+        trash_directory = _deleted_storage_directory(project.id, storage_root)
+    except ProjectUndeleteNotAllowed:
+        trash_directory = None
+    directories = [trash_directory]
+    try:
+        directories.append(resolve_storage_path(storage_root, Path("projects") / str(project.id)))
+    except ValueError:
+        pass
+    for directory in directories:
+        if directory is None or not directory.exists():
+            continue
+        try:
+            shutil.rmtree(directory)
+        except OSError as exc:
+            storage_removed = False
+            LOGGER.warning("项目 %s 已彻底删除，但目录 %s 未能删除：%s", project.id, directory.name, exc)
+    return {
+        "id": project.id,
+        "name": project.name,
+        "purged": True,
+        "removed": removed,
+        "storage_removed": storage_removed,
+    }
 
 
 def _validate_batch_project_ids(project_ids):
@@ -687,7 +907,7 @@ def batch_archive_projects(project_ids, actor="system"):
 
 
 def batch_delete_projects(project_ids, actor="system"):
-    """批量删除：同批量归档（活动项目逐项报"须先归档"，其余照删）。"""
+    """批量删除：同批量归档（有进行中任务的逐项报原因，其余照删，活动项目不需要先归档）。"""
     _validate_batch_project_ids(project_ids)
     results = []
     for raw_id in project_ids or []:

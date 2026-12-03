@@ -173,6 +173,17 @@ export const projectApi = {
   batchDeleteProjects(body, cookie) {
     return requestJson('POST', '/api/projects/batch/delete', { body, cookie });
   },
+  listTrashProjects(cookie) {
+    return requestJson('GET', '/api/projects/trash', { cookie });
+  },
+  undeleteProject(projectId, cookie) {
+    const safeProjectId = positiveRouteId(projectId, '项目');
+    return requestJson('POST', `/api/projects/${safeProjectId}/undelete`, { body: {}, cookie });
+  },
+  purgeProject(projectId, cookie) {
+    const safeProjectId = positiveRouteId(projectId, '项目');
+    return requestJson('DELETE', `/api/projects/${safeProjectId}/purge`, { cookie });
+  },
   importBackupManifest(projectId, body, cookie) {
     const safeProjectId = positiveRouteId(projectId, '项目');
     return requestJson('POST', `/api/projects/${safeProjectId}/backups/import`, { body, cookie });

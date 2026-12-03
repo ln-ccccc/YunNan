@@ -26,6 +26,7 @@ export const ACTIVITY_LABELS = {
   // service.py ACTION_CODE_BY_EVENT_TYPE 之外的回退码（timeline 上屏 PROJECT_IMPORTED / PROJECT_DELETED）
   PROJECT_IMPORTED: '导入快照',
   PROJECT_DELETED: '删除项目',
+  PROJECT_PURGED: '彻底删除项目',
 };
 
 export function formatActivityAction(actionCode) {

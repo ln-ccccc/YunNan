@@ -124,6 +124,9 @@ def _resolve_source(project, source_key):
 
 
 def list_imagery_candidates(project_id):
+    # 延迟导入：service 依赖面大（assets/snapshots/exports…），模块级互引容易成环
+    from applications.project_hub.service import dataset_owned_file
+
     project = _project_or_404(project_id)
     # 串行收集（DB 查询 + 目录列举），栅格头读取（is_file/open/stat/resolve，
     # 9p 挂载单文件 ~20ms）放线程池：项目 10 实测 581 个候选串行 11.5s，
@@ -136,19 +139,22 @@ def list_imagery_candidates(project_id):
                 path = resolve_stored_file(get_storage_root(), dataset.file_path)
             except ValueError:
                 path = None
-        dataset_entries.append((dataset, path))
+        # 删除登记时是否连带删文件（裁剪/切片产物）：与 service.delete_dataset 同一判定，
+        # 界面据此写确认文案（非 clip/slice 登记只解析一个 JSON，不查库不碰盘）
+        dataset_entries.append((dataset, path, dataset_owned_file(project, dataset) is not None))
     input_entries = []
     # 项目影像输入目录（裁剪/切片产物与登记影像）：与 interpretation 输入同级
     for sub in ("imagery", "interpretation"):
         input_entries.extend(_iter_input_candidates(project.id, sub))
 
     def dataset_item(entry):
-        dataset, path = entry
+        dataset, path, deletes_file = entry
         summary = _raster_summary(path)
         return {
             "dataset_id": dataset.id,
             "display_name": dataset.display_name,
             "year": dataset.year_start,
+            "deletes_file": deletes_file,
             **(summary or {"width": None, "height": None, "count": None, "crs": None, "size_bytes": None}),
         }
 
@@ -160,6 +166,7 @@ def list_imagery_candidates(project_id):
         return {
             "dataset_id": None,
             "display_name": raster.name,
+            "deletes_file": None,
             # 相对 storage 根的 key（不向浏览器下发服务器绝对路径，AGENTS §6）
             "storage_key": _storage_key(raster),
             "year": year,

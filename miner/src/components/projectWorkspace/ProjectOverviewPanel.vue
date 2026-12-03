@@ -38,10 +38,9 @@
             :disabled="busy"
             @click="$emit('archive')"
           >归档</button>
-          <template v-else>
-            <button class="ghost-btn" type="button" :disabled="busy" @click="$emit('restore')">恢复</button>
-            <button class="danger-btn" type="button" :disabled="busy" @click="$emit('delete')">删除项目</button>
-          </template>
+          <button v-else class="ghost-btn" type="button" :disabled="busy" @click="$emit('restore')">恢复</button>
+          <!-- 活动项目也可直接删除（移入回收站），有进行中任务时后端拒删并给出原因 -->
+          <button class="danger-btn" type="button" :disabled="busy" @click="$emit('delete')">删除</button>
         </div>
       </div>
 

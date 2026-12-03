@@ -42,7 +42,8 @@
 
     <div class="panel-title-row">
       <h2>项目列表</h2>
-      <span>{{ loading ? '加载中…' : `${visibleItems.length} 个项目` }}</span>
+      <span class="list-count">{{ loading ? '加载中…' : `${visibleItems.length} 个项目` }}</span>
+      <button class="ghost-btn trash-btn" type="button" @click="$emit('open-trash')">回收站</button>
     </div>
     <p v-if="error" class="error-text">{{ error }}</p>
 
@@ -136,7 +137,7 @@ const props = defineProps({
   },
 });
 
-const emit = defineEmits(['select', 'update:filters', 'reset', 'refresh', 'create', 'toggle-check', 'batch-archive', 'batch-delete']);
+const emit = defineEmits(['select', 'update:filters', 'reset', 'refresh', 'create', 'toggle-check', 'batch-archive', 'batch-delete', 'open-trash']);
 
 const lifecycleStatuses = ['draft', 'active', 'completed', 'archived'];
 const visibleItems = computed(() => filterProjects(props.items, props.filters));
@@ -214,6 +215,12 @@ select {
   margin: 0;
 }
 
+.list-count {
+  margin-right: auto;
+  font-size: 13px;
+  color: #5d6f6d;
+}
+
 .project-card {
   border: 1px solid rgba(35, 86, 78, 0.15);
   border-radius: 12px;
@@ -284,6 +291,8 @@ select {
   font-size: 13px;
 }
 .danger-btn:hover { background: #c0392b; color: #fff; }
+.ghost-btn { border: none; background: transparent; color: #1f5c4d; cursor: pointer; border-radius: 10px; padding: 8px 12px; }
+.ghost-btn:hover { background: #eaf6f1; }
 .project-card-inference {
   font-size: 12px;
   color: #5a7d75;
