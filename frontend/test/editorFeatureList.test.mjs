@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { featureSummary, selectionClass, filterFeatureRows, shortcutAction, survivingSelection } from '../src/utils/editorFeatureList.mjs';
+import { featureSummary, selectionClass, filterFeatureRows, shortcutAction, survivingSelection, setEditorMode, canApplyMerge, locateCollection, unsavedWork, completedDraftJson } from '../src/utils/editorFeatureList.mjs';
 
 const square = { type: 'Polygon', coordinates: [[[100, 25], [100.001, 25], [100.001, 25.001], [100, 25.001], [100, 25]]] };
 test('图斑摘要的面积和顶点数处理孔洞与多面', () => {
@@ -39,4 +39,34 @@ test('历史恢复只选择身份未变且仍存在的图斑', () => {
   const before = [{ id:'a', properties:{feature_id:'old'} }, {id:'b', properties:{feature_id:'stable'}}];
   const after = [{ id:'a', properties:{feature_id:'new'} }, {id:'b', properties:{feature_id:'stable'}}];
   assert.deepEqual(survivingSelection(before, after), ['b']);
+});
+test('程序化切换 Draw 模式时同步界面状态，避免静默模式变更造成状态失真', () => {
+  const draw = { mode:'simple_select', changeMode(mode) { this.mode = mode; }, getMode() { return this.mode; } };
+  let displayed = 'simple_select';
+  setEditorMode(draw, 'draw_polygon', {}, (mode) => { displayed = mode; });
+  assert.equal(displayed, 'draw_polygon');
+  setEditorMode(draw, 'simple_select', {}, (mode) => { displayed = mode; });
+  assert.equal(displayed, 'simple_select');
+});
+test('合并请求返回时正在绘制则拒绝应用，保留未完成的草图', () => {
+  const draw = { getMode: () => 'draw_polygon' };
+  assert.equal(canApplyMerge(draw), false);
+  assert.equal(canApplyMerge({ getMode: () => 'simple_select' }), true);
+});
+test('定位始终读取当前画布，可选择全部或仅选中图斑', () => {
+  const current = [{id:'a'}, {id:'new'}];
+  const draw = { getAll: () => ({type:'FeatureCollection', features:current}), getSelected: () => ({type:'FeatureCollection', features:[current[1]]}) };
+  assert.deepEqual(locateCollection(draw, false).features, current);
+  assert.deepEqual(locateCollection(draw, true).features, [current[1]]);
+});
+test('正在绘制时即使尚未创建要素，离开和刷新仍需保护', () => {
+  assert.equal(unsavedWork(false, true), true);
+  assert.equal(unsavedWork(true, false), true);
+  assert.equal(unsavedWork(false, false), false);
+});
+test('绘制中保存本机草稿只使用此前已完成的图斑', () => {
+  const before = JSON.stringify({type:'FeatureCollection',features:[{id:'existing'}]});
+  const during = JSON.stringify({type:'FeatureCollection',features:[{id:'existing'}, {id:'sketch'}]});
+  assert.equal(completedDraftJson(true, before, during), before);
+  assert.equal(completedDraftJson(false, before, during), during);
 });

@@ -101,6 +101,8 @@
           <el-button :type="drawMode === 'simple_select' ? 'primary' : ''" :disabled="saving || sketching" plain @click="activateSelect">选择</el-button>
           <el-button :type="sketching ? 'primary' : ''" :disabled="saving || sketching" plain @click="activateDraw">绘制</el-button>
           <el-button :disabled="saving || sketching || !selectedDrawIds.length" plain @click="deleteSelectedFeatures">删除选中</el-button>
+          <el-button :disabled="sketching || !featureRows.length" plain @click="locateDrawFeatures(false)">定位全部图斑</el-button>
+          <el-button :disabled="sketching || !selectedDrawIds.length" plain @click="locateDrawFeatures(true)">定位选中图斑</el-button>
           <el-button :disabled="(!canUndo && !sketching) || saving" plain title="Ctrl+Z" @click="undoLastEdit">撤销</el-button>
           <el-button :disabled="!canRedo || saving" plain title="Ctrl+Y" @click="redoLastEdit">重做</el-button>
           <el-button :disabled="!isDirty || saving" plain @click="discardAllEdits">放弃全部修改</el-button>
@@ -296,7 +298,7 @@ import {
   rewriteFeatureCollectionJson,
 } from '@/utils/classificationEditor.mjs';
 import { createEditorHistory } from '@/utils/classificationEditorHistory.mjs';
-import { featureSummary, selectionClass, filterFeatureRows, shortcutAction, survivingSelection } from '@/utils/editorFeatureList.mjs';
+import { featureSummary, selectionClass, filterFeatureRows, shortcutAction, survivingSelection, setEditorMode, canApplyMerge, locateCollection, unsavedWork, completedDraftJson } from '@/utils/editorFeatureList.mjs';
 import {
   SOURCE_IMAGERY_LAYER_ID,
   SOURCE_IMAGERY_SOURCE_ID,
@@ -572,7 +574,7 @@ export default {
     document.addEventListener('keydown', this.handleKeydown);
     window.addEventListener('beforeunload', this.handleBeforeUnload);
     this.observeHostResize();
-    setUnsavedEditsProvider(() => this.isDirty);
+    setUnsavedEditsProvider(() => unsavedWork(this.isDirty, this.isSketching()));
     this.reloadResult();
   },
   beforeUnmount() {
@@ -613,9 +615,11 @@ export default {
   methods: {
     // 三处未保存丢弃防线共用（P1-7）：重新加载 / 路由切换 / 浏览器关闭或刷新
     confirmDiscardUnsaved() {
-      if (!this.isDirty) return Promise.resolve(true);
+      if (!unsavedWork(this.isDirty, this.isSketching())) return Promise.resolve(true);
       return this.$confirm(
-        '当前存在未保存的编辑。继续将保留本机草稿，但会清空当前撤销记录。',
+        this.isSketching()
+          ? '正在绘制的图斑尚未完成，离开将丢弃它。已完成的未保存编辑会保留为本机草稿，撤销记录将清空。'
+          : '当前存在未保存的编辑。继续将保留本机草稿，但会清空当前撤销记录。',
         '未保存提醒',
         { confirmButtonText: '保留草稿并继续', cancelButtonText: '继续编辑', type: 'warning' },
       )
@@ -623,7 +627,7 @@ export default {
         .catch(() => false);
     },
     handleBeforeUnload(event) {
-      if (!this.isDirty) return;
+      if (!unsavedWork(this.isDirty, this.isSketching())) return;
       this.flushLocalDraft();
       // 浏览器约定：preventDefault + returnValue 才会弹原生离开确认
       event.preventDefault();
@@ -823,6 +827,7 @@ export default {
             if (e.key === 'Escape' && this.draw.getMode() === 'direct_select') {
               const selectedId = this.draw.getSelected?.()?.features?.[0]?.id;
               this.draw.changeMode('simple_select', selectedId != null ? { featureIds: [selectedId] } : {});
+              this.drawMode = this.draw.getMode();
               return;
             }
             // 普通选择下 Esc 清除选中（库自带的键盘处理同样到不了这里）。必须传空对象：
@@ -859,6 +864,12 @@ export default {
         this.resetDrawing();
         this.drawMode = this.draw.getMode();
         this.map.on('draw.modechange', (event) => { this.drawMode = event.mode; });
+        this.map.on('draw.modechange', (event) => {
+          if (event.mode !== SKETCH_MODE && this.draw) {
+            this.lastCompletedDrawJson = this.currentDrawJson();
+            if (this.isDirty) this.syncLocalDraft();
+          }
+        });
         this.map.on('draw.create', this.handleDrawCreate);
         this.map.on('draw.update', this.handleDrawUpdate);
         this.map.on('draw.delete', this.handleDrawDelete);
@@ -1015,6 +1026,7 @@ export default {
         } finally {
           this.suppressDrawEvents = false;
         }
+        this.drawMode = this.draw.getMode();
       }
       // 画布即将回到已保存的状态：之前排上、在途的校验都是对着被丢弃的编辑做的，一并作废，
       // 免得放弃修改之后才弹"超出 ROI"
@@ -1038,6 +1050,9 @@ export default {
       this.selectedDrawIds = drawIds;
       this.syncSelectionClassCodes();
     },
+    changeDrawMode(mode, options = {}) {
+      setEditorMode(this.draw, mode, options, (current) => { this.drawMode = current; });
+    },
     refreshFeatureRows() {
       if (!this.draw) { this.featureRows = []; return; }
       const next = new globalThis.Map();
@@ -1055,12 +1070,17 @@ export default {
       return definition?.class_name_zh || definition?.class_name || '未知地类';
     },
     formatArea(area) { return Number(area || 0).toFixed(2); },
+    locateDrawFeatures(selectedOnly) {
+      if (!this.draw || !this.map || this.isSketching()) return;
+      const bounds = resolveFocusBounds(locateCollection(this.draw, selectedOnly), null, null);
+      if (bounds) this.map.fitBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], { padding: 60, maxZoom: 21, duration: 350 });
+    },
     locateFeature(id) {
       if (!this.draw || this.isSketching()) return;
       let feature;
       try { feature = this.draw.get(id); } catch (_) { return; }
       if (!feature) return;
-      this.draw.changeMode('simple_select', { featureIds: [id] });
+      this.changeDrawMode('simple_select', { featureIds: [id] });
       this.setSelectedDrawIds([id]);
       const bounds = resolveFocusBounds({ type: 'FeatureCollection', features: [feature] }, null, null);
       if (bounds && this.map) this.map.fitBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], { padding: 60, maxZoom: 21, duration: 350 });
@@ -1074,11 +1094,11 @@ export default {
     },
     activateSelect() {
       if (!this.draw || this.saving || this.isSketching()) return;
-      this.draw.changeMode('simple_select', { featureIds: this.selectedDrawIds });
+      this.changeDrawMode('simple_select', { featureIds: this.selectedDrawIds });
     },
     activateDraw() {
       if (!this.draw || this.saving || this.isSketching()) return;
-      this.draw.changeMode(SKETCH_MODE);
+      this.changeDrawMode(SKETCH_MODE);
       this.setSelectedDrawIds([]);
       this.map?.getCanvas().focus();
     },
@@ -1086,6 +1106,7 @@ export default {
       if (!this.draw || this.saving || this.isSketching() || !this.selectedDrawIds.length) return;
       const ids = [...this.selectedDrawIds];
       this.draw.delete(ids);
+      this.drawMode = this.draw.getMode();
       this.validationCoordinator.removed(ids);
       this.simplifiedResults.retainOnly(new Set(this.canvasGeometryKeys().keys()));
       this.setSelectedDrawIds([]);
@@ -1143,6 +1164,7 @@ export default {
       this.canUndo = Boolean(this.history?.canUndo);
       this.canRedo = Boolean(this.history?.canRedo);
       this.isDirty = Boolean(this.history?.isDirty(this.currentDrawJson()));
+      if (!this.isSketching()) this.lastCompletedDrawJson = this.currentDrawJson();
       this.refreshFeatureRows();
       this.syncLocalDraft();
     },
@@ -1177,10 +1199,12 @@ export default {
     async writeLocalDraft(key) {
       // 定时器触发时成果可能已切换、或已不再有未保存修改：那都不是这次要存的内容
       if (!this.isDirty || !this.draw || !this.result || key !== this.currentDraftKey()) return;
+      const drawJson = completedDraftJson(this.isSketching(), this.lastCompletedDrawJson, this.currentDrawJson());
+      if (!drawJson) return;
       const draft = {
         baseRevision: this.result.current_revision_no,
-        drawJson: this.currentDrawJson(),
-        featureCount: this.draw.getAll().features.length,
+        drawJson,
+        featureCount: JSON.parse(drawJson).features.length,
         updatedAt: Date.now(),
       };
       this.draftWriteQueue = this.draftWriteQueue.then(() => saveEditDraft(key, draft));
@@ -1334,7 +1358,7 @@ export default {
       this.simplifiedResults.retainOnly(new Set(after.keys()));
       this.validationCoordinator.canvasReplaced(before, after);
       const ids = survivingSelection(selected, this.draw.getAll().features);
-      this.draw.changeMode('simple_select', { featureIds: ids });
+      this.changeDrawMode('simple_select', { featureIds: ids });
       this.setSelectedDrawIds(ids);
     },
     handleKeydown(event) {
@@ -1543,6 +1567,10 @@ export default {
           selected.map((feature) => feature.geometry),
         ));
         if (!stillOwnsState()) return;
+        if (!canApplyMerge(this.draw)) {
+          this.$message.warning('合并期间开始了绘制，本次没有合并；完成或取消绘制后请重试');
+          return;
+        }
         // 请求期间画布没有冻结：所选的面里任何一个被拖动、删除或被撤销 / 重做换掉，
         // 合并结果对应的都是旧几何——不套用，免得覆盖刚做的修改
         const live = selected.map((feature) => this.unchangedLiveFeature(feature));
@@ -1572,7 +1600,7 @@ export default {
           this.validationCoordinator.removed(selected.map((feature) => feature.id));
           this.validationCoordinator.backendValidated([mergedDrawId]);
         });
-        this.draw.changeMode('simple_select', { featureIds: [mergedDrawId] });
+        this.changeDrawMode('simple_select', { featureIds: [mergedDrawId] });
         this.setSelectedDrawIds([mergedDrawId]);
         this.recordMutation('merge');
         this.$message.success(`已合并为 1 个面（原 ${selected.length} 个）`);
@@ -1624,6 +1652,10 @@ export default {
           targets.map((feature) => feature.geometry),
         );
         if (!stillOwnsState()) return;
+        if (!canApplyMerge(this.draw)) {
+          this.$message.warning('简化期间开始了绘制，本次没有简化；完成或取消绘制后请重试');
+          return;
+        }
         // 返回项必须与送审的面一一对应、每一项都是后端会给的形状；对不上整次按失败处理，画布一个面都不动
         const items = parseSimplifyResponse(simplified, targets.length);
         // 请求期间这个面被拖动、删除或被撤销 / 重做换掉：结论对应的是旧几何，不套用
@@ -1862,6 +1894,7 @@ export default {
       const sketching = this.isSketching();
       if (target && !sketching) {
         this.draw.changeMode('simple_select', { featureIds: [targetId] });
+        this.drawMode = this.draw.getMode();
         // 已处于 simple_select 时 changeMode 静默改选、不发 selectionchange，同步本地选中态
         this.setSelectedDrawIds([targetId]);
         const bounds = resolveFocusBounds({ type: 'FeatureCollection', features: [target] }, null, null);

@@ -1,5 +1,24 @@
 // 与后端 _geometry.py 相同的球面面积口径；仅供界面估算，正式统计以后端为准。
 const RADIUS = 6371008.8;
+
+export function setEditorMode(draw, mode, options, onMode) {
+  draw.changeMode(mode, options);
+  onMode(draw.getMode());
+}
+
+export function canApplyMerge(draw) {
+  return draw?.getMode() !== 'draw_polygon';
+}
+
+export function locateCollection(draw, selectedOnly) {
+  return selectedOnly ? draw.getSelected() : draw.getAll();
+}
+
+export function unsavedWork(dirty, sketching) { return Boolean(dirty || sketching); }
+
+export function completedDraftJson(sketching, lastCompleted, current) {
+  return sketching ? lastCompleted : current;
+}
 function ringArea(ring) {
   if (!Array.isArray(ring) || ring.length < 3) return 0;
   let total = 0;
