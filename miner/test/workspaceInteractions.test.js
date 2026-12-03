@@ -361,3 +361,20 @@ test('workspace first screen leaves the overview request to the stats panel', ()
   assert.match(source, /onMounted\(\(\) => loadProjects\(null, \{ refreshStats: false \}\)\)/, '首屏由看板组件自己拉，工作台不得再调一次');
   assert.match(source, /if \(refreshStats\) statsPanelRef\.value\?\.fetchOverview\?\.\(\)/, '新建/归档/手动刷新后的看板刷新必须保留');
 });
+test('interpretation editor entry uses an ordinary same-tab link', async () => {
+  const axios = { get: async (path) => path === '/api/projects'
+    ? { data: { data: { items: [] } } }
+    : path.endsWith('/classification-results')
+      ? { data: { data: { items: [{ result_id: 11, mine_fid: 1, year: 2026, vector_status: 'ready', effective: true }] } } }
+      : { data: { data: [], count: 0 } } };
+  const h = setupComponent('SmartInterpretationView.vue', axios, { buildGeoViewEditorUrl: () => 'http://localhost:3000/classification-results/editor?project_id=1&result_id=11' });
+  h.bindings.selectedProjectId.value = 1;
+  h.bindings.resetAndLoad(); await flushRequests();
+  h.bindings.records.value = [{ record_id: 'r', data: { fid: 1, year: 2026, result_id: 11, vector_status: 'ready' } }];
+  const link = findNode(h.render(), node => node.type === 'a' && node.children === '编辑矢量');
+  assert.ok(link); assert.match(link.props.href, /result_id=11/); assert.match(link.props.href, /[?&]source=interpretation(?:&|$)/); assert.equal(link.props.target, undefined);
+  h.bindings.openReview(h.bindings.records.value[0]);
+  const modal = findNode(h.render(), node => node.type === 'QualityReviewModal');
+  assert.equal(modal.props['editor-url'], link.props.href, '复核入口使用同一个成果地址');
+  assert.doesNotMatch(modal.props['editor-url'], /feature_index|revision|return_to/, '缺少同版本证据时不猜测图斑');
+});

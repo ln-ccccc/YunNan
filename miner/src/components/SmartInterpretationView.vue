@@ -65,15 +65,14 @@
             title="自动筛查细碎图斑等疑似误判线索"
             @click="openReview(row)"
           >智能复核</button>
-          <button
+          <a
             v-if="resolveRowTarget(row)?.editable"
             class="edit-btn"
-            type="button"
+            :href="editorUrl(resolveRowTarget(row))"
             :title="resolveRowTarget(row)?.effective === false
               ? '这条成果已被同矿山同年更新的成果取代：修订只留在它自己的版本记录里，不会体现在概览、台账、变化矩阵与溯源中'
               : '在 GeoView 编辑器中打开'"
-            @click="openEditor(row)"
-          >编辑矢量</button>
+          >编辑矢量</a>
           <span class="record-mode">{{ row.data?.mode === 'project' ? '项目推理' : '快速推理' }}</span>
         </div>
 
@@ -105,7 +104,7 @@
       :vector-status-label="reviewTarget?.vectorStatus || ''"
       :editable="Boolean(reviewTarget?.editable)"
       @close="reviewTarget = null"
-      @open-editor="openEditorTarget(reviewTarget)"
+      :editor-url="reviewTarget?.editable ? editorUrl(reviewTarget) : ''"
     />
   </div>
 </template>
@@ -222,12 +221,6 @@ const resolveRowTarget = (row) => {
   };
 };
 
-const openEditor = (row) => {
-  const target = resolveRowTarget(row);
-  if (!target?.editable) return;
-  openEditorTarget(target);
-};
-
 // 智能复核（优化建议三.3）：细碎图斑线索筛查 + 一键转编辑器修订
 const reviewTarget = ref(null);
 const openReview = (row) => {
@@ -242,15 +235,15 @@ const openReview = (row) => {
   };
 };
 
-const openEditorTarget = (target) => {
-  if (!target?.resultId || !selectedProjectId.value) return;
+const editorUrl = (target) => {
+  if (!target?.resultId || !selectedProjectId.value) return '';
   const url = buildGeoViewEditorUrl(
     import.meta.env.VITE_GEOVIEW_URL || `${window.location.protocol}//${window.location.hostname}:3000`,
     window.location,
     selectedProjectId.value,
     target.resultId,
   );
-  window.open(url, '_blank');
+  return `${url}${url.includes('?') ? '&' : '?'}source=interpretation`;
 };
 
 // M5.3：页内发起推理（编排复用 useProjectInference，与地图工作台同一实现）
@@ -411,6 +404,7 @@ loadProjects();
   background: none; border: 1px solid rgba(38, 75, 69, 0.35); color: #2f6f61;
   border-radius: 6px; padding: 6px 14px; cursor: pointer; font-size: 12px;
 }
+a.edit-btn { text-decoration: none; white-space: nowrap; }
 .edit-btn:hover { background: rgba(47, 111, 97, 0.08); }
 
 .pager-row {

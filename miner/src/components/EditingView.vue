@@ -22,15 +22,31 @@
         </select>
       </div>
 
+      <div class="result-filters" v-if="selectedProjectId">
+        <label>矿山名称或 FID <input v-model="filters.query" type="search" placeholder="搜索矿山" @input="resetPage" /></label>
+        <label>年份 <input v-model="filters.year" type="search" inputmode="numeric" placeholder="搜索年份" @input="resetPage" /></label>
+        <label>成果状态 <select v-model="filters.status" @change="resetPage">
+          <option value="all">全部状态</option><option value="ready">矢量就绪</option>
+          <option value="ready_empty">空成果</option><option value="vector_failed">矢量化失败</option>
+        </select></label>
+        <label>有效性 <select v-model="filters.effectiveness" @change="resetPage">
+          <option value="current">有效或未知</option><option value="all">全部成果</option><option value="superseded">已被取代</option>
+        </select></label>
+        <label>排序 <select v-model="filters.sort" @change="resetPage">
+          <option value="year_desc">年份从新到旧</option><option value="year_asc">年份从旧到新</option>
+        </select></label>
+      </div>
       <p v-if="loading" class="empty-block">成果清单加载中…</p>
       <p v-else-if="error" class="error-text">{{ error }}</p>
       <p v-else-if="!selectedProjectId" class="empty-block">先选择项目</p>
       <p v-else-if="!results.length" class="empty-block">该项目暂无分类成果（需先在智能解译中完成推理）</p>
+      <p v-else-if="!filteredResults.length" class="empty-block">没有符合筛选条件的成果</p>
       <div v-else class="result-list">
-        <div v-for="row in results" :key="row.key" class="result-row">
+        <p class="muted-text">匹配 {{ filteredResults.length }} 条；当前筛选：{{ effectivenessText }}</p>
+        <div v-for="row in visibleResults" :key="row.key" class="result-row">
           <div class="result-main">
             <strong>
-              矿山 {{ row.fid }} · {{ row.year ?? '未知年份' }}
+              矿山 {{ row.mineName ? `${row.mineName}（FID ${row.fid}）` : row.fid }} · {{ row.year ?? '未知年份' }}
               <span
                 v-if="row.effective === false"
                 class="superseded-tag"
@@ -41,19 +57,20 @@
               图斑 {{ row.featureCount }} 个 · {{ statusText(row.vectorStatus) }} · 修订 v{{ row.currentRevisionNo ?? 0 }}
             </span>
           </div>
-          <button
+          <a
+            v-if="row.editable"
             class="primary-btn"
-            type="button"
-            :disabled="!row.editable"
-            :title="!row.editable
-              ? '矢量未就绪，不能编辑'
-              : (row.effective === false
-                ? '这条成果已被同矿山同年更新的成果取代：修订只留在它自己的版本记录里，不会体现在概览、台账、变化矩阵与溯源中'
-                : '在 GeoView 编辑器中打开')"
-            @click="openEditor(row)"
-          >
-            {{ row.editable ? '编辑矢量' : '不可编辑' }}
-          </button>
+            :href="editorUrl(row)"
+            :title="row.effective === false ? '该成果已被取代，修订不会体现在统计中' : '在 GeoView 编辑器中打开'"
+            @click="rememberState"
+            @auxclick="rememberState"
+          >编辑矢量</a>
+          <span v-else class="disabled-btn" title="矢量未就绪，不能编辑">不可编辑</span>
+        </div>
+        <div class="pager-row">
+          <button type="button" :disabled="page <= 1" @click="changePage(page - 1)">上一页</button>
+          <span>第 {{ page }} / {{ totalPages }} 页</span>
+          <button type="button" :disabled="page >= totalPages" @click="changePage(page + 1)">下一页</button>
         </div>
       </div>
     </section>
@@ -62,8 +79,8 @@
 
 <script setup>
 import axios from 'axios';
-import { ref } from 'vue';
-import { buildGeoViewEditorUrl } from '../navigation/geoviewNavigation.js';
+import { computed, nextTick, reactive, ref } from 'vue';
+import { editingEditorUrl, filterEditingResults, normalizeEditingState } from '../utils/editingResults.js';
 import { getSelectedProjectId, setSelectedProjectId } from '../services/projectSelectionStore.js';
 import { formatLifecycleStatus } from '../utils/projectStatusLabels.js';
 
@@ -75,13 +92,36 @@ const selectedProjectId = ref(null);
 const results = ref([]);
 const loading = ref(false);
 const error = ref('');
+const STORAGE_KEY = 'miner.editing-list-state';
+let restoredState = null;
+try {
+  const stored = window.sessionStorage.getItem(STORAGE_KEY);
+  if (stored) restoredState = normalizeEditingState(JSON.parse(stored));
+} catch (_) { /* 会话存储不可用时使用默认筛选 */ }
+const filters = reactive(normalizeEditingState(restoredState || {}));
+const page = ref(filters.page);
+const PAGE_SIZE = 100;
+const filteredResults = computed(() => filterEditingResults(results.value, filters));
+const totalPages = computed(() => Math.max(1, Math.ceil(filteredResults.value.length / PAGE_SIZE)));
+const visibleResults = computed(() => filteredResults.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE));
+const effectivenessText = computed(() => ({ current: '有效或未知', all: '全部成果', superseded: '已被取代' }[filters.effectiveness]));
+const scrollContainer = () => document.querySelector('.content-area.scrollable');
+const rememberState = () => {
+  try {
+    const state = normalizeEditingState({ ...filters, projectId: selectedProjectId.value, page: page.value, scrollTop: scrollContainer()?.scrollTop || 0 });
+    window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch (_) { /* 会话存储不可用不阻止编辑 */ }
+};
+const resetPage = () => { page.value = 1; };
+const changePage = (next) => { page.value = Math.min(totalPages.value, Math.max(1, next)); };
+const editorUrl = (row) => editingEditorUrl(GEOVIEW_BASE_URL, window.location, selectedProjectId.value, row.resultId);
 
 const loadProjects = async () => {
   try {
     const res = await axios.get(`${MINER_API_BASE_URL}/api/projects`);
     projects.value = res.data?.data?.items || [];
     // 共享项目上下文：模块页首次载入时自动回选工作台/其他模块选中的项目（gui-audit #5）
-    const sharedProjectId = getSelectedProjectId();
+    const sharedProjectId = restoredState?.projectId || getSelectedProjectId();
     if (!selectedProjectId.value && sharedProjectId && projects.value.some((p) => p.id === sharedProjectId)) {
       selectedProjectId.value = sharedProjectId;
       loadResults();
@@ -113,6 +153,7 @@ const loadResults = async () => {
       key: `${item.result_id ?? index}`,
       resultId: item.result_id ?? item.id,
       fid: item.mine_fid,
+      mineName: item.mine_name || '',
       year: item.year,
       featureCount: item.feature_count ?? 0,
       vectorStatus: item.vector_status,
@@ -121,6 +162,18 @@ const loadResults = async () => {
       // 后端 2026-11-24 起给出；旧后端没有该字段时为 null，不显示标记
       effective: typeof item.effective === 'boolean' ? item.effective : null,
     }));
+    page.value = Math.min(page.value, totalPages.value);
+    loading.value = false;
+    if (restoredState?.projectId === Number(selectedProjectId.value)) {
+      const scrollTop = restoredState.scrollTop;
+      restoredState = null;
+      await nextTick();
+      window.requestAnimationFrame(() => {
+        if (seq !== resultsSeq) return;
+        const container = scrollContainer();
+        if (container) container.scrollTop = scrollTop;
+      });
+    }
   } catch (e) {
     if (seq !== resultsSeq) return;
     error.value = e?.response?.data?.msg || '分类成果清单读取失败';
@@ -134,17 +187,6 @@ const statusText = (status) => ({
   ready_empty: '空成果（可人工勾绘）',
   vector_failed: '矢量化失败',
 }[status] || status || '状态未知');
-
-const openEditor = (row) => {
-  // 共享构建器：origin 归一防配置残留污染（见 geoviewNavigation.js 注释）
-  const target = buildGeoViewEditorUrl(
-    GEOVIEW_BASE_URL,
-    window.location,
-    selectedProjectId.value,
-    row.resultId,
-  );
-  window.open(target, '_blank');
-};
 
 loadProjects();
 </script>
@@ -176,7 +218,13 @@ loadProjects();
   border: 1px solid rgba(38, 75, 69, 0.3);
 }
 
+.result-filters { display: flex; flex-wrap: wrap; gap: 10px; margin: 14px 0; }
+.result-filters label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.result-filters input, .result-filters select { border: 1px solid #b7ccc6; border-radius: 5px; padding: 6px; min-width: 110px; }
 .result-list { display: flex; flex-direction: column; gap: 8px; }
+.pager-row { display: flex; justify-content: center; align-items: center; gap: 12px; margin-top: 10px; }
+.disabled-btn { color: #78918b; font-size: 13px; }
+a.primary-btn { text-decoration: none; white-space: nowrap; }
 .result-row {
   display: flex; justify-content: space-between; align-items: center; gap: 12px;
   background: rgba(38, 75, 69, 0.04);

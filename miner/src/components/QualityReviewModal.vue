@@ -110,12 +110,7 @@
 
         <div class="modal-footer">
           <button class="btn-cancel" type="button" @click="$emit('close')">关闭</button>
-          <button
-            v-if="editable"
-            class="btn-submit"
-            type="button"
-            @click="$emit('open-editor')"
-          >去编辑器修订</button>
+          <a v-if="editable && editorUrl" class="btn-submit" :href="editorUrl">去编辑器修订</a>
         </div>
       </div>
     </div>
@@ -142,9 +137,10 @@ const props = defineProps({
   resultLabel: { type: String, default: '' },
   vectorStatusLabel: { type: String, default: '' },
   editable: { type: Boolean, default: false },
+  editorUrl: { type: String, default: '' },
 });
 
-const emit = defineEmits(['close', 'open-editor']);
+const emit = defineEmits(['close']);
 
 const MINER_API_BASE_URL = import.meta.env.VITE_MINER_API_BASE_URL || '';
 
@@ -295,6 +291,7 @@ const formatCentroid = (centroid) => {
   background: #fff; border: 1px solid rgba(38, 75, 69, 0.35); color: #264b45;
   border-radius: 6px; padding: 8px 18px; cursor: pointer; font-size: 13px;
 }
+a.btn-submit { text-decoration: none; }
 .btn-submit {
   background: #2f6f61; color: #fff; border: none; border-radius: 6px;
   padding: 8px 18px; cursor: pointer; font-size: 13px;
