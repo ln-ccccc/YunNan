@@ -1932,8 +1932,9 @@ export default {
       const date = new Date(value);
       return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString('zh-CN', { hour12: false });
     },
-    goBack() {
+    async goBack() {
       if (this.minerReturnUrl) {
+        if (!(await this.flushLocalDraft())) return;
         window.location.assign(this.minerReturnUrl);
         return;
       }

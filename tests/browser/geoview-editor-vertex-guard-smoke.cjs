@@ -183,7 +183,9 @@ async function main() {
     const hints = page.locator('.key-hints');
     assert.equal(await hints.getAttribute('open'), null, '键盘说明应默认收起');
     const rowBefore = (await page.locator('.editor-workspace').boundingBox()).height;
-    assert.ok(rowBefore <= 660, `工作区这一行的高度应由地图决定（650px），实际 ${Math.round(rowBefore)}px`);
+    const mapBefore = (await page.locator('.map-card').boundingBox()).height;
+    assert.ok(Math.abs(rowBefore - mapBefore) <= 2 && rowBefore <= 1000,
+      `工作区应随地图和窗口自适应（工作区 ${Math.round(rowBefore)}px，地图 ${Math.round(mapBefore)}px）`);
     await hints.locator('summary').click();
     await page.waitForTimeout(200);
     const hintText = await hints.innerText();
