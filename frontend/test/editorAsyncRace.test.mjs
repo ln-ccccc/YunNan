@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { buildEditableFeatureCollection, buildAssignedFeatureIdMap, rewriteFeatureCollectionJson, SKETCH_MODE } from '../src/utils/classificationEditor.mjs';
 import { createEditorHistory } from '../src/utils/classificationEditorHistory.mjs';
 import { geometryKeysOf } from '../src/utils/classificationEditorValidation.mjs';
-import { prepareSplitCandidate } from '../src/utils/editorSplit.mjs';
+import { prepareSplitCandidate, prepareRedrawCandidate, redrawGeometry } from '../src/utils/editorSplit.mjs';
 
 const require = createRequire(import.meta.url);
 const { parse: parseSfc } = require('@vue/compiler-sfc');
@@ -20,7 +20,7 @@ for (const node of ast.program.body.toReversed()) {
   if (node.type === 'ExportDefaultDeclaration') code = code.slice(0, node.start) + 'globalThis.component = ' + code.slice(node.declaration.start);
 }
 function componentWith(globals) {
-  const context = { ...globals, buildEditableFeatureCollection, buildAssignedFeatureIdMap, rewriteFeatureCollectionJson, geometryKeysOf, prepareSplitCandidate, SKETCH_MODE };
+  const context = { ...globals, buildEditableFeatureCollection, buildAssignedFeatureIdMap, rewriteFeatureCollectionJson, geometryKeysOf, prepareSplitCandidate, prepareRedrawCandidate, redrawGeometry, SKETCH_MODE };
   vm.runInNewContext(code, context);
   return context.component.methods;
 }
@@ -231,6 +231,24 @@ test('切线预览请求在途时撤销不能改变已提交的切线', () => {
   const ctx = {draw:{},splitSession:session,renderSplitOverlay(){throw Error('不得改动预览');},cancelSplit(){throw Error('不得取消');}};
   methods.undoLastEdit.call(ctx);
   assert.equal(session.points.length,2);
+});
+
+test('重画检查期间画布变化不能套用过期预览', async () => {
+  const check=deferred();
+  const methods=componentWith({checkClassificationTopology:()=>check.promise,featureSummary:()=>({area:1})});
+  let current=collection([feature('d1','old-1')]);
+  const session={kind:'redraw',featureId:'d1',snapshot:JSON.stringify(current),revision:0,resultId:2,seq:1,
+    points:[[100,25],[100.001,25],[100.001,25.001]],parts:null,busy:false};
+  const warnings=[];
+  const ctx={splitSession:session,context:{projectId:1,resultId:2},result:{current_revision_no:0},reloadSeq:1,
+    draw:{get:()=>current.features[0],getAll:()=>structuredClone(current)},currentDrawJson:methods.currentDrawJson,
+    cancelSplit(){this.splitSession=null;},$message:{warning:(m)=>warnings.push(m),error:(m)=>warnings.push(m)}};
+  const pending=methods.finishSplitLine.call(ctx);
+  current=collection([feature('d1','old-1',2)]);
+  check.resolve({overlaps:[],coverage:{lost_area_m2:0}});
+  await pending;
+  assert.equal(ctx.splitSession,null);
+  assert.ok(warnings.some((m)=>m.includes('画布已改变')));
 });
 
 test('恢复草稿弹窗等待时开始绘制，不能覆盖临时画布', async () => {

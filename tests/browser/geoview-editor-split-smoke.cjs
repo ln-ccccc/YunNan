@@ -30,7 +30,7 @@ const editorState=()=>{
    else if(req.method()==='GET'&&u.pathname.endsWith('/revisions'))data={current_revision_no:0,revisions:[]};
    else if(u.pathname.endsWith('/geometry/validate'))data={items:JSON.parse(req.postData()).geometries.map(()=>({ok:true}))};
    else if(u.pathname.endsWith('/geometry/split')){const body=JSON.parse(req.postData());assert.equal(body.line.coordinates.length,2);data={outcome:'changed',geometries:[square(102.70,102.71),square(102.71,102.72)],original_area_m2:100,areas_m2:[50,50]};}
-   else if(u.pathname.endsWith('/geometry/topology-check')){const body=JSON.parse(req.postData());assert.equal(body.feature_collection.features.length,2);data={complete:true,fingerprint:'a'.repeat(64),overlaps:[],coverage:{lost_area_m2:0,gained_area_m2:0}};}
+   else if(u.pathname.endsWith('/geometry/topology-check')){const body=JSON.parse(req.postData());assert([1,2].includes(body.feature_collection.features.length));if(body.feature_collection.features.length===1)assert.equal(body.feature_collection.features[0].properties.feature_id,'auto-142-1');data={complete:true,fingerprint:'a'.repeat(64),overlaps:[],coverage:{lost_area_m2:0,gained_area_m2:0}};}
    else throw Error(`未提供 fixture: ${u.pathname}`);
    return route.fulfill({headers,json:{success:true,code:0,data}});
   });
@@ -46,6 +46,16 @@ const editorState=()=>{
   let state=await page.evaluate(editorState);assert.equal(state.features.length,2);assert(state.features.every(x=>x.properties.class_code===1&&x.properties.feature_id.startsWith('client-')));
   await page.getByRole('button',{name:'撤销',exact:true}).click();state=await page.evaluate(editorState);assert.equal(state.features.length,1);assert.equal(state.features[0].properties.feature_id,'auto-142-1');
   await page.getByRole('button',{name:'重做',exact:true}).click();state=await page.evaluate(editorState);assert.equal(state.features.length,2);
-  console.log('PASS: 切线、预览、取消、原子拆分、撤销与重做；浏览器白名单启用');
+  await page.getByRole('button',{name:'撤销',exact:true}).click();
+  await page.locator('summary').filter({hasText:'图斑列表'}).click();
+  await page.locator('.feature-row').filter({hasText:'auto-142-1'}).click();await page.locator('.selection-count').waitFor();
+  async function redraw(){await page.getByRole('button',{name:'重画选中图斑'}).click();const overlay=page.locator('.split-drawing-overlay');for(const [x,y] of [[.4,.4],[.6,.4],[.6,.6],[.4,.6]])await overlay.click({position:{x:box.width*x,y:box.height*y}});await page.getByRole('button',{name:'预览重画'}).click();await page.getByText('重画预览',{exact:true}).waitFor();}
+  await redraw();assert.deepEqual((await page.evaluate(editorState)).features[0].geometry,feature.geometry);
+  if(process.env.REDRAW_SCREENSHOT)await page.screenshot({path:process.env.REDRAW_SCREENSHOT});
+  await page.getByRole('button',{name:'取消重画'}).click();assert.deepEqual((await page.evaluate(editorState)).features[0].geometry,feature.geometry);
+  await redraw();await page.getByRole('button',{name:'确认重画'}).click();state=await page.evaluate(editorState);
+  assert.equal(state.features.length,1);assert.equal(state.features[0].properties.feature_id,'auto-142-1');assert.notDeepEqual(state.features[0].geometry,feature.geometry);
+  await page.getByRole('button',{name:'撤销',exact:true}).click();state=await page.evaluate(editorState);assert.deepEqual(state.features[0].geometry,feature.geometry);
+  console.log('PASS: 拆分和重画的预览、取消、确认与原子撤销；浏览器白名单启用');
  } finally {if(browser)await browser.close();await new Promise(resolve=>server.close(resolve));}
 })().catch(error=>{console.error(error);process.exitCode=1;});

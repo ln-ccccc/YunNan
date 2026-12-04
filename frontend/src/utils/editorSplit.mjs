@@ -19,3 +19,22 @@ export function prepareSplitCandidate(collection, targetId, geometries, createId
   candidate.splice(index,1,...parts);
   return {parts,collection:{type:'FeatureCollection',features:candidate}};
 }
+
+export function prepareRedrawCandidate(collection, targetId, geometry) {
+  const features = collection?.features;
+  if (collection?.type !== 'FeatureCollection' || !Array.isArray(features)) throw new Error('画布数据无效');
+  const index = features.findIndex((feature) => feature.id === targetId);
+  if (index < 0) throw new Error('原图斑已不存在');
+  if (geometry?.type !== 'Polygon' || !Array.isArray(geometry.coordinates)) throw new Error('重画结果不是有效面');
+  const feature = {...features[index],geometry:JSON.parse(JSON.stringify(geometry))};
+  const candidate = features.slice();
+  candidate[index] = feature;
+  return {feature,collection:{type:'FeatureCollection',features:candidate}};
+}
+
+export function redrawGeometry(original, points) {
+  if (original?.type !== 'Polygon' || !Array.isArray(original.coordinates)) throw new Error('重画暂只支持单个 Polygon');
+  if (!Array.isArray(points) || points.length < 3) throw new Error('新边界至少需要三个点');
+  const holes = JSON.parse(JSON.stringify(original.coordinates.slice(1)));
+  return {type:'Polygon',coordinates:[[...points,points[0]],...holes]};
+}

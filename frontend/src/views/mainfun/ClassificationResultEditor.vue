@@ -157,14 +157,15 @@
           </div>
           <el-button size="small" :loading="topologyLoading" :disabled="saving || sketching" plain @click="inspectTopology">检查几何</el-button>
           <el-button v-if="!splitSession" size="small" :disabled="saving || sketching || merging || simplifying || selectedDrawIds.length !== 1" plain @click="startSplit">拆分选中图斑</el-button>
+          <el-button v-if="!splitSession" size="small" :disabled="saving || sketching || merging || simplifying || selectedDrawIds.length !== 1" plain @click="startRedraw">重画选中图斑</el-button>
           <div v-if="splitSession" class="feature-selection" data-test="split-session">
-            <strong>{{ splitSession.parts ? '拆分预览' : '绘制切割线' }}</strong>
-            <p v-if="!splitSession.parts">请在地图上依次点击线的各点；绘制时地图暂不可平移，完成后可预览或取消。</p>
-            <p v-else>将生成 {{ splitSession.parts.length }} 个继承原地类的新图斑。原面积 {{ formatTopologyArea(splitSession.originalArea) }} m²，拆分后合计 {{ formatTopologyArea(splitSession.partsArea) }} m²；新增关系或扩大的重叠 {{ splitSession.overlapCount }} 对。新编号关联的重叠可能原已存在。</p>
+            <strong>{{ splitSession.parts ? (splitSession.kind === 'redraw' ? '重画预览' : '拆分预览') : (splitSession.kind === 'redraw' ? '绘制新边界' : '绘制切割线') }}</strong>
+            <p v-if="!splitSession.parts">请在地图上依次点击{{ splitSession.kind === 'redraw' ? '新边界' : '切线' }}的各点；绘制时地图暂不可平移，完成后可预览或取消。{{ splitSession.kind === 'redraw' ? '原有内环会保留，必须位于新边界内。' : '' }}</p>
+            <p v-else>{{ splitSession.kind === 'redraw' ? '保留原图斑编号、地类及内环。' : `将生成 ${splitSession.parts.length} 个继承原地类的新图斑。` }}原面积约 {{ formatTopologyArea(splitSession.originalArea) }} m²，新面积约 {{ formatTopologyArea(splitSession.partsArea) }} m²；相对基准覆盖减少 {{ formatTopologyArea(splitSession.lostArea) }} m²、增加 {{ formatTopologyArea(splitSession.gainedArea) }} m²。新增关系或扩大的重叠 {{ splitSession.overlapCount }} 对。新编号关联的重叠可能原已存在。</p>
             <div class="feature-navigation">
-              <button v-if="!splitSession.parts" type="button" :disabled="splitSession.busy || splitSession.points.length < 2" @click="finishSplitLine">预览拆分</button>
-              <button v-else type="button" :disabled="splitSession.busy" @click="applySplitPreview">确认拆分</button>
-              <button type="button" @click="cancelSplit">取消拆分</button>
+              <button v-if="!splitSession.parts" type="button" :disabled="splitSession.busy || splitSession.points.length < (splitSession.kind === 'redraw' ? 3 : 2)" @click="finishSplitLine">{{ splitSession.kind === 'redraw' ? '预览重画' : '预览拆分' }}</button>
+              <button v-else type="button" :disabled="splitSession.busy" @click="applySplitPreview">{{ splitSession.kind === 'redraw' ? '确认重画' : '确认拆分' }}</button>
+              <button type="button" @click="cancelSplit">{{ splitSession.kind === 'redraw' ? '取消重画' : '取消拆分' }}</button>
             </div>
           </div>
           <div v-if="reviewLoading || reviewActive" class="review-strip" data-test="review-strip">
@@ -349,7 +350,7 @@ import {
   rewriteFeatureCollectionJson,
 } from '@/utils/classificationEditor.mjs';
 import { createEditorHistory } from '@/utils/classificationEditorHistory.mjs';
-import { prepareSplitCandidate } from '@/utils/editorSplit.mjs';
+import { prepareSplitCandidate, prepareRedrawCandidate, redrawGeometry } from '@/utils/editorSplit.mjs';
 import { bindReviewSuspects, neighboringReviewSuspect, pendingReviewSuspects, readReviewContext } from '@/utils/editorReview.mjs';
 import { featureSummary, selectionClass, filterFeatureRows, shortcutAction, survivingSelection, setEditorMode, canApplyMerge, locateCollection, unsavedWork, completedDraftJson, hoveredFeatureId, geometryStamp } from '@/utils/editorFeatureList.mjs';
 import {
@@ -1176,13 +1177,20 @@ export default {
       return Boolean(this.splitSession) || (Boolean(this.draw) && this.draw.getMode() === SKETCH_MODE);
     },
     startSplit() {
+      this.startGeometryReplacement('split');
+    },
+    startRedraw() {
+      this.startGeometryReplacement('redraw');
+    },
+    startGeometryReplacement(kind) {
       if (!this.draw || !this.map || this.saving || this.merging || this.simplifying || this.isSketching() || this.selectedDrawIds.length !== 1) return;
       const feature = this.draw.get(this.selectedDrawIds[0]);
       if (!feature || feature.geometry?.type !== 'Polygon') {
-        this.$message.warning('拆分暂只支持单个 Polygon 图斑。');
+        this.$message.warning('拆分和重画暂只支持单个 Polygon 图斑，多部件图斑请保持原样。');
         return;
       }
       this.splitSession = {
+        kind,
         featureId: feature.id, snapshot: this.currentDrawJson(), revision: this.result.current_revision_no,
         resultId: this.context.resultId, seq: this.reloadSeq, points: [], parts: null, busy: false,
       };
@@ -1193,7 +1201,7 @@ export default {
         this.map.addLayer({id:'split-preview-points', type:'circle', source:'split-preview', filter:['==','$type','Point'], paint:{'circle-radius':4,'circle-color':'#e33120','circle-stroke-color':'#ffffff','circle-stroke-width':1}});
       } catch (error) {
         this.cancelSplit();
-        this.$message.error('无法启动拆分预览，请重试。');
+        this.$message.error('无法启动几何预览，请重试。');
       }
     },
     addSplitPoint(event) {
@@ -1209,7 +1217,10 @@ export default {
       const source = this.map?.getSource('split-preview');
       if (!session || !source) return;
       const features = session.parts ? session.parts.map((part) => ({type:'Feature',properties:{},geometry:part.geometry})) : [];
-      if (session.points.length >= 2) features.push({type:'Feature',properties:{},geometry:{type:'LineString',coordinates:session.points}});
+      if (session.points.length >= 2) {
+        const coordinates = session.kind === 'redraw' && session.points.length >= 3 ? [...session.points,session.points[0]] : session.points;
+        features.push({type:'Feature',properties:{},geometry:{type:'LineString',coordinates}});
+      }
       session.points.forEach((point) => features.push({type:'Feature',properties:{},geometry:{type:'Point',coordinates:point}}));
       source.setData({type:'FeatureCollection',features});
     },
@@ -1222,32 +1233,45 @@ export default {
     },
     async finishSplitLine() {
       const session = this.splitSession;
-      if (!session || session.busy || session.parts || session.points.length < 2) return;
+      if (!session || session.busy || session.parts || session.points.length < (session.kind === 'redraw' ? 3 : 2)) return;
       const owns = () => this.splitSession === session && this.reloadSeq === session.seq && this.context?.resultId === session.resultId;
       const unchanged = () => this.result?.current_revision_no === session.revision && this.currentDrawJson() === session.snapshot;
-      if (!unchanged()) { this.cancelSplit(); this.$message.warning('画布已改变，请重新开始拆分。'); return; }
+      if (!unchanged()) { this.cancelSplit(); this.$message.warning('画布已改变，请重新开始几何编辑。'); return; }
       session.busy = true;
       try {
         const feature = this.draw.get(session.featureId);
-        const result = await splitClassificationGeometry(this.context.projectId, session.resultId, {
-          geometry: feature.geometry, line: {type:'LineString',coordinates:session.points},
-        });
-        if (!owns()) return;
-        if (!unchanged()) { this.cancelSplit(); this.$message.warning('画布已改变，请重新开始拆分。'); return; }
-        if (result.outcome !== 'changed') { this.$message.warning('切割线未将图斑分开，请调整切线。'); return; }
-        const candidate = prepareSplitCandidate(this.draw.getAll(), session.featureId, result.geometries, createClientFeatureId);
+        let candidate, originalArea, partsArea;
+        if (session.kind === 'redraw') {
+          const geometry = redrawGeometry(feature.geometry,session.points);
+          candidate = prepareRedrawCandidate(this.draw.getAll(), session.featureId, geometry);
+          originalArea = featureSummary(feature).area;
+          partsArea = featureSummary(candidate.feature).area;
+          candidate.parts = [candidate.feature];
+        } else {
+          const result = await splitClassificationGeometry(this.context.projectId, session.resultId, {
+            geometry: feature.geometry, line: {type:'LineString',coordinates:session.points},
+          });
+          if (!owns()) return;
+          if (!unchanged()) { this.cancelSplit(); this.$message.warning('画布已改变，请重新开始拆分。'); return; }
+          if (result.outcome !== 'changed') { this.$message.warning('切割线未将图斑分开，请调整切线。'); return; }
+          candidate = prepareSplitCandidate(this.draw.getAll(), session.featureId, result.geometries, createClientFeatureId);
+          originalArea = result.original_area_m2;
+          partsArea = result.areas_m2.reduce((total, area) => total + area, 0);
+        }
         const report = await checkClassificationTopology(this.context.projectId, session.resultId, {
           base_revision_no: session.revision, feature_collection: buildEditableFeatureCollection(candidate.collection),
         });
         if (!owns()) return;
-        if (!unchanged()) { this.cancelSplit(); this.$message.warning('画布已改变，请重新开始拆分。'); return; }
+        if (!unchanged()) { this.cancelSplit(); this.$message.warning('画布已改变，请重新开始几何编辑。'); return; }
         session.parts = candidate.parts;
-        session.originalArea = result.original_area_m2;
-        session.partsArea = result.areas_m2.reduce((total, area) => total + area, 0);
+        session.originalArea = originalArea;
+        session.partsArea = partsArea;
+        session.lostArea = report.coverage.lost_area_m2;
+        session.gainedArea = report.coverage.gained_area_m2;
         session.overlapCount = report.overlaps.filter((row) => ['new','increased','changed'].includes(row.status)).length;
         this.renderSplitOverlay();
       } catch (error) {
-        if (owns()) this.$message.error(error?.details?.code === 'TOPOLOGY_CHECK_INCOMPLETE' ? this.topologyFailureMessage(error) : requestFailureReason(error, '拆分预览失败，请重试。'));
+        if (owns()) this.$message.error(error?.details?.code === 'TOPOLOGY_CHECK_INCOMPLETE' ? this.topologyFailureMessage(error) : requestFailureReason(error, '几何预览失败，请重试。'));
       } finally {
         if (owns()) session.busy = false;
       }
@@ -1256,16 +1280,16 @@ export default {
       const session = this.splitSession;
       if (!session?.parts || session.busy) return;
       if (this.reloadSeq !== session.seq || this.context?.resultId !== session.resultId || this.result?.current_revision_no !== session.revision || this.currentDrawJson() !== session.snapshot) {
-        this.cancelSplit(); this.$message.warning('画布已改变，请重新开始拆分。'); return;
+        this.cancelSplit(); this.$message.warning('画布已改变，请重新开始几何编辑。'); return;
       }
       const ids = [];
       try {
         this.applyCanvasChange(() => {
           this.draw.delete(session.featureId);
-          session.parts.forEach((part) => { const id = createClientFeatureId(); this.draw.add({...part,id}); ids.push(id); });
+          session.parts.forEach((part) => { const id = session.kind === 'redraw' ? session.featureId : createClientFeatureId(); this.draw.add({...part,id}); ids.push(id); });
         });
       } catch (error) {
-        this.$message.error('无法应用拆分结果，原图斑已保留。');
+        this.$message.error('无法应用预览结果，原图斑已保留。');
         return;
       }
       this.validationCoordinator.removed([session.featureId]);
@@ -1273,12 +1297,12 @@ export default {
       this.cancelSplit();
       this.changeDrawMode('simple_select', {featureIds:ids});
       this.setSelectedDrawIds(ids);
-      this.recordMutation('split');
-      this.$message.success('已拆分图斑，可分别选择改类；保存后生成正式修订。');
+      this.recordMutation(session.kind === 'redraw' ? 'redraw' : 'split');
+      this.$message.success(session.kind === 'redraw' ? '已替换图斑边界，保存后生成正式修订。' : '已拆分图斑，可分别选择改类；保存后生成正式修订。');
     },
     // 草稿没有地类、环也不闭合：读整幅画布（保存、导出草稿）之前必须先完成或取消绘制
     warnSketchInProgress() {
-      this.$message.warning(this.splitSession ? '请先确认或取消拆分，再保存或导出。' : '有正在绘制、还没完成的面：按回车或双击完成绘制，按 Esc 取消，然后再保存或导出');
+      this.$message.warning(this.splitSession ? '请先确认或取消几何预览，再保存或导出。' : '有正在绘制、还没完成的面：按回车或双击完成绘制，按 Esc 取消，然后再保存或导出');
     },
     setSelectedDrawIds(drawIds) {
       /* selectedDrawIds 的唯一写入口：同步刷新选中面的地类集合（合并按钮置灰依据） */
