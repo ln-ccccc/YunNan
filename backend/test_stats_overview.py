@@ -6,6 +6,7 @@
 归档项目不入统计、鉴权。
 """
 import json
+import math
 import os
 import sys
 import unittest
@@ -147,12 +148,22 @@ class TestSphericalArea(unittest.TestCase):
             {"type": "MultiPolygon", "coordinates": [[_SQUARE], [other]]},
             {"type": "MultiPolygon", "coordinates": [[_SQUARE, hole1, hole2], [other]]},
         ]
-        for geometry in cases:
+        def rectangle(x0, y0, x1, y1):
+            return 6371008.8 ** 2 * abs(math.radians(x1 - x0) * (math.sin(math.radians(y1)) - math.sin(math.radians(y0))))
+
+        outer = rectangle(100.0, 26.0, 100.01, 26.01)
+        first_hole = rectangle(100.001, 26.001, 100.003, 26.003)
+        second_hole = rectangle(100.006, 26.006, 100.008, 26.008)
+        second_polygon = rectangle(100.02, 26.0, 100.03, 26.01)
+        expected_areas = [outer, outer - first_hole, outer - first_hole - second_hole,
+                          outer + second_polygon, outer - first_hole - second_hole + second_polygon]
+        for geometry, expected in zip(cases, expected_areas):
             with self.subTest(geometry=geometry):
                 fc = {"type": "FeatureCollection", "features": [{"type": "Feature", "properties": {"class_code": 1}, "geometry": geometry}]}
                 detailed = compute_vector_class_areas(fc)["forest"]
                 overview = stats_module._feature_collection_class_areas(json.dumps(fc))["forest"]
                 self.assertAlmostEqual(overview, detailed, places=6)
+                self.assertAlmostEqual(overview, expected, delta=0.001)
 
 
 class TestStatsOverview(StatsOverviewBase):
