@@ -165,7 +165,7 @@
             </div>
             <small v-if="!reviewLoading">面积小于 {{ reviewThreshold }} m² 的图斑，从小到大逐个查看；删除或放大后自动跳过，保存后重新筛查。</small>
           </div>
-          <details v-if="topologyReport" class="feature-list" open data-test="topology-report">
+          <details v-if="topologyReport" class="feature-list topology-report" open data-test="topology-report">
             <summary>几何检查：{{ topologyReport.overlaps.length }} 对重叠</summary>
             <p>{{ topologySummary(topologyReport.overlaps) }}</p>
             <p>覆盖减少 {{ formatTopologyArea(topologyReport.coverage.lost_area_m2) }} m²；增加 {{ formatTopologyArea(topologyReport.coverage.gained_area_m2) }} m²。原有空白不会自动填充。</p>
@@ -2557,6 +2557,7 @@ h1 {
 .review-strip small { display: block; color: var(--text-muted); }
 .feature-selection strong, .feature-row span { overflow-wrap: anywhere; }
 .feature-list summary { cursor: pointer; font-weight: 700; }
+.topology-report[open] { max-height: 240px; overflow-y: auto; }
 .feature-list > input, .feature-list > select { box-sizing: border-box; width: 100%; margin-top: 6px; }
 .feature-navigation { display: flex; gap: 6px; margin: 7px 0; }
 .feature-navigation button { flex: 1; }
