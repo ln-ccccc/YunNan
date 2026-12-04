@@ -20,5 +20,10 @@
     "description": "几何检查超出预算，不能作为无异常结果或进行受检保存",
     "expected_http": 422,
     "expected_code": "TOPOLOGY_CHECK_INCOMPLETE"
+  },
+  "stale_confirmation": {
+    "description": "提交内容与已确认的快照摘要不一致",
+    "expected_http": 422,
+    "expected_code": "TOPOLOGY_CONFIRMATION_STALE"
   }
 }
