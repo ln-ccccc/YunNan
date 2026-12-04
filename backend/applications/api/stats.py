@@ -13,7 +13,6 @@ GET /api/stats/overview：
 import csv
 import json
 import logging
-import math
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -28,6 +27,7 @@ from applications.extensions import db
 from applications.models.project import Project
 from applications.models.classification_result import ClassificationResult
 from applications.project_hub.derived_cache import cache_path, load_cache, result_signature, save_cache
+from applications.project_hub._geometry import geometry_area_m2
 
 stats_api = Blueprint('stats_api', __name__, url_prefix='/api/stats')
 LOGGER = logging.getLogger(__name__)
@@ -46,42 +46,9 @@ DISTURBANCE_CLASSES = {"building", "bareground"}
 # 疑似异常判定：草林净流向裸建像素 / 有效像素总数 ≥ 该比例（计划 §4.3，可调）
 SUSPECT_LOSS_RATIO = 0.10
 
-_EARTH_RADIUS_M = 6371008.8
-
-
 def _spherical_ring_area_m2(rings):
-    """球面鞋带公式（近似等积，无 pyproj 依赖）：外环面积 − 内环面积。"""
-    total = 0.0
-    for ring_index, ring in enumerate(rings):
-        points = [
-            (math.radians(float(p[0])), math.radians(float(p[1])))
-            for p in (ring or [])
-            if isinstance(p, (list, tuple)) and len(p) >= 2
-        ]
-        if len(points) < 3:
-            continue
-        s = 0.0
-        for i in range(len(points)):
-            lon1, lat1 = points[i]
-            lon2, lat2 = points[(i + 1) % len(points)]
-            s += (lon2 - lon1) * (2.0 + math.sin(lat1) + math.sin(lat2))
-        ring_area = abs(s) * _EARTH_RADIUS_M * _EARTH_RADIUS_M / 2.0
-        total += ring_area if ring_index == 0 else -ring_area
-    return max(total, 0.0)
-
-
-def _polygon_area_m2(geometry):
-    gtype = (geometry or {}).get("type")
-    if gtype == "Polygon":
-        coords = geometry.get("coordinates") or []
-        # _spherical_ring_area_m2 接收"环列表"：Polygon 的 coordinates[0] 是外环点列表
-        return _spherical_ring_area_m2([coords[0]] if coords else [])
-    if gtype == "MultiPolygon":
-        return sum(
-            _spherical_ring_area_m2([poly[0]] if poly else [])
-            for poly in (geometry.get("coordinates") or [])
-        )
-    return 0.0
+    """兼容既有调用；统一使用分类成果的球面面积口径。"""
+    return geometry_area_m2({"type": "Polygon", "coordinates": rings})
 
 
 def _latest_results_per_fid_year(project_ids):
@@ -132,12 +99,17 @@ def _latest_results_per_fid_year(project_ids):
 # 项目派生缓存（约定与签名见 applications/project_hub/derived_cache.py）：没变的直接取用，
 # 变了的只重算那几条。面积函数不变；与逐次全量计算相比只有求和次序不同带来的浮点末位差异。
 _AREA_CACHE_FILE = "class_area_by_result.json"
+_AREA_SIGNATURE_VERSION = "geometry-holes-v2"
+
+
+def _area_signature(result):
+    return f"{result_signature(result)}|{_AREA_SIGNATURE_VERSION}"
 # 变化矩阵与像元面积是纯文件读取（生产存储单次 stat 约 8ms），逐矿山并发
 _CHANGE_SCAN_WORKERS = 16
 
 
 def _feature_collection_class_areas(raw):
-    """单个成果的 {类别名: 外环球面面积 m²}，六个类别齐全；类别码不认识的记在空串键下（计入总面积）。"""
+    """单个成果的 {类别名: 扣除内环的球面面积 m²}，未知类别记在空串键下。"""
     area_by_class = {name: 0.0 for name in CLASS_BY_CODE.values()}
     try:
         collection = json.loads(raw or "{}")
@@ -146,7 +118,7 @@ def _feature_collection_class_areas(raw):
     for feature in (collection.get("features") or []) if isinstance(collection, dict) else []:
         code = (feature or {}).get("properties", {}).get("class_code")
         name = CLASS_BY_CODE.get(code, "")
-        area_by_class[name] = area_by_class.get(name, 0.0) + _polygon_area_m2(feature.get("geometry"))
+        area_by_class[name] = area_by_class.get(name, 0.0) + geometry_area_m2(feature.get("geometry"))
     return area_by_class
 
 
@@ -170,7 +142,7 @@ def _class_area_share(results, project_roots=None):
         stale = []
         for result in group:
             entry = memo.get(str(result.id))
-            if entry and entry.get("signature") == result_signature(result):
+            if entry and entry.get("signature") == _area_signature(result):
                 areas[result.id] = entry["area_m2"]
             else:
                 stale.append(result)
@@ -187,7 +159,7 @@ def _class_area_share(results, project_roots=None):
             save_cache(
                 cache_file,
                 {
-                    str(result.id): {"signature": result_signature(result), "area_m2": areas[result.id]}
+                    str(result.id): {"signature": _area_signature(result), "area_m2": areas[result.id]}
                     for result in group
                 },
             )

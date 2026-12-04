@@ -134,6 +134,26 @@ class TestSphericalArea(unittest.TestCase):
         self.assertEqual(_spherical_ring_area_m2([[]]), 0.0)
         self.assertEqual(_spherical_ring_area_m2([]), 0.0)
 
+    def test_overview_matches_vector_stats_for_holes_and_multipolygons(self):
+        from applications.project_hub.classification_stats import compute_vector_class_areas
+
+        hole1 = [[100.001, 26.001], [100.003, 26.001], [100.003, 26.003], [100.001, 26.003], [100.001, 26.001]]
+        hole2 = [[100.006, 26.006], [100.008, 26.006], [100.008, 26.008], [100.006, 26.008], [100.006, 26.006]]
+        other = [[100.02, 26.0], [100.03, 26.0], [100.03, 26.01], [100.02, 26.01], [100.02, 26.0]]
+        cases = [
+            {"type": "Polygon", "coordinates": [_SQUARE]},
+            {"type": "Polygon", "coordinates": [_SQUARE, hole1]},
+            {"type": "Polygon", "coordinates": [_SQUARE, hole1, hole2]},
+            {"type": "MultiPolygon", "coordinates": [[_SQUARE], [other]]},
+            {"type": "MultiPolygon", "coordinates": [[_SQUARE, hole1, hole2], [other]]},
+        ]
+        for geometry in cases:
+            with self.subTest(geometry=geometry):
+                fc = {"type": "FeatureCollection", "features": [{"type": "Feature", "properties": {"class_code": 1}, "geometry": geometry}]}
+                detailed = compute_vector_class_areas(fc)["forest"]
+                overview = stats_module._feature_collection_class_areas(json.dumps(fc))["forest"]
+                self.assertAlmostEqual(overview, detailed, places=6)
+
 
 class TestStatsOverview(StatsOverviewBase):
     def test_empty_database_overview(self):
@@ -230,6 +250,32 @@ class TestAreaMemo(StatsOverviewBase):
         return mock.patch.object(
             stats_module, "_feature_collection_class_areas", wraps=stats_module._feature_collection_class_areas
         )
+
+    def test_old_outer_ring_cache_is_recomputed_for_auto_and_revision(self):
+        hole = [[100.002, 26.002], [100.008, 26.002], [100.008, 26.008], [100.002, 26.008], [100.002, 26.002]]
+        project = self._create_project("带孔缓存")
+        feature = _feature(1, _SQUARE)
+        feature["geometry"]["coordinates"].append(hole)
+        result = self._make_result(project.id, 1, 2024, [feature])
+        db.session.commit()
+        path = self._memo_path(project.id)
+        path.parent.mkdir(parents=True)
+        old_entry = {"signature": derived_cache.result_signature(result), "area_m2": {"forest": 9999999.0}}
+        derived_cache.save_cache(path, {str(result.id): old_entry})
+        with self._count_recomputations() as compute:
+            auto = self._build()["class_area"]
+            self.assertEqual(compute.call_count, 1, "旧外环缓存必须自动失效")
+        from applications.project_hub.classification_stats import compute_vector_class_areas
+        expected = compute_vector_class_areas(result.current_feature_collection_json)["forest"]
+        self.assertAlmostEqual(auto["total_area_m2"], round(expected, 1))
+        feature["properties"]["class_code"] = 2
+        result.current_feature_collection_json = json.dumps({"type": "FeatureCollection", "features": [feature]})
+        result.current_revision_no = 1
+        db.session.commit()
+        revised = self._build()["class_area"]
+        self.assertAlmostEqual(revised["total_area_m2"], auto["total_area_m2"])
+        self.assertEqual(revised["percent"]["forest"], 0.0)
+        self.assertEqual(revised["percent"]["building"], 100.0)
 
     def test_unchanged_results_are_reused_and_only_changed_ones_are_recomputed(self):
         project = self._create_project("面积记忆项目")
