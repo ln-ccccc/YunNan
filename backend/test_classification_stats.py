@@ -93,6 +93,15 @@ class ComputeVectorClassRatioTests(unittest.TestCase):
 
 
 class ComputeRevisionStatsTests(unittest.TestCase):
+    def test_area_keeps_precision_before_display(self):
+        from applications.project_hub._geometry import geometry_area_m2
+
+        geometry = _square(100.0, 26.0)
+        stats = compute_revision_stats({"type": "FeatureCollection", "features": [_feature(5, geometry)]})
+        expected = geometry_area_m2(geometry)
+        self.assertNotEqual(expected, round(expected, 2), "样例须能检出过早舍入")
+        self.assertEqual(stats["area_m2"]["water"], expected)
+
     def test_empty_collection_is_explicit_zero_not_a_fallback(self):
         # 人工删光图斑是真实状态：占比全 0，不能回落成推理值或别的年份的值
         stats = compute_revision_stats({"type": "FeatureCollection", "features": []})
@@ -143,6 +152,7 @@ class RevisionStatsSidecarTests(unittest.TestCase):
         self.assertEqual((stored["result_id"], stored["revision_no"]), (55, 3))
         self.assertEqual(stored["feature_count"], 2)
         self.assertAlmostEqual(stored["percent"]["building"], 100.0, places=1)
+        self.assertEqual(stored["area_m2"], compute_revision_stats(self._fc(2))["area_m2"])
         self.assertFalse(list(path.parent.glob("*.tmp")), "临时文件不得残留")
 
     def test_is_addressed_by_result_and_revision(self):

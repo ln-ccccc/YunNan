@@ -172,7 +172,7 @@ def compute_revision_stats(feature_collection, roi_geometry=None):
             if total > 0
             else {name: 0.0 for name in CLASS_NAMES}
         ),
-        "area_m2": {name: round(value, 2) for name, value in areas.items()},
+        "area_m2": areas,
         "feature_count": len(features),
     }
     if roi_geometry is not None:
