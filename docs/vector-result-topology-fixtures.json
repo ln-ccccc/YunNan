@@ -3,7 +3,8 @@
     "description": "基准和候选几何有效，异类新增重叠有稳定编号",
     "expected_http": 200,
     "expected_complete": true,
-    "expected_overlap_status": "new"
+    "expected_overlap_status": "new",
+    "expected_new_feature_ids": ["client-new"]
   },
   "empty": {
     "description": "基准及候选均为空，覆盖增减为零",

@@ -160,6 +160,7 @@ def compare_feature_collections(base, candidate, roi_geometry=None, *, max_pair_
         info = {item['id']:item for item in pair}
         rows.append({
             'feature_ids':list(key),
+            'new_feature_ids':[x for x in key if x not in old_indexes],
             'base_feature_indices':[old_indexes.get(x) for x in key],
             'candidate_feature_indices':[new_indexes.get(x) for x in key],
             'class_codes':[info[x]['class_code'] for x in key],

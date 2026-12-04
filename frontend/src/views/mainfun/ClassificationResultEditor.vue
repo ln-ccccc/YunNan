@@ -160,7 +160,7 @@
           <div v-if="splitSession" class="feature-selection" data-test="split-session">
             <strong>{{ splitSession.parts ? '拆分预览' : '绘制切割线' }}</strong>
             <p v-if="!splitSession.parts">请在地图上依次点击线的各点；绘制时地图暂不可平移，完成后可预览或取消。</p>
-            <p v-else>将生成 {{ splitSession.parts.length }} 个继承原地类的新图斑。原面积 {{ formatTopologyArea(splitSession.originalArea) }} m²，拆分后合计 {{ formatTopologyArea(splitSession.partsArea) }} m²；新增或扩大的重叠 {{ splitSession.overlapCount }} 对。</p>
+            <p v-else>将生成 {{ splitSession.parts.length }} 个继承原地类的新图斑。原面积 {{ formatTopologyArea(splitSession.originalArea) }} m²，拆分后合计 {{ formatTopologyArea(splitSession.partsArea) }} m²；新增关系或扩大的重叠 {{ splitSession.overlapCount }} 对。新编号关联的重叠可能原已存在。</p>
             <div class="feature-navigation">
               <button v-if="!splitSession.parts" type="button" :disabled="splitSession.busy || splitSession.points.length < 2" @click="finishSplitLine">预览拆分</button>
               <button v-else type="button" :disabled="splitSession.busy" @click="applySplitPreview">确认拆分</button>
@@ -186,7 +186,7 @@
             </div>
             <div v-for="(item, i) in topologyReport.overlaps.slice(topologyPage * 50, (topologyPage + 1) * 50)" :key="i">
               <button type="button" class="feature-row" :disabled="sketching" @click="locateTopology(item)">
-                <span>{{ topologyStatus(item.status) }} · {{ item.relation === 'same_class' ? '同地类' : '不同地类' }}</span>
+                <span>{{ item.status === 'new' && item.new_feature_ids?.length ? '新编号关联' : topologyStatus(item.status) }} · {{ item.relation === 'same_class' ? '同地类' : '不同地类' }}</span>
                 <small>{{ item.feature_ids.join(' / ') }} · {{ item.class_codes.map(className).join(' / ') }} · 当前 {{ formatTopologyArea(item.area_m2) }} m²</small>
                 <small>新增 {{ formatTopologyArea(item.added_area_m2) }} m² · 减少 {{ formatTopologyArea(item.removed_area_m2) }} m²</small>
               </button>
@@ -1332,7 +1332,7 @@ export default {
       return value > 0 && value < 0.01 ? '<0.01' : value.toFixed(2);
     },
     topologyStatus(status) {
-      return ({new:'新增', increased:'增加', changed:'位置改变', unchanged:'已有', reduced:'减少', removed:'消除'})[status] || status;
+      return ({new:'新关系', increased:'增加', changed:'位置改变', unchanged:'已有', reduced:'减少', removed:'消除'})[status] || status;
     },
     topologySummary(items) {
       const statuses = ['new', 'increased', 'changed', 'unchanged', 'reduced', 'removed'];
@@ -2204,7 +2204,7 @@ export default {
         const lostArea = Number(checked.coverage.lost_area_m2 || 0);
         if (newOverlaps.length || lostArea > 0) {
           const confirmed = await this.$confirm(
-            `发现 ${newOverlaps.length} 对新增或扩大的重叠，覆盖减少 ${this.formatTopologyArea(lostArea)} m²。可先查看几何检查结果并处理；是否继续保存？`,
+            `发现 ${newOverlaps.length} 对新关系或扩大的重叠，覆盖减少 ${this.formatTopologyArea(lostArea)} m²。新图斑编号关联的重叠可能原已存在。可先查看几何检查结果并处理；是否继续保存？`,
             '几何变化确认',
             { confirmButtonText:'继续保存', cancelButtonText:'返回处理', type:'warning' },
           ).then(() => true, () => false);

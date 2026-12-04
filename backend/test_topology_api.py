@@ -41,6 +41,7 @@ class TestTopologyAPI(unittest.TestCase):
         data=response.get_json()['data']
         self.assertTrue(data['complete'])
         self.assertEqual(data['overlaps'][0]['status'],FIXTURES['success']['expected_overlap_status'])
+        self.assertEqual(data['overlaps'][0]['new_feature_ids'],FIXTURES['success']['expected_new_feature_ids'])
         self.assertEqual(data['overlaps'][0]['relation'],'different_class')
         self.assertEqual(self._revision_state(),before)
 

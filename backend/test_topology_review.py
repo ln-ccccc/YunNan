@@ -107,6 +107,15 @@ class TopologyReviewTests(unittest.TestCase):
         self.assertEqual(report['errors'][0]['code'], 'BASE_MISSING_ID')
         self.assertEqual(report['overlaps'], [])
 
+    def test_new_pair_reports_which_feature_ids_are_not_in_baseline(self):
+        old_b = feature('b',1,rectangle(100.0005,26,100.0015,26.001))
+        new_b = feature('client-b',1,rectangle(100.0005,26,100.0015,26.001))
+        report = compare_feature_collections(fc(self.a, old_b), fc(self.a, new_b))
+        new_row = next(row for row in report['overlaps'] if row['status'] == 'new')
+        removed_row = next(row for row in report['overlaps'] if row['status'] == 'removed')
+        self.assertEqual(new_row['new_feature_ids'], ['client-b'])
+        self.assertEqual(removed_row['new_feature_ids'], [])
+
     def test_generated_candidate_identity_cannot_collide_with_baseline_id(self):
         old = feature('candidate-index-1',1,rectangle(100.0005,26,100.0015,26.001))
         new = copy.deepcopy(old)
