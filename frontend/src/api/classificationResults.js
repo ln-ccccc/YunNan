@@ -114,6 +114,11 @@ export async function checkClassificationTopology(projectId, resultId, payload) 
   return response.data.data;
 }
 
+export async function splitClassificationGeometry(projectId, resultId, payload) {
+  const response = await classificationClient.post(resultUrl(projectId, resultId, '/geometry/split'), payload, { timeout: 60000 });
+  return response.data.data;
+}
+
 export async function saveCheckedClassificationRevision(projectId, resultId, payload) {
   const response = await classificationClient.post(resultUrl(projectId, resultId, '/revisions/checked'), payload);
   return response.data.data;

@@ -178,7 +178,7 @@ test('saveDrawing detects edits made while the save request is in flight', () =>
 test('class change entry is frozen while saving and generation increments on mutation', () => {
   assert.match(
     source,
-    /:disabled="saving"\s*\n\s*@click="selectClass/,
+    /:disabled="saving \|\| sketching"\s*\n\s*@click="selectClass/,
     '改类按钮必须在保存期间禁用',
   );
 
@@ -441,7 +441,7 @@ test('focus bounds fall back from features to ROI to manifest (E1)', () => {
 test('discarding all edits asks for confirmation first (E2-a)', () => {
   assert.match(
     source,
-    /<el-button :disabled="!isDirty \|\| saving" plain @click="discardAllEdits">放弃全部修改<\/el-button>/,
+    /<el-button :disabled="!isDirty \|\| saving \|\| sketching" plain @click="discardAllEdits">放弃全部修改<\/el-button>/,
     '按钮的禁用条件不变，点击改为走确认流程',
   );
   assert.doesNotMatch(source, /@click="resetDrawing"/, '不得再直接绑定 resetDrawing');
@@ -462,7 +462,7 @@ test('merge button is disabled for mixed-class selections (E2-b)', () => {
   // 2026-11-24 起合并是网络请求：在途期间按钮转圈并禁用
   assert.match(
     source,
-    /<el-button\s*:loading="merging"\s*:disabled="selectedDrawIds\.length < 2 \|\| mixedClassSelection \|\| saving \|\| merging"\s*:title="mixedClassSelection \? '仅支持合并同地类的面' : '[^']*'"\s*plain\s*@click="mergeSelectedFeatures"\s*>\s*合并选中\s*<\/el-button>/,
+    /<el-button\s*:loading="merging"\s*:disabled="selectedDrawIds\.length < 2 \|\| mixedClassSelection \|\| saving \|\| merging \|\| sketching"\s*:title="mixedClassSelection \? '仅支持合并同地类的面' : '[^']*'"\s*plain\s*@click="mergeSelectedFeatures"\s*>\s*合并选中\s*<\/el-button>/,
   );
   assert.match(source, /mixedClassSelection\(\) \{\s*return this\.selectedClassCodes\.length > 1;/);
   // selectedDrawIds 只有一个写入口，写入口同步刷新地类集合（不会出现过期地类）
@@ -613,7 +613,7 @@ test('a sketch in progress never meets whole-canvas operations (2026-11-24)', ()
   const undo = withoutComments(sliceBetween('undoLastEdit() {', 'redoLastEdit() {'));
   assert.match(
     undo,
-    /if \(!this\.draw\) return;\s*if \(this\.draw\.getMode\(\) === SKETCH_MODE\) \{\s*this\.draw\.trash\(\);\s*return;\s*\}\s*if \(!this\.history\?\.canUndo\) return;[\s\S]*this\.replaceCanvas\(JSON\.parse\(previous\)\);/,
+    /if \(!this\.draw\) return;[\s\S]*if \(this\.draw\.getMode\(\) === SKETCH_MODE\) \{\s*this\.draw\.trash\(\);\s*return;\s*\}\s*if \(!this\.history\?\.canUndo\) return;[\s\S]*this\.replaceCanvas\(JSON\.parse\(previous\)\);/,
     '绘制中的撤销不得走到 draw.set',
   );
   const redo = withoutComments(sliceBetween('redoLastEdit() {', 'handleKeydown(event) {'));
@@ -634,7 +634,7 @@ test('a sketch in progress never meets whole-canvas operations (2026-11-24)', ()
   assert.match(warning, /回车或双击完成绘制，按 Esc 取消/, '拦截提示要说清怎么完成、怎么取消');
   assert.match(
     sliceBetween('isSketching() {', 'warnSketchInProgress() {'),
-    /return Boolean\(this\.draw\) && this\.draw\.getMode\(\) === SKETCH_MODE;/,
+    /return Boolean\(this\.splitSession\) \|\| \(Boolean\(this\.draw\) && this\.draw\.getMode\(\) === SKETCH_MODE\);/,
     '绘制中的判定以库的当前模式为准',
   );
 
@@ -902,7 +902,7 @@ test('a failed merge or simplify leaves the canvas and the undo stack exactly as
     assert.doesNotMatch(code.slice(0, apply), /this\.draw\.(add|delete|set)\(/, `${method}：请求返回并过守卫之前不得动画布`);
     assert.match(code, /this\.unchangedLiveFeature\(/, `${method}：套用结果前必须确认那个面没被改过`);
     assert.ok(code.indexOf('this.recordMutation(') > add, `${method}：真的改了画布才记历史`);
-    assert.match(source, new RegExp(String.raw`:loading="${flag}"\s*:disabled="[^"]*\|\| ${flag}"`), `${method}：请求期间按钮转圈并禁用`);
+    assert.match(source, new RegExp(String.raw`:loading="${flag}"\s*:disabled="[^"]*\|\| ${flag}\b[^"]*"`), `${method}：请求期间按钮转圈并禁用`);
   }
   // applyCanvasChange：全程不发 draw 事件；抛错就把画布恢复成改动前的样子，再把错误抛出去
   const apply = withoutComments(sliceBetween('applyCanvasChange(mutate) {', 'async mergeSelectedFeatures() {'));

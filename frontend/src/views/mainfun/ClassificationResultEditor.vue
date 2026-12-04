@@ -104,11 +104,11 @@
           <el-button :disabled="sketching || !featureRows.length" plain @click="locateDrawFeatures(false)">定位全部图斑</el-button>
           <el-button :disabled="sketching || !selectedDrawIds.length" plain @click="locateDrawFeatures(true)">定位选中图斑</el-button>
           <el-button :disabled="(!canUndo && !sketching) || saving" plain title="Ctrl+Z" @click="undoLastEdit">撤销</el-button>
-          <el-button :disabled="!canRedo || saving" plain title="Ctrl+Y" @click="redoLastEdit">重做</el-button>
-          <el-button :disabled="!isDirty || saving" plain @click="discardAllEdits">放弃全部修改</el-button>
+          <el-button :disabled="!canRedo || saving || sketching" plain title="Ctrl+Y" @click="redoLastEdit">重做</el-button>
+          <el-button :disabled="!isDirty || saving || sketching" plain @click="discardAllEdits">放弃全部修改</el-button>
           <el-button
             :loading="merging"
-            :disabled="selectedDrawIds.length < 2 || mixedClassSelection || saving || merging"
+            :disabled="selectedDrawIds.length < 2 || mixedClassSelection || saving || merging || sketching"
             :title="mixedClassSelection ? '仅支持合并同地类的面' : '合并同地类的相邻选中面'"
             plain
             @click="mergeSelectedFeatures"
@@ -117,7 +117,7 @@
           </el-button>
           <el-button
             :loading="simplifying"
-            :disabled="!selectedDrawIds.length || saving || simplifying"
+            :disabled="!selectedDrawIds.length || saving || simplifying || sketching"
             plain
             title="按影像分辨率与图斑大小轻度简化选中面边缘（偏离不超过 1 个像元，面积变化不超过 3%）"
             @click="simplifySelectedFeatures"
@@ -156,6 +156,17 @@
             <button class="panel-toggle" type="button" title="收起，给地图腾出宽度" @click="togglePanel('class')">收起</button>
           </div>
           <el-button size="small" :loading="topologyLoading" :disabled="saving || sketching" plain @click="inspectTopology">检查几何</el-button>
+          <el-button v-if="!splitSession" size="small" :disabled="saving || sketching || merging || simplifying || selectedDrawIds.length !== 1" plain @click="startSplit">拆分选中图斑</el-button>
+          <div v-if="splitSession" class="feature-selection" data-test="split-session">
+            <strong>{{ splitSession.parts ? '拆分预览' : '绘制切割线' }}</strong>
+            <p v-if="!splitSession.parts">请在地图上依次点击线的各点；绘制时地图暂不可平移，完成后可预览或取消。</p>
+            <p v-else>将生成 {{ splitSession.parts.length }} 个继承原地类的新图斑。原面积 {{ formatTopologyArea(splitSession.originalArea) }} m²，拆分后合计 {{ formatTopologyArea(splitSession.partsArea) }} m²；新增或扩大的重叠 {{ splitSession.overlapCount }} 对。</p>
+            <div class="feature-navigation">
+              <button v-if="!splitSession.parts" type="button" :disabled="splitSession.busy || splitSession.points.length < 2" @click="finishSplitLine">预览拆分</button>
+              <button v-else type="button" :disabled="splitSession.busy" @click="applySplitPreview">确认拆分</button>
+              <button type="button" @click="cancelSplit">取消拆分</button>
+            </div>
+          </div>
           <div v-if="reviewLoading || reviewActive" class="review-strip" data-test="review-strip">
             <strong>复核线索</strong>
             <span>{{ reviewLoading ? '读取中…' : reviewPositionLabel }}</span>
@@ -196,7 +207,7 @@
             class="class-option"
             :class="{ active: displayedClassCode === definition.class_code }"
             type="button"
-            :disabled="saving"
+            :disabled="saving || sketching"
             @click="selectClass(definition.class_code)"
           >
             <span class="class-swatch" :style="{ backgroundColor: classColor(definition) }" />
@@ -242,6 +253,7 @@
 
         <div class="map-card">
           <div ref="mapContainer" class="classification-map" />
+          <div v-if="splitSession" class="split-drawing-overlay" :class="{ preview: splitSession.parts }" @click.stop.prevent="addSplitPoint" />
           <div v-if="!hasBasemap" class="map-notice">
             当前项目没有可用底图，仍可编辑已有矢量；建议在 Miner 项目工作台先完成离线底图切片并启用。
           </div>
@@ -302,6 +314,7 @@ import {
   getClassificationRevisions,
   getClassificationSourceImagery,
   checkClassificationTopology,
+  splitClassificationGeometry,
   saveCheckedClassificationRevision,
   simplifyClassificationGeometries,
   unionClassificationGeometries,
@@ -336,6 +349,7 @@ import {
   rewriteFeatureCollectionJson,
 } from '@/utils/classificationEditor.mjs';
 import { createEditorHistory } from '@/utils/classificationEditorHistory.mjs';
+import { prepareSplitCandidate } from '@/utils/editorSplit.mjs';
 import { bindReviewSuspects, neighboringReviewSuspect, pendingReviewSuspects, readReviewContext } from '@/utils/editorReview.mjs';
 import { featureSummary, selectionClass, filterFeatureRows, shortcutAction, survivingSelection, setEditorMode, canApplyMerge, locateCollection, unsavedWork, completedDraftJson, hoveredFeatureId, geometryStamp } from '@/utils/editorFeatureList.mjs';
 import {
@@ -497,6 +511,7 @@ export default {
       topologyReport: null,
       topologySnapshot: null,
       topologyPage: 0,
+      splitSession: null,
       exporting: false,
       // 合并 / 简化是网络请求（2026-11-24）：在途期间按钮禁用并阻止重入
       merging: false,
@@ -598,7 +613,7 @@ export default {
     },
     // 绘制进行中（响应式，供模板用；判定口径同 isSketching）
     sketching() {
-      return this.drawMode === SKETCH_MODE;
+      return this.drawMode === SKETCH_MODE || Boolean(this.splitSession);
     },
     // 工具区里那一句校验状态：文案、色调（校验中 / 未通过 / 未确认）与悬停说明
     validationNotice() {
@@ -1090,6 +1105,7 @@ export default {
       this.panelsHidden[name] = !this.panelsHidden[name];
     },
     destroyMap() {
+      this.splitSession = null;
       // 待校验的 draw id 随画布一起作废，逐面的校验状态清空：切换成果或卸载后，
       // 旧成果的"超出 ROI"提示不得弹到新成果上（在途的响应回来时指纹对不上，自然判为过期）
       if (this.validationScheduler) this.validationScheduler.cancel();
@@ -1157,11 +1173,112 @@ export default {
     },
     // 是否有画到一半的草稿（绘制模式进行中）
     isSketching() {
-      return Boolean(this.draw) && this.draw.getMode() === SKETCH_MODE;
+      return Boolean(this.splitSession) || (Boolean(this.draw) && this.draw.getMode() === SKETCH_MODE);
+    },
+    startSplit() {
+      if (!this.draw || !this.map || this.saving || this.merging || this.simplifying || this.isSketching() || this.selectedDrawIds.length !== 1) return;
+      const feature = this.draw.get(this.selectedDrawIds[0]);
+      if (!feature || feature.geometry?.type !== 'Polygon') {
+        this.$message.warning('拆分暂只支持单个 Polygon 图斑。');
+        return;
+      }
+      this.splitSession = {
+        featureId: feature.id, snapshot: this.currentDrawJson(), revision: this.result.current_revision_no,
+        resultId: this.context.resultId, seq: this.reloadSeq, points: [], parts: null, busy: false,
+      };
+      try {
+        this.map.addSource('split-preview', {type:'geojson', data:emptyFeatureCollection()});
+        this.map.addLayer({id:'split-preview-fill', type:'fill', source:'split-preview', filter:['==','$type','Polygon'], paint:{'fill-color':'#e96f16','fill-opacity':0.3}});
+        this.map.addLayer({id:'split-preview-line', type:'line', source:'split-preview', paint:{'line-color':'#e33120','line-width':3}});
+        this.map.addLayer({id:'split-preview-points', type:'circle', source:'split-preview', filter:['==','$type','Point'], paint:{'circle-radius':4,'circle-color':'#e33120','circle-stroke-color':'#ffffff','circle-stroke-width':1}});
+      } catch (error) {
+        this.cancelSplit();
+        this.$message.error('无法启动拆分预览，请重试。');
+      }
+    },
+    addSplitPoint(event) {
+      const session = this.splitSession;
+      if (!session || session.busy || session.parts || !this.map) return;
+      const rect = event.currentTarget.getBoundingClientRect();
+      const coordinate = this.map.unproject([event.clientX - rect.left, event.clientY - rect.top]);
+      session.points.push([coordinate.lng, coordinate.lat]);
+      this.renderSplitOverlay();
+    },
+    renderSplitOverlay() {
+      const session = this.splitSession;
+      const source = this.map?.getSource('split-preview');
+      if (!session || !source) return;
+      const features = session.parts ? session.parts.map((part) => ({type:'Feature',properties:{},geometry:part.geometry})) : [];
+      if (session.points.length >= 2) features.push({type:'Feature',properties:{},geometry:{type:'LineString',coordinates:session.points}});
+      session.points.forEach((point) => features.push({type:'Feature',properties:{},geometry:{type:'Point',coordinates:point}}));
+      source.setData({type:'FeatureCollection',features});
+    },
+    cancelSplit() {
+      if (this.map) {
+        ['split-preview-points','split-preview-line','split-preview-fill'].forEach((id) => { if (this.map.getLayer(id)) this.map.removeLayer(id); });
+        if (this.map.getSource('split-preview')) this.map.removeSource('split-preview');
+      }
+      this.splitSession = null;
+    },
+    async finishSplitLine() {
+      const session = this.splitSession;
+      if (!session || session.busy || session.parts || session.points.length < 2) return;
+      const owns = () => this.splitSession === session && this.reloadSeq === session.seq && this.context?.resultId === session.resultId;
+      const unchanged = () => this.result?.current_revision_no === session.revision && this.currentDrawJson() === session.snapshot;
+      if (!unchanged()) { this.cancelSplit(); this.$message.warning('画布已改变，请重新开始拆分。'); return; }
+      session.busy = true;
+      try {
+        const feature = this.draw.get(session.featureId);
+        const result = await splitClassificationGeometry(this.context.projectId, session.resultId, {
+          geometry: feature.geometry, line: {type:'LineString',coordinates:session.points},
+        });
+        if (!owns()) return;
+        if (!unchanged()) { this.cancelSplit(); this.$message.warning('画布已改变，请重新开始拆分。'); return; }
+        if (result.outcome !== 'changed') { this.$message.warning('切割线未将图斑分开，请调整切线。'); return; }
+        const candidate = prepareSplitCandidate(this.draw.getAll(), session.featureId, result.geometries, createClientFeatureId);
+        const report = await checkClassificationTopology(this.context.projectId, session.resultId, {
+          base_revision_no: session.revision, feature_collection: buildEditableFeatureCollection(candidate.collection),
+        });
+        if (!owns()) return;
+        if (!unchanged()) { this.cancelSplit(); this.$message.warning('画布已改变，请重新开始拆分。'); return; }
+        session.parts = candidate.parts;
+        session.originalArea = result.original_area_m2;
+        session.partsArea = result.areas_m2.reduce((total, area) => total + area, 0);
+        session.overlapCount = report.overlaps.filter((row) => ['new','increased','changed'].includes(row.status)).length;
+        this.renderSplitOverlay();
+      } catch (error) {
+        if (owns()) this.$message.error(error?.details?.code === 'TOPOLOGY_CHECK_INCOMPLETE' ? this.topologyFailureMessage(error) : requestFailureReason(error, '拆分预览失败，请重试。'));
+      } finally {
+        if (owns()) session.busy = false;
+      }
+    },
+    applySplitPreview() {
+      const session = this.splitSession;
+      if (!session?.parts || session.busy) return;
+      if (this.reloadSeq !== session.seq || this.context?.resultId !== session.resultId || this.result?.current_revision_no !== session.revision || this.currentDrawJson() !== session.snapshot) {
+        this.cancelSplit(); this.$message.warning('画布已改变，请重新开始拆分。'); return;
+      }
+      const ids = [];
+      try {
+        this.applyCanvasChange(() => {
+          this.draw.delete(session.featureId);
+          session.parts.forEach((part) => { const id = createClientFeatureId(); this.draw.add({...part,id}); ids.push(id); });
+        });
+      } catch (error) {
+        this.$message.error('无法应用拆分结果，原图斑已保留。');
+        return;
+      }
+      this.validationCoordinator.removed([session.featureId]);
+      this.validationCoordinator.backendValidated(ids);
+      this.cancelSplit();
+      this.changeDrawMode('simple_select', {featureIds:ids});
+      this.setSelectedDrawIds(ids);
+      this.recordMutation('split');
+      this.$message.success('已拆分图斑，可分别选择改类；保存后生成正式修订。');
     },
     // 草稿没有地类、环也不闭合：读整幅画布（保存、导出草稿）之前必须先完成或取消绘制
     warnSketchInProgress() {
-      this.$message.warning('有正在绘制、还没完成的面：按回车或双击完成绘制，按 Esc 取消，然后再保存或导出');
+      this.$message.warning(this.splitSession ? '请先确认或取消拆分，再保存或导出。' : '有正在绘制、还没完成的面：按回车或双击完成绘制，按 Esc 取消，然后再保存或导出');
     },
     setSelectedDrawIds(drawIds) {
       /* selectedDrawIds 的唯一写入口：同步刷新选中面的地类集合（合并按钮置灰依据） */
@@ -1423,6 +1540,7 @@ export default {
     // 无提示丢弃全部编辑。脏检查与按钮禁用条件不变，取消则不动。
     async discardAllEdits() {
       if (!this.isDirty || !this.draw) return;
+      if (this.splitSession) return;
       const seq = this.reloadSeq;
       const confirmed = await this.$confirm(
         '将丢弃当前全部未保存的编辑（撤销栈也会一并清空），此操作无法恢复。',
@@ -1635,6 +1753,12 @@ export default {
     },
     undoLastEdit() {
       if (!this.draw) return;
+      if (this.splitSession) {
+        if (this.splitSession.busy) return;
+        if (this.splitSession.parts || !this.splitSession.points.length) this.cancelSplit();
+        else { this.splitSession.points.pop(); this.renderSplitOverlay(); }
+        return;
+      }
       // 绘制进行中：撤销 = 退回刚放置的顶点（GIS 惯例），草稿已空则退出绘制。
       // 这里绝不能 draw.set()：草稿会被删出库而绘制模式仍在引用它（见 resetDrawing）
       if (this.draw.getMode() === SKETCH_MODE) {
@@ -1648,6 +1772,7 @@ export default {
       this.syncHistoryState();
     },
     redoLastEdit() {
+      if (this.splitSession) return;
       // 绘制进行中重做没有意义，也不能 draw.set()（同撤销）
       if (!this.draw || this.draw.getMode() === SKETCH_MODE || !this.history?.canRedo) return;
       const next = this.history.redo(this.currentDrawJson());
@@ -1697,6 +1822,7 @@ export default {
       // 此时改类会被响应覆盖（2026-10-31 审计 P1）；绘制类手势无法干净冻结，
       // 由 saveDrawing 的代次+提交快照双比对兜底保留
       if (this.saving) return;
+      if (this.splitSession) return;
       if (!this.draw || !this.selectedDrawIds.length) {
         this.activeClassCode = classCode;
         return;
@@ -1848,6 +1974,7 @@ export default {
     // 前端不再做结构 / 有效性判定
     async mergeSelectedFeatures() {
       if (!this.draw || this.selectedDrawIds.length < 2 || this.merging) return;
+      if (this.splitSession) return;
       const selected = this.selectedDrawIds
         .map((id) => {
           try {
@@ -1931,6 +2058,7 @@ export default {
     // 容差由后端按影像像元与图斑面积决定
     async simplifySelectedFeatures() {
       if (!this.draw || !this.selectedDrawIds.length || this.simplifying) return;
+      if (this.splitSession) return;
       const selected = this.selectedDrawIds
         .map((id) => {
           try {
@@ -2680,6 +2808,8 @@ h1 {
   height: 100%;
   min-height: 320px;
 }
+.split-drawing-overlay { position: absolute; inset: 0; z-index: 4; cursor: crosshair; }
+.split-drawing-overlay.preview { cursor: default; }
 
 /* 纯文字提示，没有可点内容：不拦截鼠标。否则被它盖住的那块地图上点击画不出顶点、
    选不中图斑，且没有任何反馈（2026-11-24 真实浏览器回归抓到；没有底图的项目一直显示它） */

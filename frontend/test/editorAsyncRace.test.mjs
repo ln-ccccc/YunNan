@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { buildEditableFeatureCollection, buildAssignedFeatureIdMap, rewriteFeatureCollectionJson, SKETCH_MODE } from '../src/utils/classificationEditor.mjs';
 import { createEditorHistory } from '../src/utils/classificationEditorHistory.mjs';
 import { geometryKeysOf } from '../src/utils/classificationEditorValidation.mjs';
+import { prepareSplitCandidate } from '../src/utils/editorSplit.mjs';
 
 const require = createRequire(import.meta.url);
 const { parse: parseSfc } = require('@vue/compiler-sfc');
@@ -19,7 +20,7 @@ for (const node of ast.program.body.toReversed()) {
   if (node.type === 'ExportDefaultDeclaration') code = code.slice(0, node.start) + 'globalThis.component = ' + code.slice(node.declaration.start);
 }
 function componentWith(globals) {
-  const context = { ...globals, buildEditableFeatureCollection, buildAssignedFeatureIdMap, rewriteFeatureCollectionJson, geometryKeysOf, SKETCH_MODE };
+  const context = { ...globals, buildEditableFeatureCollection, buildAssignedFeatureIdMap, rewriteFeatureCollectionJson, geometryKeysOf, prepareSplitCandidate, SKETCH_MODE };
   vm.runInNewContext(code, context);
   return context.component.methods;
 }
@@ -181,6 +182,55 @@ test('检查不完整时显示基准图斑和可操作原因', () => {
   assert.ok(message.includes('基准第 3 个图斑'));
   assert.ok(message.includes('缺少稳定编号'));
   assert.ok(message.includes('管理员'));
+});
+
+test('拆分预览期间画布改变，不能应用旧的拆分结果', async () => {
+  const response = deferred();
+  let checks = 0;
+  const methods = componentWith({
+    splitClassificationGeometry:()=>response.promise,
+    checkClassificationTopology:async()=>{checks += 1;},
+  });
+  let current = collection([feature('d1','old-1')]);
+  const initial = JSON.stringify(current);
+  const session = {featureId:'d1', snapshot:initial, revision:0, resultId:2, seq:1, points:[[100,25],[101,26]],parts:null,busy:false};
+  const messages = [];
+  const ctx = {
+    splitSession:session, context:{projectId:1,resultId:2}, result:{current_revision_no:0}, reloadSeq:1,
+    draw:{get:()=>current.features[0], getAll:()=>structuredClone(current)}, currentDrawJson:methods.currentDrawJson,
+    cancelSplit(){this.splitSession=null;}, $message:{warning:(m)=>messages.push(m),error:(m)=>messages.push(m)},
+  };
+  const pending = methods.finishSplitLine.call(ctx);
+  current = collection([feature('d1','old-1',2)]);
+  response.resolve({outcome:'changed',geometries:[polygon,polygon]});
+  await pending;
+  assert.equal(checks,0);
+  assert.equal(ctx.splitSession,null);
+  assert.ok(messages.some((m)=>m.includes('画布已改变')));
+});
+
+test('拆分预览取消后迟到的服务端响应不能修改画布', async () => {
+  const response = deferred();
+  const methods = componentWith({splitClassificationGeometry:()=>response.promise});
+  const current=collection([feature('d1','old-1')]);
+  const session={featureId:'d1',snapshot:JSON.stringify(current),revision:0,resultId:2,seq:1,points:[[100,25],[101,26]],parts:null,busy:false};
+  const ctx={splitSession:session,context:{projectId:1,resultId:2},result:{current_revision_no:0},reloadSeq:1,
+    draw:{get:()=>current.features[0],getAll:()=>structuredClone(current)},currentDrawJson:methods.currentDrawJson,
+    $message:{warning(){},error(){}}};
+  const pending=methods.finishSplitLine.call(ctx);
+  ctx.splitSession=null;
+  response.resolve({outcome:'changed',geometries:[polygon,polygon]});
+  await pending;
+  assert.equal(ctx.splitSession,null);
+  assert.equal(current.features.length,1);
+});
+
+test('切线预览请求在途时撤销不能改变已提交的切线', () => {
+  const methods = componentWith({});
+  const session = {busy:true,parts:null,points:[[100,25],[101,26]]};
+  const ctx = {draw:{},splitSession:session,renderSplitOverlay(){throw Error('不得改动预览');},cancelSplit(){throw Error('不得取消');}};
+  methods.undoLastEdit.call(ctx);
+  assert.equal(session.points.length,2);
 });
 
 test('恢复草稿弹窗等待时开始绘制，不能覆盖临时画布', async () => {
