@@ -60,6 +60,33 @@ class TestReviewMatrixChunkedEquivalence(unittest.TestCase):
         np.testing.assert_array_equal(actual, expected)
         return actual, expected_valid
 
+    def test_clean_hole_no_change_and_single_pixel_change(self):
+        """独立的逐像元中心判定；孔及两期共同空白不应计入。"""
+        from shapely.geometry import Point, shape as geometry_shape
+
+        transform = Affine(1, 0, 0, 0, -1, 10)
+        outer = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]
+        hole = [[4, 4], [6, 4], [6, 6], [4, 6], [4, 4]]
+        polygon = {"type": "Polygon", "coordinates": [outer, hole]}
+        old = [(polygon, 0)]
+        changed_hole = [[1, 1], [2, 1], [2, 2], [1, 2], [1, 1]]
+        changed = [({"type": "Polygon", "coordinates": [outer, hole, changed_hole]}, 0), _rect(1, 1, 2, 2, 1)]
+        for newer, changed_pixels in ((old, 0), (changed, 1)):
+            with self.subTest(changed_pixels=changed_pixels):
+                actual, count = _accumulate_review_matrix(old, newer, transform, (10, 10), CLASS_COUNT, block_rows=3)
+                expected = np.zeros((CLASS_COUNT, CLASS_COUNT), dtype=np.int64)
+                for row in range(10):
+                    for col in range(10):
+                        point = Point(col + .5, 9.5 - row)
+                        previous = next((code for geom, code in reversed(old) if geometry_shape(geom).contains(point)), None)
+                        current = next((code for geom, code in reversed(newer) if geometry_shape(geom).contains(point)), None)
+                        if previous is not None and current is not None:
+                            expected[previous, current] += 1
+                np.testing.assert_array_equal(actual, expected)
+                self.assertEqual(count, 96)
+                self.assertEqual(actual[0, 1], changed_pixels)
+                self.assertEqual(actual[0, 0], 96 - changed_pixels)
+
     def test_multi_class_overlap_and_invalid_pixels(self):
         # 网格 137×201（质数尺寸），多类交错 + fill=255 无效区共存
         transform = Affine(0.001, 0, 100.0, 0, -0.001, 26.0)
