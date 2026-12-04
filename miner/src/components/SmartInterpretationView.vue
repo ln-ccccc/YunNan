@@ -1,5 +1,5 @@
 <template>
-  <div class="interpretation-view">
+  <div class="interpretation-view" @click.capture="rememberEditorReturn">
     <header class="view-header">
       <div>
         <p class="kicker">智能解译</p>
@@ -118,6 +118,7 @@ import QualityReviewModal from './QualityReviewModal.vue';
 import { useProjectInference } from '../composables/useProjectInference.js';
 import { buildGeoViewEditorUrl } from '../navigation/geoviewNavigation.js';
 import { getSelectedProjectId, setSelectedProjectId } from '../services/projectSelectionStore.js';
+import { rememberInterpretationReturn, takeInterpretationReturn } from '../utils/interpretationReturnState.js';
 import { formatLifecycleStatus } from '../utils/projectStatusLabels.js';
 import { sortInterpretationRecords } from '../utils/interpretationOrdering.js';
 
@@ -246,6 +247,15 @@ const editorUrl = (target) => {
   return `${url}${url.includes('?') ? '&' : '?'}source=interpretation`;
 };
 
+const rememberEditorReturn = (event) => {
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return;
+  const link = event.target.closest?.('a[href]');
+  if (!link || link.target === '_blank') return;
+  const target = new URL(link.href, window.location.href);
+  if (target.pathname !== '/classification-results/editor' || target.searchParams.get('source') !== 'interpretation') return;
+  try { rememberInterpretationReturn(window.sessionStorage, selectedProjectId.value); } catch (_) { /* 会话存储不可用 */ }
+};
+
 // M5.3：页内发起推理（编排复用 useProjectInference，与地图工作台同一实现）
 const showInferenceModal = ref(false);
 const {
@@ -267,7 +277,9 @@ const loadProjects = async () => {
     const res = await axios.get(`${MINER_API_BASE_URL}/api/projects`);
     projects.value = res.data?.data?.items || [];
     // 共享项目上下文：模块页首次载入时自动回选工作台/其他模块选中的项目（gui-audit #5）
-    const sharedProjectId = getSelectedProjectId();
+    let returnProjectId = null;
+    try { returnProjectId = takeInterpretationReturn(window.sessionStorage, projects.value); } catch (_) { /* 会话存储不可用 */ }
+    const sharedProjectId = returnProjectId || getSelectedProjectId();
     if (!selectedProjectId.value && sharedProjectId && projects.value.some((p) => p.id === sharedProjectId)) {
       selectedProjectId.value = sharedProjectId;
       resetAndLoad();

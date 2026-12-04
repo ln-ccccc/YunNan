@@ -16,6 +16,7 @@ import { formatAreaKm2 } from '../src/utils/areaDisplay.js';
 import { formatLandClass } from '../src/utils/landClassLabels.js';
 import { saveBlobAsFile } from '../src/utils/blobDownload.js';
 import { sortInterpretationRecords } from '../src/utils/interpretationOrdering.js';
+import { rememberInterpretationReturn, takeInterpretationReturn } from '../src/utils/interpretationReturnState.js';
 import { workspaceErrorMessage } from '../src/projectWorkspace/requestErrorMessage.js';
 import { basemapUploadFailureMessage } from '../src/projectWorkspace/spatialUploadFeedback.js';
 
@@ -38,6 +39,8 @@ function setupComponent(filename, axios, extras = {}) {
     exportOutcomePendingMessage,
     getSelectedProjectId: () => null,
     setSelectedProjectId: () => {},
+    rememberInterpretationReturn,
+    takeInterpretationReturn,
     formatLifecycleStatus: (status) => status,
     sortInterpretationRecords,
     buildGeoViewEditorUrl: () => '',
