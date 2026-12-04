@@ -42,6 +42,10 @@
 
 `GET /api/projects/{project_id}/classification-results/{result_id}/revisions/compare?from_revision=N&to_revision=M` 只读比较同一成果的两个不可变快照，沿用会话及项目归属。非负安全整数参数缺失或无效返回 422；成果或修订不存在返回 404。结果给出两端修订号、作者、时间、图斑数，以及按 `feature_id` 的新增、删除、地类变化和实际几何变化、前后球面面积及定位范围。几何相等以 GEOS 拓扑相等判断，而不是比较序列化顺序；同一图斑可同时发生地类和几何变化。不存在变化时返回空数组。历史快照缺失稳定编号、编号重复或几何无效时返回明确失败，不推测图斑身份、不返回不完整结果。返回列表只包含必要差异和定位信息，不包含完整几何。成功、空、参数错误、历史快照异常四态见 `docs/vector-result-compare-fixtures.json`。
 
+### 安全回滚（增量接口）
+
+`POST .../revisions/rollback-preview` 接受 `base_revision_no`、`target_revision_no`，只读核查当前基准、目标数据库快照及受控存储中的历史快照内容一致性，返回版本差异、拓扑变化和绑定项目、成果、基准及目标快照的指纹。目标不存在、历史文件缺失或内容不一致、编号不唯一、几何/ROI/容量无效、检查超预算时明确失败；不得以不完整预览代替成功。`POST .../revisions/rollback` 在同样字段之外要求 `confirm: true` 和与预览一致的 `fingerprint`，由服务端重新读取及校验，不接收客户端提供的历史几何或可信编号；指纹不是鉴权凭据。回滚只可恢复该成果目标快照自身的合法历史编号，并在条件更新 CAS 成功后创建新修订，记录来源版本和操作者；不覆盖目标、其他历史修订或自动成果。失败不留下数据库引用的半成品，并沿用现有统计、缓存、矩阵重建和导出机制。目标为空时预览清楚展示影响，显式确认即确认清空。成功、空目标、参数错误、快照异常、并发冲突和指纹过期样本见 `docs/vector-result-rollback-fixtures.json`。
+
 ### 2.1 坐标系与 GeoJSON
 
 - 所有 API 中返回的几何和所有 v1 GeoJSON 导出均为 EPSG:4326，坐标顺序为 GeoJSON 的二维 `[longitude, latitude]`。每个 position 必须恰有两个数值元素；拒绝第三维、更多维度、非数组 position 与非有限数值。

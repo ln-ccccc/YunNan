@@ -1,0 +1,8 @@
+{
+  "success": {"preview_http": 200, "commit_http": 200, "new_revision": 2},
+  "empty": {"preview_http": 200, "feature_count": 0},
+  "invalid": {"expected_http": 422, "field": "confirm"},
+  "failure": {"expected_http": 422, "code": "INVALID_REVISION_SNAPSHOT"},
+  "conflict": {"expected_http": 409},
+  "stale_confirmation": {"expected_http": 422, "code": "ROLLBACK_CONFIRMATION_STALE"}
+}
