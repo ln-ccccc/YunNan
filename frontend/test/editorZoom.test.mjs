@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  MAX_LEVELS_BELOW_FIT,
   beyondNativeHint,
   defaultLocateZoom,
   effectiveMetersPerPixel,
@@ -64,26 +63,18 @@ test('画面上能看清的最小地物：按盖住矿区面积更大的那一�
   assert.equal(effectiveMetersPerPixel(), null);
 });
 
-test('默认定位：内容铺满画布，最多到原生分辨率那一级；原生那一级太远时最多比铺满退 1.5 级', () => {
+test('默认定位比完整适配退半级，且不超过可用影像的原生级别一级', () => {
   const nativeImagery = zoomForGroundResolution(1.1, LATITUDE); // 约 17 级
-  const nativeBasemap = zoomForGroundResolution(4.277, LATITUDE); // 15 级
-  // 大矿山（铺满是 14 级，比原生还远）：铺满
-  closeTo(defaultLocateZoom({ ...imageryCovering(1), fitZoom: 14 }), 14);
-  // 小矿山（铺满是 18.2 级）：停在原生那一级（内容还有铺满时的 54%）
-  closeTo(defaultLocateZoom({ ...imageryCovering(1), fitZoom: 18.2 }), nativeImagery);
-  // 铺满 19.5 级时原生那一级只剩铺满的 18%，保底线接管：比铺满退 1.5 级
-  closeTo(defaultLocateZoom({ ...imageryCovering(1), fitZoom: 19.5 }), 18);
-  // 只有 15 级底图、矿山很小（铺满 20.3 级）：不能退到 15 级——整座矿只剩十几个像素；比铺满退 1.5 级
-  closeTo(defaultLocateZoom({ ...basemapOnly, fitZoom: 20.3 }), 20.3 - MAX_LEVELS_BELOW_FIT);
-  assert.ok(20.3 - MAX_LEVELS_BELOW_FIT > nativeBasemap + 1, '保底定位会明显超过底图原生分辨率（说明栏从打开起就有提示）');
-  // 即使影像仅覆盖矿区 6%，成果定位仍参考可见影像，不受底图覆盖比例限制。
-  closeTo(defaultLocateZoom({ ...imageryCovering(0.06), fitZoom: 16.9 }), 16.9);
-  // 不显示高清影像时仍按底图降级定位。
-  closeTo(defaultLocateZoom({ ...imageryCovering(0.06), sourceImageryVisible: false, fitZoom: 16.9 }), 15.4);
-  // 铺满只比原生远一点（15.2 级）：停在原生那一级
-  closeTo(defaultLocateZoom({ ...basemapOnly, fitZoom: 15.2 }), nativeBasemap);
-  // 铺满级别或原生分辨率算不出来：null，由调用方沿用原做法
-  assert.equal(defaultLocateZoom({ sourceImagery: null, basemapMaxZoom: null, latitude: LATITUDE, fitZoom: 17 }), null);
+  closeTo(defaultLocateZoom({ ...imageryCovering(1), fitZoom: 14 }), 13.5);
+  closeTo(defaultLocateZoom({ ...imageryCovering(0.06), fitZoom: 18.1 }), Math.min(17.6, nativeImagery + 1));
+  closeTo(defaultLocateZoom({ ...imageryCovering(1), fitZoom: 25 }), nativeImagery + 1);
+  closeTo(defaultLocateZoom({ ...basemapOnly, fitZoom: 20.3 }), 16);
+  closeTo(defaultLocateZoom({ ...imageryCovering(0.06), sourceImageryVisible: false, fitZoom: 16.9 }), 16);
+  // 无可用分辨率时仍完整适配范围；地图最小缩放为 0。
+  closeTo(defaultLocateZoom({ sourceImagery: null, basemapMaxZoom: null, latitude: LATITUDE, fitZoom: 17 }), 16.5);
+  assert.equal(defaultLocateZoom({ ...basemapOnly, fitZoom: 0.2 }), 0);
+  assert.equal(defaultLocateZoom({ ...imageryCovering(1), latitude: 100, fitZoom: 17 }), 16.5);
+  assert.equal(defaultLocateZoom({ ...imageryCovering(1), fitZoom: Infinity }), null);
   assert.equal(defaultLocateZoom({ ...imageryCovering(1), fitZoom: null }), null);
   assert.equal(defaultLocateZoom(), null);
 });

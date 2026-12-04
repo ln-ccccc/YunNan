@@ -960,6 +960,10 @@ export default {
         const map = this.map;
         await Promise.race([this.loadSourceImagery(), new Promise((resolve) => setTimeout(resolve, 2000))]);
         if (map !== this.map) return;
+        // 影像说明栏会改变地图高度，先完成 Vue 布局并同步 MapLibre 的画布尺寸。
+        await this.$nextTick();
+        if (map !== this.map) return;
+        map.resize();
         this.fitToCurrentFeatures(bounds);
         // 误刷新 / 误关闭 / 崩溃之前留下的未保存修改存在本机：画布就绪后问用户要不要恢复
         this.offerDraftRestore(this.reloadSeq);
@@ -999,8 +1003,8 @@ export default {
     zoomContext(latitude) {
       return {
         sourceImagery: this.sourceImagery,
-        sourceImageryVisible: this.sourceImageryVisible,
-        basemapMaxZoom: this.result?.map_manifest?.max_zoom,
+        sourceImageryVisible: this.sourceImageryVisible && Boolean(this.map?.getLayer(SOURCE_IMAGERY_LAYER_ID)),
+        basemapMaxZoom: this.tileTemplate ? this.result?.map_manifest?.max_zoom : null,
         latitude: latitude ?? this.map?.getCenter().lat,
       };
     },

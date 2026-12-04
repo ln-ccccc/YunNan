@@ -9,10 +9,6 @@ const TILE_METERS_AT_ZOOM_0 = 156543.03392804097;
 // 高清影像盖住矿区的面积达到这个比例，画面上"看得清的最小地物"才按它算；只盖一小半时按项目底图算——
 // 默认定位若按影像放到 17 级，占画面九成以上的底图就被放大了 4 倍多（2026-12-03 沙盒 2025 年成果实测）
 export const IMAGERY_DOMINANT_COVERAGE = 0.5;
-// 默认定位离"原生分辨率那一级"最多退到比"铺满画布"小这么多级：生产的小矿山只有 60 ~ 320 米，
-// 只按底图原生级别定位（15 级，约 4.8 米/像素）时整座矿只有十几个像素；退 1.5 级后内容仍占铺满时的三分之一以上
-export const MAX_LEVELS_BELOW_FIT = 1.5;
-
 function toNumber(value) {
   if (value === null || value === undefined || value === '') return null;
   const number = Number(value);
@@ -23,14 +19,14 @@ function toNumber(value) {
 export function groundResolutionAtZoom(zoom, latitude) {
   const z = toNumber(zoom);
   const lat = toNumber(latitude);
-  if (z === null || lat === null) return null;
+  if (z === null || lat === null || Math.abs(lat) >= 90) return null;
   return (TILE_METERS_AT_ZOOM_0 * Math.cos((lat * Math.PI) / 180)) / 2 ** z;
 }
 
 /** 地面分辨率为 meters（米/像素）时的缩放级别（小数）。 */
 export function zoomForGroundResolution(meters, latitude) {
   const lat = toNumber(latitude);
-  if (toNumber(meters) === null || lat === null || Number(meters) <= 0) return null;
+  if (toNumber(meters) === null || lat === null || Math.abs(lat) >= 90 || Number(meters) <= 0) return null;
   return Math.log2((TILE_METERS_AT_ZOOM_0 * Math.cos((lat * Math.PI) / 180)) / Number(meters));
 }
 
@@ -65,9 +61,8 @@ export function effectiveMetersPerPixel(context) {
 }
 
 /**
- * 默认定位的缩放级别（小数）：内容铺满画布时是 fitZoom；原生分辨率那一级（nativeZoom）比它近就停在原生那一级；
- * 原生那一级太远（小矿山）时最多比铺满退 MAX_LEVELS_BELOW_FIT 级，保证内容在画面里看得清。
- * fitZoom 或原生分辨率算不出来时返回 null，由调用方沿用自己的做法。
+ * 默认定位在完整适配范围后退半级，且不超过可用影像或底图的原生级别一级。
+ * 分辨率未知时按完整范围退半级；fitZoom 无效时返回 null。
  */
 export function defaultLocateZoom({ fitZoom, ...context } = {}) {
   const fit = toNumber(fitZoom);
@@ -75,8 +70,7 @@ export function defaultLocateZoom({ fitZoom, ...context } = {}) {
   // 定位成果时，局部影像即使覆盖率低，也仍是成果作业区域的分辨率参考。
   const imagery = context.sourceImageryVisible !== false ? imageryMetersPerPixel(context.sourceImagery) : null;
   const nativeZoom = zoomForGroundResolution(imagery ?? effectiveMetersPerPixel(context), context?.latitude);
-  if (nativeZoom === null) return null;
-  return Math.max(0, Math.min(fit, Math.max(nativeZoom, fit - MAX_LEVELS_BELOW_FIT)));
+  return Math.max(0, Math.min(fit - 0.5, nativeZoom === null ? Infinity : nativeZoom + 1));
 }
 
 /**
