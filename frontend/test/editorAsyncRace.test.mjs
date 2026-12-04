@@ -34,7 +34,11 @@ const collection = (features) => ({type:'FeatureCollection', features});
 
 test('保存期间完成新编辑并开始绘制，草稿以新修订记录正式 ID 与已完成编辑', async () => {
   const response = deferred();
-  const methods = componentWith({saveClassificationRevision: () => response.promise});
+  const started = deferred();
+  const methods = componentWith({
+    checkClassificationTopology: async () => ({ fingerprint: 'a'.repeat(64), overlaps: [], coverage: {} }),
+    saveCheckedClassificationRevision: () => { started.resolve(); return response.promise; },
+  });
   let mode = 'simple_select';
   let current = collection([feature('d1','client-1')]);
   const draw = {
@@ -55,6 +59,7 @@ test('保存期间完成新编辑并开始绘制，草稿以新修订记录正�
     $message:{warning(){}, error(message){errors.push(message);}},
   };
   const pending = methods.saveDrawing.call(ctx);
+  await started.promise;
   current.features.push(feature('d2','client-later', 2));
   ctx.editGeneration += 1;
   history.record('create', JSON.stringify(current), 2);
@@ -67,6 +72,115 @@ test('保存期间完成新编辑并开始绘制，草稿以新修订记录正�
   assert.equal(ctx.result.current_revision_no, 1);
   const savedDraft = JSON.parse(ctx.lastCompletedDrawJson);
   assert.deepEqual(savedDraft.features.map((item) => item.properties.feature_id), ['manual-1', 'client-later']);
+});
+
+test('保存前检查期间画布已改变时，不提交未经检查的新快照', async () => {
+  const check = deferred();
+  let saves = 0;
+  let checks = 0;
+  const methods = componentWith({
+    checkClassificationTopology: () => { checks += 1; return check.promise; },
+    saveCheckedClassificationRevision: async () => { saves += 1; },
+  });
+  let current = collection([feature('d1', 'client-1')]);
+  const warnings = [];
+  const ctx = {
+    context: {projectId:1, resultId:2}, result:{current_revision_no:0, current_feature_collection:collection([])},
+    draw: {getMode:()=> 'simple_select', getAll:()=>structuredClone(current)},
+    reloadSeq:1, editGeneration:1, saving:false, currentDrawJson:methods.currentDrawJson,
+    isSketching:methods.isSketching, history:{markSubmitBoundary(){}},
+    $message:{warning:(m)=>warnings.push(m), error:(m)=>warnings.push(m)},
+  };
+  const pending = methods.saveDrawing.call(ctx);
+  current = collection([feature('d1', 'client-1', 2)]);
+  ctx.editGeneration += 1;
+  check.resolve({ fingerprint:'a'.repeat(64), overlaps:[],coverage:{} });
+  await pending;
+  assert.equal(checks, 1);
+  assert.equal(saves, 0);
+  assert.ok(warnings.length);
+});
+
+test('确认新增重叠期间继续编辑时不保存旧快照', async () => {
+  const confirmation = deferred();
+  const shown = deferred();
+  let saves = 0;
+  const methods = componentWith({
+    checkClassificationTopology: async () => ({fingerprint:'b'.repeat(64), overlaps:[{status:'new'}], coverage:{lost_area_m2:0}}),
+    saveCheckedClassificationRevision: async () => { saves += 1; },
+  });
+  let current = collection([feature('d1', 'client-1')]);
+  const warnings = [];
+  const ctx = {
+    context:{projectId:1,resultId:2}, result:{current_revision_no:0,current_feature_collection:collection([])},
+    draw:{getMode:()=> 'simple_select', getAll:()=>structuredClone(current)}, reloadSeq:1, editGeneration:1,
+    saving:false, currentDrawJson:methods.currentDrawJson, isSketching:methods.isSketching,
+    formatTopologyArea:methods.formatTopologyArea, history:{markSubmitBoundary(){}},
+    $confirm:()=>{shown.resolve(); return confirmation.promise;},
+    $message:{warning:(m)=>warnings.push(m),error:(m)=>warnings.push(m)},
+  };
+  const pending = methods.saveDrawing.call(ctx);
+  await shown.promise;
+  current = collection([feature('d1','client-1',2)]);
+  ctx.editGeneration += 1;
+  confirmation.resolve();
+  await pending;
+  assert.equal(saves,0);
+  assert.ok(warnings.some((m)=>m.includes('画布已改变')));
+});
+
+test('用户确认新增重叠后保存携带检查快照摘要', async () => {
+  const captured = deferred();
+  const pendingSave = deferred();
+  const methods = componentWith({
+    checkClassificationTopology: async () => ({fingerprint:'c'.repeat(64), overlaps:[{status:'increased'}], coverage:{lost_area_m2:0}}),
+    saveCheckedClassificationRevision: (_p,_r,payload) => { captured.resolve(payload); return pendingSave.promise; },
+  });
+  const current = collection([feature('d1','client-1')]);
+  const ctx = {
+    context:{projectId:1,resultId:2}, result:{current_revision_no:0,current_feature_collection:collection([])},
+    draw:{getMode:()=> 'simple_select',getAll:()=>structuredClone(current)}, reloadSeq:1, editGeneration:1,
+    saving:false, currentDrawJson:methods.currentDrawJson, isSketching:methods.isSketching,
+    formatTopologyArea:methods.formatTopologyArea, history:{markSubmitBoundary(){}},
+    $confirm:()=>Promise.resolve(), $message:{warning(){},error(){}},
+  };
+  const pending = methods.saveDrawing.call(ctx);
+  const payload = await captured.promise;
+  assert.equal(payload.confirm_new_overlap,true);
+  assert.equal(payload.topology_fingerprint,'c'.repeat(64));
+  ctx.reloadSeq = 2;
+  pendingSave.resolve({});
+  await pending;
+});
+
+test('检查超时明确提示尚未提交保存并保留画布', async () => {
+  let saves = 0;
+  const methods = componentWith({
+    checkClassificationTopology: async () => { throw {kind:'timeout'}; },
+    saveCheckedClassificationRevision: async () => { saves += 1; },
+  });
+  const current = collection([feature('d1','client-1')]);
+  const errors = [];
+  const ctx = {
+    context:{projectId:1,resultId:2}, result:{current_revision_no:0,current_feature_collection:collection([])},
+    draw:{getMode:()=> 'simple_select',getAll:()=>structuredClone(current)}, reloadSeq:1, editGeneration:1,
+    saving:false, currentDrawJson:methods.currentDrawJson, isSketching:methods.isSketching,
+    $message:{error:(m)=>errors.push(m)},
+  };
+  await methods.saveDrawing.call(ctx);
+  assert.equal(saves,0);
+  assert.ok(errors[0].includes('尚未提交保存'));
+  assert.deepEqual(ctx.draw.getAll(),current);
+});
+
+test('检查不完整时显示基准图斑和可操作原因', () => {
+  const methods = componentWith({});
+  const message = methods.topologyFailureMessage({details:{errors:[{
+    source:'base', feature_index:2, code:'BASE_MISSING_ID', reason:'基准图斑缺少稳定编号',
+  }]}});
+  assert.ok(message.includes('基准第 3 个图斑'));
+  assert.ok(message.includes('缺少稳定编号'));
+  assert.ok(message.includes('管理员'));
 });
 
 test('恢复草稿弹窗等待时开始绘制，不能覆盖临时画布', async () => {

@@ -155,6 +155,7 @@
             <small>{{ selectedDrawIds.length ? (mixedClassSelection ? '选中图斑地类混合，点击批量改类' : '选中图斑，点击修改地类') : '无选中图斑：点击设置新建默认地类' }}</small>
             <button class="panel-toggle" type="button" title="收起，给地图腾出宽度" @click="togglePanel('class')">收起</button>
           </div>
+          <el-button size="small" :loading="topologyLoading" :disabled="saving || sketching" plain @click="inspectTopology">检查几何</el-button>
           <div v-if="reviewLoading || reviewActive" class="review-strip" data-test="review-strip">
             <strong>复核线索</strong>
             <span>{{ reviewLoading ? '读取中…' : reviewPositionLabel }}</span>
@@ -164,6 +165,31 @@
             </div>
             <small v-if="!reviewLoading">面积小于 {{ reviewThreshold }} m² 的图斑，从小到大逐个查看；删除或放大后自动跳过，保存后重新筛查。</small>
           </div>
+          <details v-if="topologyReport" class="feature-list" open data-test="topology-report">
+            <summary>几何检查：{{ topologyReport.overlaps.length }} 对重叠</summary>
+            <p>{{ topologySummary(topologyReport.overlaps) }}</p>
+            <p>覆盖减少 {{ formatTopologyArea(topologyReport.coverage.lost_area_m2) }} m²；增加 {{ formatTopologyArea(topologyReport.coverage.gained_area_m2) }} m²。原有空白不会自动填充。</p>
+            <div class="feature-navigation">
+              <button v-if="topologyReport.coverage.lost_bounds" type="button" :disabled="sketching" @click="locateCoverage('lost')">定位覆盖减少</button>
+              <button v-if="topologyReport.coverage.gained_bounds" type="button" :disabled="sketching" @click="locateCoverage('gained')">定位覆盖增加</button>
+            </div>
+            <div v-for="(item, i) in topologyReport.overlaps.slice(topologyPage * 50, (topologyPage + 1) * 50)" :key="i">
+              <button type="button" class="feature-row" :disabled="sketching" @click="locateTopology(item)">
+                <span>{{ topologyStatus(item.status) }} · {{ item.relation === 'same_class' ? '同地类' : '不同地类' }}</span>
+                <small>{{ item.feature_ids.join(' / ') }} · {{ item.class_codes.map(className).join(' / ') }} · 当前 {{ formatTopologyArea(item.area_m2) }} m²</small>
+                <small>新增 {{ formatTopologyArea(item.added_area_m2) }} m² · 减少 {{ formatTopologyArea(item.removed_area_m2) }} m²</small>
+              </button>
+              <div v-if="item.added_bounds || item.removed_bounds" class="feature-navigation">
+                <button v-if="item.added_bounds" type="button" :disabled="sketching" @click="locateTopologyPart(item, 'added')">定位新增处</button>
+                <button v-if="item.removed_bounds" type="button" :disabled="sketching" @click="locateTopologyPart(item, 'removed')">定位减少处</button>
+              </div>
+            </div>
+            <div v-if="topologyReport.overlaps.length > 50" class="feature-navigation">
+              <button type="button" :disabled="topologyPage === 0" @click="topologyPage--">上一页</button>
+              <span>{{ topologyPage + 1 }} / {{ Math.ceil(topologyReport.overlaps.length / 50) }}</span>
+              <button type="button" :disabled="(topologyPage + 1) * 50 >= topologyReport.overlaps.length" @click="topologyPage++">下一页</button>
+            </div>
+          </details>
           <button
             v-for="definition in result.classes || []"
             :key="definition.class_code"
@@ -275,7 +301,8 @@ import {
   getClassificationResult,
   getClassificationRevisions,
   getClassificationSourceImagery,
-  saveClassificationRevision,
+  checkClassificationTopology,
+  saveCheckedClassificationRevision,
   simplifyClassificationGeometries,
   unionClassificationGeometries,
   validateClassificationGeometries,
@@ -466,6 +493,10 @@ export default {
       // 底图覆盖提示（2026-11-23 处置 B）：null=不提示
       coverageNotice: null,
       saving: false,
+      topologyLoading: false,
+      topologyReport: null,
+      topologySnapshot: null,
+      topologyPage: 0,
       exporting: false,
       // 合并 / 简化是网络请求（2026-11-24）：在途期间按钮禁用并阻止重入
       merging: false,
@@ -721,6 +752,9 @@ export default {
       this.reviewSuspects = [];
       this.reviewActive = false;
       this.reviewLoading = false;
+      this.topologyLoading = false;
+      this.topologyReport = null;
+      this.topologySnapshot = null;
       this.revisionsLoading = false;
       this.loadError = '';
       this.isDirty = false;
@@ -1176,6 +1210,77 @@ export default {
       return definition?.class_name_zh || definition?.class_name || '未知地类';
     },
     formatArea(area) { return Number(area || 0).toFixed(2); },
+    formatTopologyArea(area) {
+      const value = Number(area || 0);
+      return value > 0 && value < 0.01 ? '<0.01' : value.toFixed(2);
+    },
+    topologyStatus(status) {
+      return ({new:'新增', increased:'增加', changed:'位置改变', unchanged:'已有', reduced:'减少', removed:'消除'})[status] || status;
+    },
+    topologySummary(items) {
+      const statuses = ['new', 'increased', 'changed', 'unchanged', 'reduced', 'removed'];
+      return statuses.map((status) => `${this.topologyStatus(status)} ${items.filter((item) => item.status === status).length}`).join(' · ');
+    },
+    topologyFailureMessage(error) {
+      const details = error?.details?.errors;
+      if (!Array.isArray(details) || !details.length) return error?.message || '几何检查失败，请重试。';
+      const first = details[0];
+      const location = Number.isInteger(first.feature_index) ? `${first.source === 'base' ? '基准' : '候选'}第 ${first.feature_index + 1} 个图斑：` : '';
+      const action = first.code === 'TOPOLOGY_TOO_COMPLEX' ? '请联系管理员检查成果复杂度。' :
+        first.code === 'BASE_MISSING_ID' ? '请联系管理员检查基准成果编号。' : '请检查相应图斑后重试。';
+      return `${location}${first.reason || first.code || '检查未完成'}。${action}`;
+    },
+    locateCoverage(kind) {
+      if (!this.topologyReport || !this.draw) return;
+      const ids = this.topologyReport.coverage[`${kind}_feature_ids`] || [];
+      const indices = this.draw.getAll().features.map((feature, index) => ids.includes(feature.properties?.feature_id) ? index : null).filter((index) => index != null);
+      this.locateTopology({candidate_feature_indices:indices, bounds:this.topologyReport.coverage[`${kind}_bounds`]});
+    },
+    locateTopologyPart(item, kind) {
+      this.locateTopology({ ...item, bounds: item[`${kind}_bounds`] });
+    },
+    locateTopology(item) {
+      if (!this.draw || this.isSketching()) return;
+      if (this.currentDrawJson() !== this.topologySnapshot) {
+        this.topologyReport = null;
+        this.topologySnapshot = null;
+        this.$message.warning('画布已改变，请重新检查几何。');
+        return;
+      }
+      const features = this.draw.getAll().features;
+      const ids = item.candidate_feature_indices.map((i) => i == null ? null : features[i]?.id).filter((id) => id != null);
+      if (ids.length) {
+        this.changeDrawMode('simple_select', { featureIds: ids });
+        this.setSelectedDrawIds(ids);
+      }
+      const bounds = item.bounds;
+      if (bounds && this.map) this.map.fitBounds([[bounds[0], bounds[1]], [bounds[2], bounds[3]]], { padding:60, maxZoom:21, duration:350 });
+    },
+    async inspectTopology() {
+      if (!this.context || !this.result || !this.draw || this.topologyLoading || this.saving || this.isSketching()) return;
+      const seq = this.reloadSeq;
+      const resultId = this.context.resultId;
+      const revision = this.result.current_revision_no;
+      const snapshot = this.currentDrawJson();
+      this.topologyLoading = true;
+      try {
+        const checked = await checkClassificationTopology(this.context.projectId, resultId, {
+          base_revision_no: revision, feature_collection: buildEditableFeatureCollection(this.draw.getAll()),
+        });
+        if (this.reloadSeq !== seq || this.context?.resultId !== resultId) return;
+        if (this.result.current_revision_no !== revision || this.currentDrawJson() !== snapshot || this.isSketching()) {
+          this.$message.warning('检查期间画布已改变，请重新检查。');
+          return;
+        }
+        this.topologyReport = checked;
+        this.topologySnapshot = snapshot;
+        this.topologyPage = 0;
+      } catch (error) {
+        if (this.reloadSeq === seq && this.context?.resultId === resultId) this.$message.error(this.topologyFailureMessage(error));
+      } finally {
+        if (this.reloadSeq === seq && this.context?.resultId === resultId) this.topologyLoading = false;
+      }
+    },
     locateDrawFeatures(selectedOnly) {
       if (!this.draw || !this.map || this.isSketching()) return;
       const bounds = resolveFocusBounds(locateCollection(this.draw, selectedOnly), null, null);
@@ -1341,6 +1446,10 @@ export default {
       this.syncHistoryState();
     },
     syncHistoryState() {
+      if (this.topologyReport && this.topologySnapshot !== this.currentDrawJson()) {
+        this.topologyReport = null;
+        this.topologySnapshot = null;
+      }
       this.canUndo = Boolean(this.history?.canUndo);
       this.canRedo = Boolean(this.history?.canRedo);
       this.isDirty = Boolean(this.history?.isDirty(this.currentDrawJson()));
@@ -1936,6 +2045,7 @@ export default {
       this.saving = true;
       const stillOwnsState = () =>
         this.reloadSeq === seq && this.context?.resultId === savedResultId;
+      let saveStarted = false;
       try {
         const confirmEmpty = !featureCollection.features.length &&
           Boolean(this.result.current_feature_collection?.features.length);
@@ -1948,11 +2058,43 @@ export default {
           if (!confirmed || !stillOwnsState() || this.result.current_revision_no !== baseRevision ||
               this.editGeneration !== editSeq || this.currentDrawJson() !== submittedDrawJson) return;
         }
-        this.history.markSubmitBoundary();
-        const saved = await saveClassificationRevision(this.context.projectId, savedResultId, {
+        const checked = await checkClassificationTopology(this.context.projectId, savedResultId, {
           base_revision_no: baseRevision,
           feature_collection: featureCollection,
           ...(confirmEmpty ? { confirm_empty: true } : {}),
+        });
+        if (!stillOwnsState()) return;
+        if (this.result.current_revision_no !== baseRevision || this.editGeneration !== editSeq ||
+            this.currentDrawJson() !== submittedDrawJson || this.isSketching()) {
+          this.$message.warning('检查期间画布已改变，请重新保存。');
+          return;
+        }
+        this.topologyReport = checked;
+        this.topologySnapshot = submittedDrawJson;
+        this.topologyPage = 0;
+        const newOverlaps = checked.overlaps.filter((item) => ['new', 'increased', 'changed'].includes(item.status));
+        const lostArea = Number(checked.coverage.lost_area_m2 || 0);
+        if (newOverlaps.length || lostArea > 0) {
+          const confirmed = await this.$confirm(
+            `发现 ${newOverlaps.length} 对新增或扩大的重叠，覆盖减少 ${this.formatTopologyArea(lostArea)} m²。可先查看几何检查结果并处理；是否继续保存？`,
+            '几何变化确认',
+            { confirmButtonText:'继续保存', cancelButtonText:'返回处理', type:'warning' },
+          ).then(() => true, () => false);
+          if (!confirmed || !stillOwnsState()) return;
+          if (this.result.current_revision_no !== baseRevision || this.editGeneration !== editSeq ||
+              this.currentDrawJson() !== submittedDrawJson || this.isSketching()) {
+            this.$message.warning('确认期间画布已改变，请重新保存。');
+            return;
+          }
+        }
+        this.history.markSubmitBoundary();
+        saveStarted = true;
+        const saved = await saveCheckedClassificationRevision(this.context.projectId, savedResultId, {
+          base_revision_no: baseRevision,
+          feature_collection: featureCollection,
+          ...(confirmEmpty ? { confirm_empty: true } : {}),
+          confirm_new_overlap: newOverlaps.length > 0,
+          topology_fingerprint: checked.fingerprint,
         });
         if (!stillOwnsState()) return;
         this.result.current_feature_collection = saved.feature_collection;
@@ -2009,8 +2151,12 @@ export default {
         if (!stillOwnsState()) return;
         if (error?.status === 409) {
           this.$message.error('该成果已有新版本，请重新加载后再编辑；系统不会自动覆盖他人的修改。');
+        } else if (error?.details?.code === 'TOPOLOGY_CHECK_INCOMPLETE') {
+          this.$message.error(`几何检查未完成：${this.topologyFailureMessage(error)}`);
         } else if (error?.status === 422) {
           this.locateSaveValidationFailure(error, submittedDrawIds);
+        } else if (!saveStarted && (error?.kind === 'timeout' || error?.kind === 'network')) {
+          this.$message.error('几何检查连接失败，尚未提交保存；画布修改仍保留，请检查网络后重试。');
         } else if (error?.kind === 'timeout') {
           // 超时不等于没保存：服务端可能已经写入了新版本。直接重试会撞上「已有新版本」，
           // 所以先让用户查看正式版本并保留画布中的修改

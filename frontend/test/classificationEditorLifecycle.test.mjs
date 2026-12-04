@@ -109,7 +109,7 @@ test('saveDrawing guards UI updates against stale context', () => {
 
   const capture = body.indexOf('const seq = this.reloadSeq');
   const resultIdCapture = body.indexOf('this.context.resultId', 0);
-  const awaitSave = body.indexOf('await saveClassificationRevision');
+  const awaitSave = body.indexOf('await saveCheckedClassificationRevision');
   assert.ok(capture > 0 && capture < awaitSave, '必须在 await 保存前捕获 reloadSeq');
   assert.ok(resultIdCapture > 0 && resultIdCapture < awaitSave, '必须在 await 保存前捕获 resultId');
 
@@ -138,7 +138,7 @@ test('saveDrawing detects edits made while the save request is in flight', () =>
 
   const snapshotCapture = body.indexOf('const submittedDrawJson = this.currentDrawJson()');
   const seqCapture = body.indexOf('const editSeq = this.editGeneration');
-  const awaitSave = body.indexOf('await saveClassificationRevision');
+  const awaitSave = body.indexOf('await saveCheckedClassificationRevision');
   assert.ok(snapshotCapture > 0 && snapshotCapture < awaitSave, '必须在 await 保存前捕获提交快照');
   assert.ok(seqCapture > 0 && seqCapture < awaitSave, '必须在 await 保存前捕获编辑代次');
 
@@ -357,7 +357,7 @@ test('saveDrawing releases the save lock before refreshing revisions and never a
   assert.equal(refreshes.length, 2, '两条成功分支各刷新一次版本列表');
   assert.doesNotMatch(body, /await\s+this\.loadRevisions/, '版本刷新不得阻塞保存流程');
   const confirm = body.indexOf('await this.$confirm');
-  const submit = body.indexOf('await saveClassificationRevision');
+  const submit = body.indexOf('await saveCheckedClassificationRevision');
   assert.ok(confirm > 0 && submit > confirm);
   const afterConfirm = body.slice(confirm, submit);
   assert.match(afterConfirm, /!confirmed \|\| !stillOwnsState\(\) \|\| this.result.current_revision_no !== baseRevision/);
@@ -379,7 +379,7 @@ test('saveDrawing releases the save lock before refreshing revisions and never a
   }
 
   // 竞态分支：从判定到 return 没有任何挂起，"已保存…请再次保存"不会被归属检查吞掉
-  const raceStart = body.indexOf('this.editGeneration !== editSeq');
+  const raceStart = body.indexOf('this.editGeneration !== editSeq', submit);
   assert.ok(raceStart > 0 && raceStart < refreshes[0].index);
   const raceBranch = body.slice(raceStart, refreshes[0].index);
   assert.match(
@@ -541,7 +541,7 @@ test('simplify takes every verdict from the backend and leaves refused faces unt
 test('save 422 selects and locates the offending feature (E2-d)', () => {
   const save = sliceBetween('async saveDrawing()', 'async loadRevisions');
   const submittedIds = 'const submittedDrawIds = this.draw.getAll().features.map((feature) => feature.id);';
-  assert.ok(save.indexOf(submittedIds) > 0 && save.indexOf(submittedIds) < save.indexOf('await saveClassificationRevision'), '必须在 await 之前记下提交快照各下标的画布 id');
+  assert.ok(save.indexOf(submittedIds) > 0 && save.indexOf(submittedIds) < save.indexOf('await checkClassificationTopology'), '必须在检查之前记下提交快照各下标的画布 id');
   assert.match(save, /error\?\.status === 422\) \{\s*this\.locateSaveValidationFailure\(error, submittedDrawIds\);/);
 
   const locate = sliceBetween('locateSaveValidationFailure(error, submittedDrawIds) {', 'async downloadCurrent() {');
