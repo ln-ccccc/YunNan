@@ -58,8 +58,8 @@ import threading
 from collections import OrderedDict
 
 from shapely.errors import ShapelyError
-from shapely.geometry import MultiPolygon, Point, Polygon, shape
-from shapely.ops import unary_union
+from shapely.geometry import LineString, MultiPolygon, Point, Polygon, shape
+from shapely.ops import split, unary_union
 
 
 COORDINATE_QUANTUM_DEGREES = 1e-10
@@ -483,3 +483,38 @@ def union(context, geometries):
     merged = unary_union(parsed)
     verdict = evaluate_parsed(context, merged)
     return (merged if verdict.ok else None), verdict
+
+
+def split_polygon(context, geometry, line):
+    """只读拆分 Polygon；几何不守恒或任一结果不能保存时整体拒绝。"""
+    face, _ = parse_geometry(geometry)
+    if not isinstance(face, Polygon):
+        raise GeometryProblem("geometry", "拆分暂只支持单个 Polygon")
+    verdict = evaluate_parsed(context, face)
+    if not verdict.ok:
+        raise GeometryProblem("geometry", verdict.message)
+    if not isinstance(line, dict) or set(line) != {"type", "coordinates"} or line.get("type") != "LineString":
+        raise GeometryProblem("line", "切割线必须是 LineString")
+    coordinates = line.get("coordinates")
+    if not isinstance(coordinates, list) or not 2 <= len(coordinates) <= 5000:
+        raise GeometryProblem("line", "切割线须包含 2 至 5000 个坐标位置")
+    for position in coordinates:
+        _check_position(position, "line")
+    cutter = LineString(coordinates)
+    if cutter.is_empty or cutter.length == 0 or not cutter.is_simple:
+        raise GeometryProblem("line", "切割线必须非空且不能自相交")
+    if cutter.intersection(face.boundary).length > 0:
+        raise GeometryProblem("line", "切割线不能与图斑边界重合")
+    try:
+        parts = list(split(face, cutter).geoms)
+    except (ShapelyError, ValueError) as error:
+        raise GeometryProblem("line", "切割线无法安全拆分图斑") from error
+    if len(parts) <= 1:
+        return []
+    if len(parts) > 50:
+        raise GeometryProblem("geometry", "拆分结果超过 50 个部分")
+    if any(not isinstance(part, Polygon) or not evaluate_parsed(context, part).ok for part in parts):
+        raise GeometryProblem("geometry", "拆分结果含无效或越界图斑")
+    if not unary_union(parts).equals(face) or not math.isclose(sum(p.area for p in parts), face.area, rel_tol=1e-12, abs_tol=0):
+        raise GeometryProblem("geometry", "拆分结果未能保持原有覆盖范围")
+    return parts

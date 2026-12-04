@@ -724,6 +724,14 @@ def classification_topology_check_api(project_id, result_id):
     return _classification_geometry_request(project_id, result_id, check_classification_topology)
 
 
+@project_api.post("/<int:project_id>/classification-results/<int:result_id>/geometry/split")
+@login_required
+def classification_geometry_split_api(project_id, result_id):
+    from applications.project_hub.classification_results import split_result_geometry
+
+    return _classification_geometry_request(project_id, result_id, split_result_geometry)
+
+
 @project_api.post("/<int:project_id>/classification-results/<int:result_id>/revisions/checked")
 @login_required
 def classification_checked_revision_save_api(project_id, result_id):

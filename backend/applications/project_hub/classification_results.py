@@ -580,6 +580,29 @@ def union_result_geometries(project_id, result_id, payload, *, body_size=None):
     return {"geometry": to_geojson(merged)}
 
 
+def split_result_geometry(project_id, result_id, payload, *, body_size=None):
+    from applications.project_hub._geometry import geometry_area_m2
+    from applications.project_hub.geometry_engine import position_count, split_polygon
+
+    result = _result_for_project(project_id, result_id)
+    if body_size is not None and body_size > MAX_SAVE_BODY_BYTES:
+        _validation_error("body", "请求 JSON 超过 10 MiB", message="几何请求不合法")
+    if not isinstance(payload, dict) or set(payload) != {"geometry", "line"}:
+        _validation_error("body", "请求体必须只包含 geometry 和 line", message="几何请求不合法")
+    context, geometries = _geometry_request(result, {"geometries": [payload["geometry"]]}, body_size,
+                                            keys={"geometries"}, minimum=1, maximum=1)
+    try:
+        parts = split_polygon(context, geometries[0], payload["line"])
+    except GeometryProblem as problem:
+        _validation_error(problem.field, problem.reason, message="几何无法拆分")
+    if any(position_count(part) > MAX_POSITIONS_PER_FEATURE for part in parts):
+        _validation_error("geometry", f"拆分后的新图斑不能超过 {MAX_POSITIONS_PER_FEATURE} 个坐标位置", message="几何无法拆分")
+    output = [to_geojson(part) for part in parts]
+    return {"outcome": "changed" if output else "unchanged", "geometries": output,
+            "original_area_m2": geometry_area_m2(payload["geometry"]),
+            "areas_m2": [geometry_area_m2(geometry) for geometry in output]}
+
+
 def _claim_current_revision(result, base_revision_no, revision_no, feature_collection_json):
     import json as _json
 

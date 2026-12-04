@@ -741,7 +741,7 @@ class TestEngineOnlyWrapsGeos(unittest.TestCase):
     FUNCTIONS = {
         "_check_position", "_check_ring", "_is_valid_face", "parse_geometry", "_parts", "_rings", "position_count",
         "to_geojson", "_measure_outside", "evaluate_parsed", "evaluate", "_simplify_candidate", "check_tolerance",
-        "initial_tolerance", "_same_structure", "_shape_drift", "simplify", "union",
+        "initial_tolerance", "_same_structure", "_shape_drift", "simplify", "union", "split_polygon",
     }
 
     def test_function_set_is_pinned(self):
@@ -751,6 +751,7 @@ class TestEngineOnlyWrapsGeos(unittest.TestCase):
         self.assertNotIn("STRtree", inspect.getsource(engine), "引擎不应自己建空间索引或拆边界线段")
         self.assertNotIn("prep(", inspect.getsource(engine), "不用 prepared 谓词：验收规则要与改造前的表达式逐字相同，包括数值边界上的个例")
         self.assertIn("parsed.simplify(tolerance, preserve_topology=True)", inspect.getsource(engine), "简化只能是 GEOS 拓扑保持简化")
+        self.assertIn("split(face, cutter)", inspect.getsource(engine.split_polygon), "拆分应由 GEOS 完成")
         self.assertNotIn("rasterio", inspect.getsource(engine), "引擎不做单位换算：米 / 度只能由标架（geometry_metric）提供")
 
     def test_legality_comes_only_from_geos_predicates(self):
