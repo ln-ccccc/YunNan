@@ -28,6 +28,12 @@
 - `POST .../revisions/checked`：请求为既有保存字段加可选布尔值 `confirm_new_overlap` 及 `topology_fingerprint`。只读检查返回按项目、成果、基准版本和提交要素计算的 SHA-256 快照摘要；明确确认新增重叠时必须带匹配摘要。服务端在写入前再次检查提交快照并比对摘要；确认针对不同快照时以 422 `TOPOLOGY_CONFIRMATION_STALE` 拒绝，摘要只防止错误套用确认，不是鉴权令牌。新增或扩大的正面积重叠未确认时以 422 `NEW_OVERLAP_CONFIRMATION_REQUIRED` 返回可定位问题；匹配确认后按既有 CAS 创建新修订。既有重叠本身不阻止保存；删除造成的覆盖减少是提示，不自动判为非法。几何、ROI 和容量的既有硬性校验不放宽。
 - 基准缺稳定图斑编号、计算资源上限或其他无法完成比较的情况不得报告为空结果：响应应明确检查未完成及原因；受检保存不得把未完成当作通过。可供实现和调用方共享的成功、空结果、参数错误和失败样本见 `docs/vector-result-topology-fixtures.json`。
 
+### 拆分预览（增量接口）
+
+`POST /api/projects/{project_id}/classification-results/{result_id}/geometry/split` 是只读预览，沿用登录、项目归属、10 MiB 请求体和既有 ROI 校验。请求体仅包含 `geometry`（单个 Polygon）及 `line`（二维 EPSG:4326 LineString，2–5000 个坐标）；线必须简单且非空。暂不支持 MultiPolygon 拆分，不自动简化或移动坐标。
+
+成功切开返回 `outcome: "changed"`、`geometries`（2–50 个有效 Polygon）和原面及各部分的球面面积；合并结果必须覆盖原面且没有新增面积。未穿透或仅点接触返回 `outcome: "unchanged"` 和空数组，不改变原面。线与面边界重合、参数无效、越界、结果超限或 GEOS 无法安全分割返回 422，并提供原因；不存在或无权限沿用既有 404/401 行为。预览不分配正式图斑编号、不持久化；用户确认后原图斑由多个继承地类的临时新图斑替代，各部分在保存时获得正式编号，原图斑编号保留在历史版本。确认前可取消，确认后一次撤销应恢复原图斑。实际保存仍经过受检保存和容量、版本、ROI 校验。成功、未切开、参数错误及失败样本见 `docs/vector-result-split-fixtures.json`。
+
 ### 2.1 坐标系与 GeoJSON
 
 - 所有 API 中返回的几何和所有 v1 GeoJSON 导出均为 EPSG:4326，坐标顺序为 GeoJSON 的二维 `[longitude, latitude]`。每个 position 必须恰有两个数值元素；拒绝第三维、更多维度、非数组 position 与非有限数值。
