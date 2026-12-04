@@ -1,3 +1,5 @@
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -655,6 +657,70 @@ def _settle_snapshot_after_failure(result, revision_no, snapshot_path, revision_
                 result.id, revision_no, exc_info=True,
             )
     return "removed"
+
+
+def check_classification_topology(project_id, result_id, payload, *, body_size=None):
+    """按基准修订和待保存快照只读检查；不改变原请求及正式成果。"""
+    from applications.project_hub.topology_review import compare_feature_collections
+
+    if body_size is not None and body_size > MAX_SAVE_BODY_BYTES:
+        _validation_error("body", "请求 JSON 超过 10 MiB")
+    result = _result_for_project(project_id, result_id)
+    if result.vector_status == "vector_failed":
+        raise ClassificationConflictError("分类成果自动矢量化失败，不能检查", {"error": "vector_failed"})
+    if not isinstance(payload, dict):
+        _validation_error("body", "必须是 JSON 对象")
+    if "confirm_empty" in payload and not isinstance(payload["confirm_empty"], bool):
+        _validation_error("confirm_empty", "必须是布尔值")
+    # 预览允许检查清空的覆盖影响；真正保存仍按 v1 规则要求确认清空。
+    preview_payload = dict(payload)
+    preview_payload["confirm_empty"] = True
+    revision_no, _normalized = _validate_save_payload(result, preview_payload, body_size=body_size)
+    base = _base_revision_payload(result, revision_no)
+    roi = json.loads(result.roi_geometry_json) if result.roi_geometry_json else None
+    if roi is None:
+        _validation_error("roi_geometry", "分类成果缺少矿山边界")
+    report = compare_feature_collections(base, payload["feature_collection"], roi)
+    if not report["complete"]:
+        raise ClassificationValidationError("几何完整性检查未完成", {
+            "field": "feature_collection", "code": "TOPOLOGY_CHECK_INCOMPLETE", "errors": report["errors"],
+        })
+    snapshot = {
+        "project_id": int(project_id), "result_id": int(result_id), "base_revision_no": revision_no,
+        "feature_collection": payload["feature_collection"],
+    }
+    fingerprint = hashlib.sha256(json.dumps(
+        snapshot, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False,
+    ).encode("utf-8")).hexdigest()
+    return {"base_revision_no": revision_no, "fingerprint": fingerprint, **report}
+
+
+def save_checked_classification_revision(project_id, result_id, payload, *, actor, body_size=None):
+    if body_size is not None and body_size > MAX_SAVE_BODY_BYTES:
+        _validation_error("body", "请求 JSON 超过 10 MiB")
+    if not isinstance(payload, dict):
+        _validation_error("body", "必须是 JSON 对象")
+    confirmation = payload.get("confirm_new_overlap", False)
+    if not isinstance(confirmation, bool):
+        _validation_error("confirm_new_overlap", "必须是布尔值")
+    supplied_fingerprint = payload.get("topology_fingerprint")
+    if supplied_fingerprint is not None and (
+        not isinstance(supplied_fingerprint, str) or len(supplied_fingerprint) != 64
+        or any(ch not in "0123456789abcdef" for ch in supplied_fingerprint)
+    ):
+        _validation_error("topology_fingerprint", "必须是 64 位小写 SHA-256 摘要")
+    legacy_payload = {key: value for key, value in payload.items() if key not in {"confirm_new_overlap", "topology_fingerprint"}}
+    report = check_classification_topology(project_id, result_id, legacy_payload, body_size=body_size)
+    if confirmation and (supplied_fingerprint is None or not hmac.compare_digest(supplied_fingerprint, report["fingerprint"])):
+        raise ClassificationValidationError("几何检查快照已变化，请重新检查", {
+            "field": "topology_fingerprint", "code": "TOPOLOGY_CONFIRMATION_STALE",
+        })
+    new_overlaps = [row for row in report["overlaps"] if row["status"] in {"new", "increased", "changed"}]
+    if new_overlaps and not confirmation:
+        raise ClassificationValidationError("发现新增重叠，请处理或确认后保存", {
+            "field": "feature_collection", "code": "NEW_OVERLAP_CONFIRMATION_REQUIRED", "overlaps": new_overlaps,
+        })
+    return save_classification_revision(project_id, result_id, legacy_payload, actor=actor, body_size=body_size)
 
 
 def save_classification_revision(project_id, result_id, payload, *, actor, body_size=None):

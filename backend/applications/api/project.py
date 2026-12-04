@@ -716,6 +716,30 @@ def classification_geometry_union_api(project_id, result_id):
     return _classification_geometry_request(project_id, result_id, union_result_geometries)
 
 
+@project_api.post("/<int:project_id>/classification-results/<int:result_id>/geometry/topology-check")
+@login_required
+def classification_topology_check_api(project_id, result_id):
+    from applications.project_hub.classification_results import check_classification_topology
+
+    return _classification_geometry_request(project_id, result_id, check_classification_topology)
+
+
+@project_api.post("/<int:project_id>/classification-results/<int:result_id>/revisions/checked")
+@login_required
+def classification_checked_revision_save_api(project_id, result_id):
+    from applications.project_hub.classification_results import save_checked_classification_revision
+
+    payload, body_size, oversized = _read_json_body(MAX_SAVE_BODY_BYTES)
+    if payload is None and not oversized:
+        return fail_api("分类成果保存数据不合法", status=422, details={"field": "body", "reason": "必须提交 JSON"})
+    try:
+        return success_api(data=save_checked_classification_revision(
+            project_id, result_id, payload, actor=_request_actor(), body_size=body_size,
+        ))
+    except Exception as error:
+        return _classification_error_response(error)
+
+
 @project_api.post("/<int:project_id>/classification-results/<int:result_id>/revisions")
 @login_required
 def classification_revision_save_api(project_id, result_id):
