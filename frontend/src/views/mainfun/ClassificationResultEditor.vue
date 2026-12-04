@@ -276,7 +276,25 @@
           <!-- 版本列表不阻塞首屏（2026-11-23 P1）：加载中不得显示"暂无版本记录"误导用户 -->
           <div v-if="revisionsLoading" class="revision-loading">版本记录加载中…</div>
           <el-empty v-else-if="!revisions.length" description="暂无版本记录" :image-size="72" />
-          <ol v-else class="revision-list">
+          <div v-else>
+            <div class="feature-selection revision-compare" data-test="revision-comparison">
+              <strong>版本对比</strong>
+              <label>原版本 <select v-model.number="compareFrom" aria-label="原版本" @change="comparison = null"><option v-for="item in revisions" :key="item.revision_no" :value="item.revision_no">V{{ item.revision_no }}</option></select></label>
+              <label>目标版本 <select v-model.number="compareTo" aria-label="目标版本" @change="comparison = null"><option v-for="item in revisions" :key="item.revision_no" :value="item.revision_no">V{{ item.revision_no }}</option></select></label>
+              <button type="button" :disabled="comparing || sketching" @click="compareRevisions">{{ comparing ? '对比中…' : '查看差异' }}</button>
+              <template v-if="comparison">
+                <p>V{{ comparison.from_revision.revision_no }} → V{{ comparison.to_revision.revision_no }}：新增 {{ comparison.counts.added }}，删除 {{ comparison.counts.removed }}，改类 {{ comparison.counts.class_changed }}，几何变化 {{ comparison.counts.geometry_changed }}。</p>
+                <small>原版本：{{ comparison.from_revision.author }} · {{ formatTime(comparison.from_revision.created_at) }}<br>目标版本：{{ comparison.to_revision.author }} · {{ formatTime(comparison.to_revision.created_at) }}</small>
+                <small>历史版本只读；地图定位不会替换当前画布。{{ isDirty ? '画布含未保存修改，不能作为版本快照。' : '' }}</small>
+                <p v-if="!comparison.changes.length">两版本没有图斑差异。</p>
+                <button v-for="row in comparison.changes.slice(comparisonPage*50,(comparisonPage+1)*50)" :key="row.feature_id" type="button" class="feature-row" :disabled="sketching" @click="locateRevisionDifference(row)">
+                  <span>{{ row.feature_id }} · {{ revisionChangeLabel(row) }}</span>
+                  <small>{{ row.before_class_code === null ? '无' : className(row.before_class_code) }} → {{ row.after_class_code === null ? '无' : className(row.after_class_code) }} · 面积 {{ formatTopologyArea(row.before_area_m2) }} → {{ formatTopologyArea(row.after_area_m2) }} m²</small>
+                </button>
+                <div v-if="comparison.changes.length > 50" class="feature-navigation"><button type="button" :disabled="comparisonPage === 0" @click="comparisonPage--">上一页</button><span>{{ comparisonPage+1 }}</span><button type="button" :disabled="(comparisonPage+1)*50 >= comparison.changes.length" @click="comparisonPage++">下一页</button></div>
+              </template>
+            </div>
+            <ol class="revision-list">
             <li v-for="revision in revisions" :key="revision.revision_no">
               <div>
                 <strong>V{{ revision.revision_no }}</strong>
@@ -284,7 +302,8 @@
               </div>
               <small>{{ revision.feature_count }} 个面 · {{ revision.author || (revision.source === 'auto' ? '自动成果' : '作者未知') }} · {{ formatTime(revision.created_at) }}</small>
             </li>
-          </ol>
+            </ol>
+          </div>
           <!-- 键盘操作说明（2026-11-24）：此前的说明一个键都没提。放在版本记录下方——
                那里有整块空白；放进左侧地类面板会被面板高度裁掉、要在面板里滚动才看得到 -->
           <details class="key-hints">
@@ -315,6 +334,7 @@ import {
   getClassificationRevisions,
   getClassificationSourceImagery,
   checkClassificationTopology,
+  compareClassificationRevisions,
   splitClassificationGeometry,
   saveCheckedClassificationRevision,
   simplifyClassificationGeometries,
@@ -501,6 +521,11 @@ export default {
       context: null,
       result: null,
       revisions: [],
+      compareFrom: null,
+      compareTo: null,
+      comparison: null,
+      comparisonPage: 0,
+      comparing: false,
       // 版本列表加载中（不阻塞首屏，A2）：为真时版本面板显示"版本记录加载中…"
       revisionsLoading: false,
       loading: true,
@@ -764,6 +789,10 @@ export default {
       this.context = readClassificationResultContext(window.location.search);
       this.result = null;
       this.revisions = [];
+      this.compareFrom = null;
+      this.compareTo = null;
+      this.comparison = null;
+      this.comparing = false;
       // 复核线索随成果一起复位；在途的线索响应按 reloadSeq 作废
       this.reviewSuspects = [];
       this.reviewActive = false;
@@ -2371,7 +2400,46 @@ export default {
         return false;
       }
       this.revisions = payload?.revisions || [];
+      if (this.compareFrom == null && this.revisions.length) this.compareFrom = this.revisions[0].revision_no;
+      if (this.compareTo == null && this.revisions.length) this.compareTo = this.result.current_revision_no;
       return true;
+    },
+    revisionChangeLabel(row) {
+      return [row.added && '新增', row.removed && '删除', row.class_changed && '改类', row.geometry_changed && '几何变化'].filter(Boolean).join('、');
+    },
+    async compareRevisions() {
+      if (!this.context || this.comparing || this.isSketching() || this.compareFrom == null || this.compareTo == null) return;
+      const seq = this.reloadSeq;
+      const {projectId,resultId} = this.context;
+      const from = this.compareFrom, to = this.compareTo;
+      const owns = () => this.reloadSeq === seq && this.context?.projectId === projectId && this.context?.resultId === resultId;
+      this.comparing = true;
+      try {
+        const comparison = await compareClassificationRevisions(projectId,resultId,from,to);
+        if (!owns() || this.compareFrom !== from || this.compareTo !== to) return;
+        if (!comparison?.from_revision || !comparison?.to_revision || !Array.isArray(comparison?.changes)) throw new Error('版本对比结果不完整');
+        this.comparison = comparison;
+        this.comparisonPage = 0;
+      } catch (error) {
+        if (owns() && this.compareFrom === from && this.compareTo === to) this.$message.error(requestFailureReason(error, '版本对比失败，请重试。'));
+      } finally {
+        if (owns()) this.comparing = false;
+      }
+    },
+    locateRevisionDifference(row) {
+      if (!this.map || !this.draw || this.isSketching() || !this.comparison) return;
+      const bounds = row.after_bounds || row.before_bounds;
+      let selected = false;
+      if (this.comparison.to_revision.revision_no === this.result.current_revision_no && !this.isDirty) {
+        const feature = this.draw.getAll().features.find((item) => item.properties?.feature_id === row.feature_id);
+        if (feature) {
+          this.changeDrawMode('simple_select', {featureIds:[feature.id]});
+          this.setSelectedDrawIds([feature.id]);
+          selected = true;
+        }
+      }
+      if (bounds) this.map.fitBounds([[bounds[0],bounds[1]],[bounds[2],bounds[3]]], {padding:60,maxZoom:21,duration:350});
+      if (!selected) this.$message.info('已定位差异范围；历史几何未显示，现有选中图斑不代表该差异。');
     },
     // 保存 422 定位（E2-d，2026-11-23）：后端 details 带 feature_index（提交 FC 的
     // 0 起下标，与 draw.getAll().features 同序）与 reason。此前只回显"无法保存：
@@ -2710,6 +2778,10 @@ h1 {
 .feature-selection strong, .feature-row span { overflow-wrap: anywhere; }
 .feature-list summary { cursor: pointer; font-weight: 700; }
 .topology-report[open] { max-height: 240px; overflow-y: auto; }
+.revision-compare { max-height: 380px; overflow-y: auto; font-size: 12px; line-height: 1.5; }
+.revision-compare label { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 6px 0; }
+.revision-compare select { min-width: 75px; }
+.revision-compare small { display: block; overflow-wrap: anywhere; }
 .feature-list > input, .feature-list > select { box-sizing: border-box; width: 100%; margin-top: 6px; }
 .feature-navigation { display: flex; gap: 6px; margin: 7px 0; }
 .feature-navigation button { flex: 1; }

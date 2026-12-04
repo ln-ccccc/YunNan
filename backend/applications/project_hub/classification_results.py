@@ -159,6 +159,28 @@ def list_classification_revisions(project_id, result_id):
     }
 
 
+def compare_classification_revisions(project_id, result_id, from_revision, to_revision):
+    from applications.project_hub.revision_diff import RevisionDiffError, compare_snapshots
+
+    result = _result_for_project(project_id, result_id)
+    items = []
+    for number in (from_revision, to_revision):
+        item = ClassificationRevision.query.filter_by(result_id=result.id, revision_no=number).first()
+        if item is None:
+            raise ValueError("分类成果修订不存在")
+        items.append(item)
+    try:
+        diff = compare_snapshots(*(json.loads(item.feature_collection_json) for item in items))
+    except (RevisionDiffError, TypeError, ValueError) as error:
+        raise ClassificationValidationError("历史修订快照无法比较", {
+            "code":"INVALID_REVISION_SNAPSHOT", "reason":str(error),
+        }) from error
+    def metadata(item):
+        return {"revision_no":item.revision_no, "author":item.author, "source":item.source,
+                "created_at":to_utc_z(item.create_time), "feature_count":item.feature_count}
+    return {"result_id":result.id, "from_revision":metadata(items[0]), "to_revision":metadata(items[1]), **diff}
+
+
 def _load_roi_geometry(project_id, mine_resource_id, mine_fid):
     project = Project.query.filter_by(id=project_id, deleted_at=None).first()
     if project is None:

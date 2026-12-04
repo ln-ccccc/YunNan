@@ -251,6 +251,28 @@ test('重画检查期间画布变化不能套用过期预览', async () => {
   assert.ok(warnings.some((m)=>m.includes('画布已改变')));
 });
 
+test('版本对比请求期间切换版本不显示旧结果', async () => {
+  const response=deferred();
+  const methods=componentWith({compareClassificationRevisions:()=>response.promise});
+  const ctx={context:{projectId:1,resultId:2},reloadSeq:1,compareFrom:0,compareTo:1,comparing:false,comparison:null,
+    isSketching:()=>false,$message:{error(){throw Error('不应对新选择显示旧请求错误');}}};
+  const pending=methods.compareRevisions.call(ctx);
+  ctx.compareTo=2;
+  response.resolve({from_revision:{revision_no:0},to_revision:{revision_no:1},changes:[]});
+  await pending;
+  assert.equal(ctx.comparison,null);
+  assert.equal(ctx.comparing,false);
+});
+
+test('画布有未保存修改时比较定位不改选中状态', () => {
+  const methods=componentWith({});let selected=0,located=0;
+  const ctx={map:{fitBounds(){located++;}},draw:{getAll:()=>collection([feature('d1','old-1')])},isSketching:()=>false,
+    comparison:{to_revision:{revision_no:1}},result:{current_revision_no:1},isDirty:true,
+    changeDrawMode(){selected++;},setSelectedDrawIds(){selected++;},$message:{info(){}}};
+  methods.locateRevisionDifference.call(ctx,{feature_id:'old-1',after_bounds:[100,25,101,26]});
+  assert.equal(located,1);assert.equal(selected,0);
+});
+
 test('恢复草稿弹窗等待时开始绘制，不能覆盖临时画布', async () => {
   const confirm = deferred();
   let mode = 'simple_select';

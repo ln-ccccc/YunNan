@@ -90,6 +90,13 @@ export async function getClassificationRevisions(projectId, resultId) {
   return response.data.data;
 }
 
+export async function compareClassificationRevisions(projectId, resultId, fromRevision, toRevision) {
+  const response = await classificationClient.get(resultUrl(projectId, resultId, '/revisions/compare'), {
+    params: { from_revision:fromRevision, to_revision:toRevision }, timeout:60000,
+  });
+  return response.data.data;
+}
+
 // 智能复核线索（只读）：细碎图斑按面积升序，每条带 feature_id，整份带依据的修订号（契约 §6.3）。
 // 不传阈值用服务端默认值（100 m²）
 export async function getClassificationQualityReview(projectId, resultId, thresholdM2 = null) {

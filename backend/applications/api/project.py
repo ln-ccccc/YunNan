@@ -629,6 +629,24 @@ def classification_revision_list_api(project_id, result_id):
         return _classification_error_response(error)
 
 
+@project_api.get("/<int:project_id>/classification-results/<int:result_id>/revisions/compare")
+@login_required
+def classification_revision_compare_api(project_id, result_id):
+    from applications.project_hub.classification_results import compare_classification_revisions
+
+    try:
+        numbers = []
+        for field in ("from_revision", "to_revision"):
+            values = request.args.getlist(field)
+            text = values[0] if len(values) == 1 else ""
+            if not text.isascii() or not text.isdigit() or len(text) > 16 or int(text) > 2 ** 53 - 1:
+                raise ClassificationValidationError("版本参数无效", {"field":field, "reason":"必须是非负安全整数"})
+            numbers.append(int(text))
+        return success_api(data=compare_classification_revisions(project_id, result_id, *numbers))
+    except Exception as error:
+        return _classification_error_response(error)
+
+
 @project_api.get("/<int:project_id>/classification-results/<int:result_id>/quality-review")
 @login_required
 def classification_result_quality_review_api(project_id, result_id):
