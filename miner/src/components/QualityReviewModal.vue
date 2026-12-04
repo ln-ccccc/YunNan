@@ -88,7 +88,7 @@
               </h4>
               <table v-if="report.suspects.length" class="review-table">
                 <thead>
-                  <tr><th>#</th><th>类别</th><th>面积（m²）</th><th>质心坐标</th></tr>
+                  <tr><th>#</th><th>类别</th><th>面积（m²）</th><th>质心坐标</th><th v-if="locatable">定位</th></tr>
                 </thead>
                 <tbody>
                   <tr v-for="row in report.suspects" :key="row.feature_index">
@@ -96,13 +96,18 @@
                     <td>{{ formatClass(row) }}</td>
                     <td>{{ formatArea(row.area_m2) }}</td>
                     <td class="mono">{{ formatCentroid(row.centroid) }}</td>
+                    <td v-if="locatable">
+                      <a v-if="row.feature_id" class="locate-link" :href="locateUrl(row)">在编辑器中定位</a>
+                      <span v-else class="locate-link" title="这条图斑没有稳定编号，只能在编辑器里手动查找">无编号</span>
+                    </td>
                   </tr>
                 </tbody>
               </table>
               <p v-else class="empty-block">当前阈值下未发现细碎图斑。</p>
 
               <p v-if="editable" class="review-note">
-                修订请进入 GeoView 编辑器：选中对应图斑修改地类或删除细碎图斑后保存新版本。
+                点「在编辑器中定位」直接跳到该图斑；或「去编辑器修订」后在编辑器里用「上一处 / 下一处」逐个处理。
+                修改地类或删除细碎图斑后保存新版本，线索会按新版本重新筛查。
               </p>
             </template>
           </template>
@@ -110,7 +115,7 @@
 
         <div class="modal-footer">
           <button class="btn-cancel" type="button" @click="$emit('close')">关闭</button>
-          <a v-if="editable && editorUrl" class="btn-submit" :href="editorUrl">去编辑器修订</a>
+          <a v-if="editable && editorUrl" class="btn-submit" :href="reviewEditorUrl || editorUrl">去编辑器修订</a>
         </div>
       </div>
     </div>
@@ -119,8 +124,9 @@
 
 <script setup>
 import axios from 'axios';
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { formatLandClass } from '../utils/landClassLabels.js';
+import { withReviewParams } from '../utils/qualityReviewEditorUrl.js';
 import {
   MAX_SMALL_AREA_THRESHOLD_M2,
   THRESHOLD_PRESETS_M2,
@@ -148,6 +154,23 @@ const loading = ref(false);
 const error = ref('');
 const report = ref(null);
 const threshold = ref(100);
+
+// 线索能带进编辑器定位的前提：按当前已保存版本算的（vector_source=current）、带修订号，且成果可编辑。
+// 回退 auto 的线索没有版本约束力，只提供普通的编辑器入口
+const locatable = computed(() => Boolean(
+  props.editable && props.editorUrl && report.value?.vector_source === 'current'
+  && Number.isSafeInteger(report.value?.revision_no),
+));
+const reviewEditorUrl = computed(() => (locatable.value
+  ? withReviewParams(props.editorUrl, { revisionNo: report.value.revision_no, thresholdM2: report.value.small_area_threshold_m2 })
+  : ''));
+const locateUrl = (row) => (locatable.value && row.feature_id
+  ? withReviewParams(props.editorUrl, {
+    revisionNo: report.value.revision_no,
+    thresholdM2: report.value.small_area_threshold_m2,
+    featureId: row.feature_id,
+  })
+  : '');
 
 // 阈值按项目记住（localStorage）：浏览器禁用存储时也能正常筛查，只是每次回到默认值
 const thresholdStorage = () => {
@@ -292,6 +315,7 @@ const formatCentroid = (centroid) => {
   border-radius: 6px; padding: 8px 18px; cursor: pointer; font-size: 13px;
 }
 a.btn-submit { text-decoration: none; }
+.locate-link { color: #2f6f61; white-space: nowrap; }
 .btn-submit {
   background: #2f6f61; color: #fff; border: none; border-radius: 6px;
   padding: 8px 18px; cursor: pointer; font-size: 13px;

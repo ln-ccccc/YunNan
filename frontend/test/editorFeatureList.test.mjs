@@ -80,3 +80,19 @@ test('绘制中保存本机草稿只使用此前已完成的图斑', () => {
   assert.equal(completedDraftJson(true, before, during), before);
   assert.equal(completedDraftJson(false, before, during), during);
 });
+test('几何指纹：任何一个顶点移动都改变指纹，不足一厘米的位移不变', () => {
+  const { geometryStamp } = editorFeatures;
+  const moved = (geometry, index, dx) => ({
+    ...geometry,
+    coordinates: [[...geometry.coordinates[0].map((point, i) => (i === index ? [point[0] + dx, point[1]] : point))]],
+  });
+  assert.equal(geometryStamp(square), geometryStamp(JSON.parse(JSON.stringify(square))));
+  for (const index of [0, 1, 2, 3]) {
+    assert.notEqual(geometryStamp(moved(square, index, 1e-6)), geometryStamp(square), `第 ${index} 个顶点移动后指纹应变化`);
+  }
+  assert.equal(geometryStamp(moved(square, 1, 1e-9)), geometryStamp(square));
+  const multi = { type: 'MultiPolygon', coordinates: [square.coordinates, square.coordinates] };
+  assert.notEqual(geometryStamp(multi), geometryStamp(square));
+  assert.notEqual(geometryStamp({ ...square, coordinates: [square.coordinates[0], square.coordinates[0]] }), geometryStamp(square), '多一个内环');
+  assert.equal(geometryStamp(null), geometryStamp(undefined));
+});

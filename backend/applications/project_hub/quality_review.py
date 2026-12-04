@@ -145,8 +145,12 @@ def build_result_quality_review(project_id, result_id, small_area_threshold_m2=N
         stat["count"] += 1
         stat["area_m2"] += area
         if area < threshold:
+            feature_id = properties.get("feature_id")
             suspects.append({
                 "feature_index": index,
+                # 稳定身份：编辑器按它在画布上定位。下标只对本次响应的集合顺序有效，
+                # 保存一版之后就会漂移（2026-12-04）
+                "feature_id": feature_id if isinstance(feature_id, str) and feature_id else None,
                 "class_code": class_code,
                 "class_name": class_name,
                 "area_m2": round(area, 2),
@@ -170,6 +174,9 @@ def build_result_quality_review(project_id, result_id, small_area_threshold_m2=N
         "year": summary.get("year"),
         "vector_status": summary.get("vector_status"),
         "vector_source": source,
+        # 线索依据的修订号：vector_source 为 current 时才有约束力，编辑器据此确认
+        # 线索与画布是同一版本，对不上就不按线索定位
+        "revision_no": result.current_revision_no,
         "feature_count": len(features),
         "class_kind_count": len(class_rows),
         "total_area_m2": round(total_area, 2),

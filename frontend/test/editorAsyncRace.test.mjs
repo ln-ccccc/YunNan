@@ -51,7 +51,7 @@ test('保存期间完成新编辑并开始绘制，草稿以新修订记录正�
     draw, history, reloadSeq:1, editGeneration:1, saving:false, lastCompletedDrawJson:JSON.stringify(current),
     currentDrawJson:methods.currentDrawJson, isSketching:methods.isSketching, applyFeatureIdMap:methods.applyFeatureIdMap,
     syncHistoryState:methods.syncHistoryState, refreshFeatureRows(){}, syncLocalDraft(){},
-    validationCoordinator:{savedUnchanged(){}}, loadRevisions:async()=>true,
+    validationCoordinator:{savedUnchanged(){}}, loadRevisions:async()=>true, refreshReviewAfterSave(){},
     $message:{warning(){}, error(message){errors.push(message);}},
   };
   const pending = methods.saveDrawing.call(ctx);

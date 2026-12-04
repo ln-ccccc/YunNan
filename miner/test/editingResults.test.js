@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { filterEditingResults, normalizeEditingState, editingEditorUrl } from '../src/utils/editingResults.js';
 
 const rows = [
@@ -27,4 +28,14 @@ test('编辑链接仅携带固定来源枚举，不接受任意跳转地址', ()
   const url = new URL(editingEditorUrl('http://localhost:3000', { href: 'http://10.0.0.5:4000/#/editing', hostname: '10.0.0.5' }, 106, 27));
   assert.equal(url.origin, 'http://10.0.0.5:3000'); assert.equal(url.pathname, '/classification-results/editor');
   assert.equal(url.searchParams.get('source'), 'editing'); assert.equal(url.searchParams.get('return_to'), null);
+});
+
+test('图斑编辑列表的返回状态只用一次：用完即删，存着的项目已不存在时丢弃', () => {
+  const source = readFileSync(new URL('../src/components/EditingView.vue', import.meta.url), 'utf8');
+  assert.match(source, /const forgetStoredState = \(\) => \{\s*restoredState = null;\s*try \{ window\.sessionStorage\.removeItem\(STORAGE_KEY\); \}/);
+  const load = source.slice(source.indexOf('const loadResults = async () => {'), source.indexOf('const statusText ='));
+  assert.match(load, /forgetStoredState\(\);/);
+  assert.doesNotMatch(load, /restoredState = null/, '不得只清内存变量而把会话存储里的旧状态留下');
+  const projects = source.slice(source.indexOf('const loadProjects = async () => {'), source.indexOf('const EDITABLE_STATUS'));
+  assert.match(projects, /!projects\.value\.some\(\(p\) => p\.id === restoredState\.projectId\)\) forgetStoredState\(\);/);
 });

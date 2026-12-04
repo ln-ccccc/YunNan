@@ -262,6 +262,28 @@ v1 不定义面向客户端的处理中状态；若后续需要暴露处理中�
 未声明的读到上限即停）、`backend/test_geometry_engine.py`（不变量与属性测试，「引擎只封装 GEOS」源码守卫，
 参数与对照实验所用的数值钉在一起）。
 
+### 6.3 质量复核与编辑器的复核线索（只读；2026-12-04 补记）
+
+`GET /api/projects/<project_id>/classification-results/<result_id>/quality-review?small_area_threshold_m2=<1 ~ 1000000>`
+按当前版本（`current` 从未落库或成果 `vector_failed` 时回退 `auto`）统计地类构成，并列出面积小于阈值的细碎图斑线索，
+按面积升序最多 200 条。非法阈值返回 `400`。响应里与定位有关的字段：
+
+| 字段 | 含义 | 约束 |
+| --- | --- | --- |
+| `vector_source` | 线索依据的集合：`current` / `auto` / `none` | 只有 `current` 的线索对应一个已保存版本 |
+| `revision_no` | 线索依据的修订号 | 消费方必须同时看 `vector_source`；`auto` 的线索没有版本约束力 |
+| `suspects[].feature_id` | 图斑的稳定身份，供编辑器在画布上定位 | 数据里没有 `feature_id` 时为 `null`，消费方不得改用 `feature_index` 代替 |
+| `suspects[].feature_index` | 在本次响应集合里的 0 起下标 | 只对本次响应有效，保存一版之后即漂移，不得持久化或跨请求使用 |
+
+编辑器入口是可选的兼容参数，缺省时行为与不带参数完全一致：`review=1` 进入复核线索导航，`review_revision` 是 Miner
+跳转时看到的修订号，`review_threshold` 是当时的阈值（m²），`review_focus` 是优先定位的 `feature_id`。编辑器加载成果后重新
+请求复核接口，`revision_no` 与画布的当前版本一致才启用线索导航，否则只普通打开并提示；线索导航只用 `feature_id`，按画布
+现状跳过已删除或面积已不小于阈值的图斑，保存成功后按新版本重新请求。复核进度不落库，也不写入浏览器存储。
+
+测试：`backend/test_quality_review.py`（统计 / 阈值 / 回退 / `feature_id` 与 `revision_no`）、
+`frontend/test/editorReview.test.mjs`（参数解析、版本绑定、画布现状筛选与上下条）、`miner/test/qualityReviewEditorUrl.test.js`
+（跳转链接只追加受控参数）。
+
 ## 7. 409 与 422 语义
 
 | HTTP status | 何时使用 | `data.details` 的最小内容 | 禁止的行为 |

@@ -155,6 +155,15 @@
             <small>{{ selectedDrawIds.length ? (mixedClassSelection ? '选中图斑地类混合，点击批量改类' : '选中图斑，点击修改地类') : '无选中图斑：点击设置新建默认地类' }}</small>
             <button class="panel-toggle" type="button" title="收起，给地图腾出宽度" @click="togglePanel('class')">收起</button>
           </div>
+          <div v-if="reviewLoading || reviewActive" class="review-strip" data-test="review-strip">
+            <strong>复核线索</strong>
+            <span>{{ reviewLoading ? '读取中…' : reviewPositionLabel }}</span>
+            <div class="feature-navigation">
+              <button type="button" :disabled="reviewLoading || sketching || !pendingReviewSuspects.length" @click="stepReview(-1)">上一处</button>
+              <button type="button" :disabled="reviewLoading || sketching || !pendingReviewSuspects.length" @click="stepReview(1)">下一处</button>
+            </div>
+            <small v-if="!reviewLoading">面积小于 {{ reviewThreshold }} m² 的图斑，从小到大逐个查看；删除或放大后自动跳过，保存后重新筛查。</small>
+          </div>
           <button
             v-for="definition in result.classes || []"
             :key="definition.class_code"
@@ -262,6 +271,7 @@ import '@mapbox/mapbox-gl-draw/dist/mapbox-gl-draw.css';
 
 import {
   exportClassificationResult,
+  getClassificationQualityReview,
   getClassificationResult,
   getClassificationRevisions,
   getClassificationSourceImagery,
@@ -299,7 +309,8 @@ import {
   rewriteFeatureCollectionJson,
 } from '@/utils/classificationEditor.mjs';
 import { createEditorHistory } from '@/utils/classificationEditorHistory.mjs';
-import { featureSummary, selectionClass, filterFeatureRows, shortcutAction, survivingSelection, setEditorMode, canApplyMerge, locateCollection, unsavedWork, completedDraftJson, hoveredFeatureId } from '@/utils/editorFeatureList.mjs';
+import { bindReviewSuspects, neighboringReviewSuspect, pendingReviewSuspects, readReviewContext } from '@/utils/editorReview.mjs';
+import { featureSummary, selectionClass, filterFeatureRows, shortcutAction, survivingSelection, setEditorMode, canApplyMerge, locateCollection, unsavedWork, completedDraftJson, hoveredFeatureId, geometryStamp } from '@/utils/editorFeatureList.mjs';
 import {
   SOURCE_IMAGERY_LAYER_ID,
   SOURCE_IMAGERY_SOURCE_ID,
@@ -467,6 +478,12 @@ export default {
       featureClassFilter: '',
       fillOpacity: 0.2,
       outlineOnly: false,
+      // 复核线索导航（Miner「智能复核」跳转带来，契约 §6.3）：线索按 feature_id 记录，只存在内存里；
+      // 是否仍需处理按画布现状即时判断，不落库、不写浏览器存储
+      reviewActive: false,
+      reviewLoading: false,
+      reviewSuspects: [],
+      reviewThreshold: null,
       // 选中面的地类集合（合并按钮置灰依据，E2-b）：与 selectedDrawIds 同步维护，
       // 只经 setSelectedDrawIds 写入
       selectedClassCodes: [],
@@ -528,6 +545,26 @@ export default {
       return this.featureRows.filter((row) => ids.has(row.id));
     },
     selectedArea() { return this.selectedRows.reduce((sum, row) => sum + row.area, 0); },
+    // 图斑编号（properties.feature_id）→ 图斑行。复核线索只认编号，画布内部的 draw id 不对外
+    featureByLabel() {
+      const byLabel = new globalThis.Map();
+      for (const row of this.featureRows) {
+        if (row.label && !byLabel.has(row.label)) byLabel.set(row.label, row);
+      }
+      return byLabel;
+    },
+    selectedReviewFeatureId() { return this.selectedRows.length === 1 ? this.selectedRows[0].label : null; },
+    pendingReviewSuspects() {
+      if (!this.reviewActive) return [];
+      return pendingReviewSuspects(this.reviewSuspects, this.reviewThreshold, (featureId) => this.featureByLabel.get(featureId)?.area ?? null);
+    },
+    reviewPositionLabel() {
+      const pending = this.pendingReviewSuspects;
+      if (!pending.length) return this.reviewSuspects.length ? '线索都已处理，保存后重新筛查' : '当前阈值下没有细碎图斑';
+      const index = pending.findIndex((item) => item.featureId === this.selectedReviewFeatureId);
+      const row = index < 0 ? null : this.featureByLabel.get(pending[index].featureId);
+      return index < 0 ? `共 ${pending.length} 处待处理` : `第 ${index + 1} / ${pending.length} 处 · 约 ${this.formatArea(row?.area)} m²`;
+    },
     // 绘制进行中（响应式，供模板用；判定口径同 isSketching）
     sketching() {
       return this.drawMode === SKETCH_MODE;
@@ -549,6 +586,8 @@ export default {
   created() {
     this.draftSessionId = this.newDraftSession();
     this.draftWriteQueue = Promise.resolve(true);
+    // 被恢复进画布的其他会话/旧版草稿（{ key, draft }）：当前会话的草稿落盘后清掉原那份
+    this.adoptedDrafts = [];
     // 编辑完成后的权威校验（2026-11-24）：面的合法性由后端几何引擎判定，与保存共用同一个
     // 判定函数。此前前端自带三套几何判定（turf booleanWithin、采样式越界检测、手写的有效性
     // 镜像），真实数据上 33% 的图斑被误报越界。
@@ -680,6 +719,10 @@ export default {
       this.context = readClassificationResultContext(window.location.search);
       this.result = null;
       this.revisions = [];
+      // 复核线索随成果一起复位；在途的线索响应按 reloadSeq 作废
+      this.reviewSuspects = [];
+      this.reviewActive = false;
+      this.reviewLoading = false;
       this.revisionsLoading = false;
       this.loadError = '';
       this.isDirty = false;
@@ -920,6 +963,8 @@ export default {
         this.fitToCurrentFeatures(bounds);
         // 误刷新 / 误关闭 / 崩溃之前留下的未保存修改存在本机：画布就绪后问用户要不要恢复
         this.offerDraftRestore(this.reloadSeq);
+        // 从「智能复核」跳进来的：线索按已保存版本计算，恢复草稿与否都不影响它按 feature_id 定位
+        this.startReviewMode();
       });
     },
     async loadSourceImagery() {
@@ -1104,15 +1149,25 @@ export default {
     },
     refreshFeatureRows() {
       if (!this.draw) { this.featureRows = []; return; }
+      // 每次状态同步都会走到这里（顶点拖动时每秒几十次）：几何只算数字指纹，
+      // 没变的图斑沿用同一个行对象，全都没变时连数组都不换——界面不会因此重绘
+      const cache = this.featureSummaryCache;
       const next = new globalThis.Map();
-      this.featureRows = this.draw.getAll().features.map((feature) => {
-        const key = JSON.stringify(feature.geometry);
-        const cached = this.featureSummaryCache.get(feature.id);
-        const row = cached?.key === key ? { ...cached.row, label: feature.properties?.feature_id || String(feature.id), classCode: feature.properties?.class_code } : featureSummary(feature);
+      const features = this.draw.getAll().features;
+      const rows = [];
+      let unchanged = features.length === this.featureRows.length;
+      features.forEach((feature, index) => {
+        const label = feature.properties?.feature_id || String(feature.id);
+        const classCode = feature.properties?.class_code;
+        const key = `${label}\u0000${classCode}\u0000${geometryStamp(feature.geometry)}`;
+        const cached = cache.get(feature.id);
+        const row = cached?.key === key ? cached.row : featureSummary(feature);
+        if (unchanged && this.featureRows[index] !== row) unchanged = false;
         next.set(feature.id, { key, row });
-        return row;
+        rows.push(row);
       });
       this.featureSummaryCache = next;
+      if (!unchanged) this.featureRows = rows;
     },
     className(code) {
       const definition = (this.result?.classes || []).find((item) => String(item.class_code) === String(code));
@@ -1140,6 +1195,72 @@ export default {
       const index = rows.findIndex((row) => row.id === this.selectedDrawIds[0]);
       const next = index < 0 ? (direction < 0 ? rows.length - 1 : 0) : (index + direction + rows.length) % rows.length;
       this.locateFeature(rows[next].id);
+    },
+    // ── 复核线索导航（契约 §6.3）────────────────────────────────────────────
+    // 入口：Miner「智能复核」→「去编辑器修订」。加载成果后重新向复核接口要线索，
+    // 修订号与画布一致才启用；之后「上一处 / 下一处」在仍需处理的线索间循环，
+    // 保存成功后按新版本重新筛查。线索与进度都只在内存里。
+    async startReviewMode() {
+      const context = readReviewContext(window.location.search);
+      if (!context || !this.context || !this.draw) return;
+      this.reviewThreshold = context.threshold;
+      this.reviewLoading = true;
+      const seq = this.reloadSeq;
+      try {
+        await this.loadReviewSuspects({ seq, focus: context.focus });
+      } catch (error) {
+        if (seq !== this.reloadSeq) return;
+        this.reviewActive = false;
+        this.$message.warning(error?.message || '复核线索读取失败，可继续手工编辑');
+      } finally {
+        if (seq === this.reloadSeq) this.reviewLoading = false;
+      }
+    },
+    async loadReviewSuspects({ seq = this.reloadSeq, focus = null, announce = false } = {}) {
+      const { projectId, resultId } = this.context || {};
+      if (!projectId || !resultId) return false;
+      const payload = await getClassificationQualityReview(projectId, resultId, this.reviewThreshold);
+      // 切换成果 / 卸载后晚到的响应不落地
+      if (seq !== this.reloadSeq || !this.result || !this.draw) return false;
+      const suspects = bindReviewSuspects(payload, this.result.current_revision_no);
+      if (!suspects) {
+        this.reviewActive = false;
+        this.$message.info('成果已有新版本，复核线索未启用；请重新加载后再试');
+        return false;
+      }
+      this.reviewThreshold = payload.small_area_threshold_m2;
+      this.reviewSuspects = suspects;
+      this.reviewActive = true;
+      if (focus && !announce) this.locateFeatureLabel(focus);
+      if (announce) this.$message.success(`已按 V${this.result.current_revision_no} 重新筛查：${this.pendingReviewSuspects.length} 处细碎线索待处理`);
+      return true;
+    },
+    stepReview(direction) {
+      if (this.isSketching() || this.reviewLoading) return;
+      const next = neighboringReviewSuspect(this.pendingReviewSuspects, this.selectedReviewFeatureId, direction);
+      if (!next) {
+        this.$message.info('复核线索都已处理；保存后按新版本重新筛查');
+        return;
+      }
+      this.locateFeatureLabel(next.featureId);
+    },
+    // 复核线索是按已保存版本算的：有了新版本就重新筛查。失败只提示，不影响「已保存」这个事实
+    refreshReviewAfterSave(stillOwnsState) {
+      if (!this.reviewActive) return;
+      const seq = this.reloadSeq;
+      this.reviewLoading = true;
+      this.loadReviewSuspects({ seq, announce: true })
+        .catch((error) => {
+          if (!stillOwnsState() || seq !== this.reloadSeq) return;
+          this.$message.warning(error?.message || '复核线索重新筛查失败，可点击「重新加载」重试');
+        })
+        .finally(() => {
+          if (seq === this.reloadSeq) this.reviewLoading = false;
+        });
+    },
+    locateFeatureLabel(featureId) {
+      const row = this.featureByLabel.get(featureId);
+      if (row) this.locateFeature(row.id);
     },
     activateSelect() {
       if (!this.draw || this.saving || this.isSketching()) return;
@@ -1240,10 +1361,22 @@ export default {
         // 刚打开成果时还没有过修改，不算：那时本机的草稿可能正是要恢复的
         this.draftHadEdits = false;
         this.draftWriteQueue = this.draftWriteQueue.then(() => clearEditDraft(key));
+        // 恢复后没另外落过盘就回到了已保存状态（如恢复后直接放弃）：被恢复的那份也一并清掉
+        this.releaseAdoptedDrafts();
       }
     },
     currentDraftKey() {
       return this.context?.resultId ? sessionDraftKey(this.context.projectId, this.context.resultId, this.draftSessionId) : null;
+    },
+    // 被恢复进画布的其他会话 / 旧版草稿：当前会话的草稿已经落盘（或画布已回到已保存状态），
+    // 原那份没有再留着的意义。只清「用户确认恢复时看到的那一份」，别的标签页之后又写过的不动
+    async releaseAdoptedDrafts() {
+      const pending = this.adoptedDrafts || [];
+      this.adoptedDrafts = [];
+      for (const entry of pending) {
+        const result = await this.draftWriteQueue.then(() => clearEditDraftIfUnchanged(entry.key, entry.draft));
+        if (result === 'failed') this.adoptedDrafts.push(entry);
+      }
     },
     async writeLocalDraft(key) {
       // 定时器触发时成果可能已切换、或已不再有未保存修改：那都不是这次要存的内容
@@ -1259,6 +1392,8 @@ export default {
       this.draftWriteQueue = this.draftWriteQueue.then(() => saveEditDraft(key, draft));
       const saved = await this.draftWriteQueue;
       if (!saved) this.$message.error('本机草稿保存失败，请先导出草稿 GeoJSON，避免未保存修改丢失。');
+      // 当前会话的草稿已落盘：被恢复进来的那些原草稿可以清了
+      if (saved) await this.releaseAdoptedDrafts();
       return saved;
     },
     async flushLocalDraft() {
@@ -1312,7 +1447,9 @@ export default {
           ).then(() => 'restore', (reason) => reason);
           if (pauseIfEditing()) return;
           if (choice === 'restore') {
-            this.restoreLocalDraft(draft);
+            // 恢复进画布的草稿归当前编辑会话：记下原键，等当前会话的草稿落盘（或画布回到已保存
+            // 状态）再清。否则「刷新 → 恢复 → 保存」之后每次打开都会再把同一份草稿提示一遍
+            if (this.restoreLocalDraft(draft)) this.adoptedDrafts.push(entry);
             return;
           }
           if (choice === 'cancel') await this.discardStoredDraft(entry.key, draft, seq);
@@ -1341,21 +1478,22 @@ export default {
         if (result === 'failed') this.$message.error('本机草稿删除失败，请检查浏览器存储权限。');
       }
     },
+    // 把本机草稿放回画布；成功返回 true。调用方据此决定这份草稿是否归当前会话
     restoreLocalDraft(draft) {
       if (this.isDirty || this.isSketching()) {
         this.$message.warning('画布已有未保存内容，本机草稿未恢复。');
-        return;
+        return false;
       }
       let featureCollection;
       try {
         featureCollection = JSON.parse(draft.drawJson);
       } catch (error) {
         this.$message.error('本机草稿已损坏，无法恢复');
-        return;
+        return false;
       }
       if (!featureCollection || !Array.isArray(featureCollection.features)) {
         this.$message.error('本机草稿内容不完整，无法恢复');
-        return;
+        return false;
       }
       this.suppressDrawEvents = true;
       try {
@@ -1369,6 +1507,7 @@ export default {
       this.syncHistoryState();
       this.setSelectedDrawIds([]);
       this.$message.success('已恢复未保存的修改；确认无误后请点击「保存新版本」');
+      return true;
     },
     downloadLocalDraft(draft) {
       let collection;
@@ -1845,6 +1984,7 @@ export default {
           // 保存事务已成功：先解除 saving（工具栏立即可用），再发不阻塞的版本刷新
           // ——版本接口慢时按钮不再被占到刷新结束
           this.saving = false;
+          this.refreshReviewAfterSave(stillOwnsState);
           this.loadRevisions().catch(() => {
             if (!stillOwnsState()) return;
             this.$message.warning(`已保存为 V${saved.current_revision_no}；版本列表刷新失败，可手动刷新查看。`);
@@ -1865,6 +2005,7 @@ export default {
         this.$message.success(`已保存为 V${saved.current_revision_no}`);
         // 同上：先解除 saving，再发不阻塞的版本刷新
         this.saving = false;
+        this.refreshReviewAfterSave(stillOwnsState);
         this.loadRevisions().catch(() => {
           if (!stillOwnsState()) return;
           this.$message.warning(`已保存为 V${saved.current_revision_no}；版本列表刷新失败，可手动刷新查看。`);
@@ -2263,13 +2404,16 @@ h1 {
 
 .panel-toggle:hover { color: var(--primary-color); }
 
-.feature-selection, .feature-list, .fill-control {
+.feature-selection, .feature-list, .fill-control, .review-strip {
   display: block;
   margin-top: 12px;
   color: var(--text-secondary);
   font-size: 12px;
   line-height: 1.5;
 }
+.review-strip { padding: 8px; border: 1px solid rgba(245, 158, 11, 0.45); border-radius: 6px; background: rgba(245, 158, 11, 0.08); }
+.review-strip > span { margin-left: 8px; }
+.review-strip small { display: block; color: var(--text-muted); }
 .feature-selection strong, .feature-row span { overflow-wrap: anywhere; }
 .feature-list summary { cursor: pointer; font-weight: 700; }
 .feature-list > input, .feature-list > select { box-sizing: border-box; width: 100%; margin-top: 6px; }

@@ -205,3 +205,45 @@ test('离开守卫完成后仍有新编辑时，卸载前先保存最后快照',
   editor.beforeUnmount();
   assert.deepEqual(calls, ['save:1:2:session', 'destroy']);
 });
+
+test('恢复其他会话的草稿后，当前会话的草稿一落盘就清掉被恢复的那份；删不掉的留着下次再试', async () => {
+  const { completedDraftJson } = await import('../src/utils/editorFeatureList.mjs');
+  const source = readFileSync(new URL('../src/views/mainfun/ClassificationResultEditor.vue', import.meta.url), 'utf8');
+  const methodsStart = source.indexOf('    currentDraftKey() {');
+  const methodsEnd = source.indexOf('    // 打开成果时看本机有没有它的草稿', methodsStart);
+  const methods = source.slice(methodsStart, methodsEnd).trim().replace(/,\s*$/, '');
+  const cleared = [];
+  let outcome = 'deleted';
+  const editor = new Function('sessionDraftKey', 'saveEditDraft', 'completedDraftJson', 'clearEditDraftIfUnchanged', `return ({${methods}})`)(
+    draftStore.sessionDraftKey,
+    async () => true,
+    completedDraftJson,
+    async (key, draft) => { cleared.push([key, draft]); return outcome; },
+  );
+  Object.assign(editor, {
+    context: { projectId: 85, resultId: 12 }, result: { current_revision_no: 34 }, draftSessionId: 'new',
+    draftWriteQueue: Promise.resolve(true), isDirty: true, draw: {}, lastCompletedDrawJson: '{"features":[]}',
+    currentDrawJson: () => '{"features":[]}', isSketching: () => false, $message: { error() {} },
+  });
+  // 刷新页面 → 恢复的是上一个会话（或旧版单键）的草稿：它被恢复进画布后归当前会话
+  const adopted = { key: draftKey(85, 12), draft: { baseRevision: 34, drawJson: '{"features":[]}' } };
+  editor.adoptedDrafts = [adopted];
+  assert.equal(await editor.writeLocalDraft(editor.currentDraftKey()), true);
+  assert.deepEqual(cleared, [[adopted.key, adopted.draft]], '新键落盘后原那份按「内容未变」条件清除');
+  assert.deepEqual(editor.adoptedDrafts, []);
+  outcome = 'failed';
+  editor.adoptedDrafts = [adopted];
+  await editor.releaseAdoptedDrafts();
+  assert.deepEqual(editor.adoptedDrafts, [adopted], '存储写入失败不丢，下次再清');
+});
+
+test('恢复分支只在草稿真的进了画布时登记待释放；回到已保存状态时也释放', () => {
+  const source = readFileSync(new URL('../src/views/mainfun/ClassificationResultEditor.vue', import.meta.url), 'utf8');
+  const restore = source.slice(source.indexOf("if (choice === 'restore') {"), source.indexOf("if (choice === 'cancel') await this.discardStoredDraft"));
+  assert.match(restore, /if \(this\.restoreLocalDraft\(draft\)\) this\.adoptedDrafts\.push\(entry\);/);
+  const restoreMethod = source.slice(source.indexOf('    restoreLocalDraft(draft) {'), source.indexOf('    downloadLocalDraft(draft) {'));
+  assert.match(restoreMethod, /return false;/, '画布已有内容或草稿损坏时不登记');
+  assert.match(restoreMethod, /\$message\.success\('已恢复未保存的修改[^']*'\);\s*return true;/);
+  const sync = source.slice(source.indexOf('    syncLocalDraft() {'), source.indexOf('    currentDraftKey() {'));
+  assert.match(sync, /this\.releaseAdoptedDrafts\(\);/);
+});

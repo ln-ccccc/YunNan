@@ -106,6 +106,12 @@ const totalPages = computed(() => Math.max(1, Math.ceil(filteredResults.value.le
 const visibleResults = computed(() => filteredResults.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE));
 const effectivenessText = computed(() => ({ current: '有效或未知', all: '全部成果', superseded: '已被取代' }[filters.effectiveness]));
 const scrollContainer = () => document.querySelector('.content-area.scrollable');
+// 返回状态只用一次：从编辑器回来时恢复项目、筛选、页码与滚动位置，用完即删。
+// 留着的话，同一标签页里之后换过项目再进本页，会被旧项目的选中状态带偏
+const forgetStoredState = () => {
+  restoredState = null;
+  try { window.sessionStorage.removeItem(STORAGE_KEY); } catch (_) { /* 会话存储不可用不阻止编辑 */ }
+};
 const rememberState = () => {
   try {
     const state = normalizeEditingState({ ...filters, projectId: selectedProjectId.value, page: page.value, scrollTop: scrollContainer()?.scrollTop || 0 });
@@ -120,6 +126,8 @@ const loadProjects = async () => {
   try {
     const res = await axios.get(`${MINER_API_BASE_URL}/api/projects`);
     projects.value = res.data?.data?.items || [];
+    // 存着的返回状态指向已不存在的项目（如已被删除）：丢弃，回到跟随当前选中的项目
+    if (restoredState?.projectId && !projects.value.some((p) => p.id === restoredState.projectId)) forgetStoredState();
     // 共享项目上下文：模块页首次载入时自动回选工作台/其他模块选中的项目（gui-audit #5）
     const sharedProjectId = restoredState?.projectId || getSelectedProjectId();
     if (!selectedProjectId.value && sharedProjectId && projects.value.some((p) => p.id === sharedProjectId)) {
@@ -164,15 +172,18 @@ const loadResults = async () => {
     }));
     page.value = Math.min(page.value, totalPages.value);
     loading.value = false;
-    if (restoredState?.projectId === Number(selectedProjectId.value)) {
-      const scrollTop = restoredState.scrollTop;
-      restoredState = null;
-      await nextTick();
-      window.requestAnimationFrame(() => {
-        if (seq !== resultsSeq) return;
-        const container = scrollContainer();
-        if (container) container.scrollTop = scrollTop;
-      });
+    if (restoredState) {
+      // 只在回到当初那个项目时恢复滚动位置；无论如何这份状态只用一次
+      const scrollTop = restoredState.projectId === Number(selectedProjectId.value) ? restoredState.scrollTop : 0;
+      forgetStoredState();
+      if (scrollTop) {
+        await nextTick();
+        window.requestAnimationFrame(() => {
+          if (seq !== resultsSeq) return;
+          const container = scrollContainer();
+          if (container) container.scrollTop = scrollTop;
+        });
+      }
     }
   } catch (e) {
     if (seq !== resultsSeq) return;

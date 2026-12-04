@@ -59,6 +59,31 @@ export function selectionClass(codes, defaultCode) {
   return codes.length === 0 ? defaultCode : codes.length === 1 ? codes[0] : null;
 }
 
+/**
+ * 几何指纹：每次状态同步都要判断「哪些图斑的面积/顶点数变了」，这里只对坐标做数字滚动哈希，
+ * 不把整份坐标字符串化（最大的真实成果 274 面、2 万顶点：约 0.2 ms，JSON.stringify 约 3.5 ms，
+ * 而顶点拖动时每秒同步几十次）。坐标量化到 1e-7 度（约 1 厘米）：更小的位移不改变面积显示。
+ * 只用于缓存判定，不参与任何几何结论。
+ */
+export function geometryStamp(geometry) {
+  let hash = 0x811c9dc5;
+  const mix = (value) => { hash = Math.imul(hash ^ (value | 0), 16777619); };
+  const polygons = geometry?.type === 'Polygon' ? [geometry.coordinates]
+    : geometry?.type === 'MultiPolygon' ? geometry.coordinates : [];
+  mix(polygons.length);
+  for (const polygon of polygons) {
+    mix(polygon.length);
+    for (const ring of polygon) {
+      mix(ring.length);
+      for (const point of ring) {
+        mix(Math.round(point[0] * 1e7));
+        mix(Math.round(point[1] * 1e7));
+      }
+    }
+  }
+  return `${geometry?.type}:${hash >>> 0}`;
+}
+
 export function survivingSelection(before, after) {
   const byId = new Map(after.map((feature) => [feature.id, feature]));
   return before.filter((feature) => {

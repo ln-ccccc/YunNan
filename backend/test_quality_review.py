@@ -138,6 +138,27 @@ class TestQualityReviewApi(QualityReviewBase):
         self.assertEqual(self._review(result.id, "?small_area_threshold_m2=abc").status_code, 400)
         self.assertEqual(self._review(result.id, "?small_area_threshold_m2=0").status_code, 400)
 
+    def test_suspects_carry_feature_id_and_revision(self):
+        # 线索要能在编辑器里按身份定位：每条带 feature_id，整份报告带依据的修订号。
+        # 没有 feature_id 的数据给 None；回退 auto 的成果修订号照实给，由消费方结合 vector_source 判断
+        small = _square_feature(1, area=30.0)
+        small["properties"]["feature_id"] = "auto-7-1-00"
+        result = self._make_result([_square_feature(0, area=5000.0), small])
+        no_id = self._make_result([_square_feature(1, area=30.0)], year=2023)
+        fallback = self._make_result([_square_feature(1, area=30.0)], current=False, year=2022)
+        db.session.commit()
+
+        data = self._review(result.id).get_json()["data"]
+        self.assertEqual(data["vector_source"], "current")
+        self.assertEqual(data["revision_no"], 1)
+        self.assertEqual([(s["feature_id"], s["feature_index"]) for s in data["suspects"]], [("auto-7-1-00", 1)])
+
+        self.assertIsNone(self._review(no_id.id).get_json()["data"]["suspects"][0]["feature_id"])
+
+        data = self._review(fallback.id).get_json()["data"]
+        self.assertEqual(data["vector_source"], "auto")
+        self.assertEqual(data["revision_no"], 0)
+
     def test_current_falls_back_to_auto_then_none(self):
         auto_only = self._make_result([_square_feature(2)], current=False)
         failed = self._make_result([], vector_status="vector_failed", current=False)
