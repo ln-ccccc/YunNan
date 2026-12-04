@@ -1,0 +1,24 @@
+{
+  "success": {
+    "description": "基准和候选几何有效，异类新增重叠有稳定编号",
+    "expected_http": 200,
+    "expected_complete": true,
+    "expected_overlap_status": "new"
+  },
+  "empty": {
+    "description": "基准及候选均为空，覆盖增减为零",
+    "expected_http": 200,
+    "expected_complete": true,
+    "expected_overlap_count": 0
+  },
+  "invalid": {
+    "description": "基准修订号为负数，参数被拒绝",
+    "expected_http": 422,
+    "expected_field": "base_revision_no"
+  },
+  "failure": {
+    "description": "几何检查超出预算，不能作为无异常结果或进行受检保存",
+    "expected_http": 422,
+    "expected_code": "TOPOLOGY_CHECK_INCOMPLETE"
+  }
+}
