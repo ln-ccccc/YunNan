@@ -34,6 +34,7 @@ test('readReviewContext: 读出修订号、阈值与优先定位的图斑，非�
   );
   assert.deepEqual(readReviewContext('review=1&review_revision=-1&review_threshold=0&review_focus='), { revision: null, threshold: null, focus: null });
   assert.deepEqual(readReviewContext('review=1&review_revision=1.5&review_threshold=abc'), { revision: null, threshold: null, focus: null });
+  assert.deepEqual(readReviewContext('review=1'), { revision: null, threshold: null, focus: null });
   // 阈值封顶在接口上限，超长 focus 截断而不是带进请求
   assert.equal(readReviewContext('review=1&review_threshold=5000000').threshold, 1000000);
   assert.equal(readReviewContext(`review=1&review_focus=${'x'.repeat(400)}`).focus.length, 120);

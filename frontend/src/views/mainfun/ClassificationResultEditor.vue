@@ -586,8 +586,6 @@ export default {
   created() {
     this.draftSessionId = this.newDraftSession();
     this.draftWriteQueue = Promise.resolve(true);
-    // 被恢复进画布的其他会话/旧版草稿（{ key, draft }）：当前会话的草稿落盘后清掉原那份
-    this.adoptedDrafts = [];
     // 编辑完成后的权威校验（2026-11-24）：面的合法性由后端几何引擎判定，与保存共用同一个
     // 判定函数。此前前端自带三套几何判定（turf booleanWithin、采样式越界检测、手写的有效性
     // 镜像），真实数据上 33% 的图斑被误报越界。
@@ -1211,7 +1209,11 @@ export default {
       this.reviewLoading = true;
       const seq = this.reloadSeq;
       try {
-        await this.loadReviewSuspects({ seq, focus: context.focus });
+        const outdated = context.revision !== null && context.revision !== this.result?.current_revision_no;
+        if (outdated) this.$message.warning('成果版本已变化，将重新筛查当前版本，不定位旧复核线索。');
+        const unverifiedFocus = Boolean(context.focus) && context.revision === null;
+        if (unverifiedFocus) this.$message.warning('复核入口缺少版本信息，将筛查当前版本，不定位原线索。');
+        await this.loadReviewSuspects({ seq, focus: outdated || unverifiedFocus ? null : context.focus, focusRevision: context.revision });
       } catch (error) {
         if (seq !== this.reloadSeq) return;
         this.reviewActive = false;
@@ -1220,7 +1222,7 @@ export default {
         if (seq === this.reloadSeq) this.reviewLoading = false;
       }
     },
-    async loadReviewSuspects({ seq = this.reloadSeq, focus = null, announce = false } = {}) {
+    async loadReviewSuspects({ seq = this.reloadSeq, focus = null, focusRevision = null, announce = false } = {}) {
       const { projectId, resultId } = this.context || {};
       if (!projectId || !resultId) return false;
       const payload = await getClassificationQualityReview(projectId, resultId, this.reviewThreshold);
@@ -1235,7 +1237,11 @@ export default {
       this.reviewThreshold = payload.small_area_threshold_m2;
       this.reviewSuspects = suspects;
       this.reviewActive = true;
-      if (focus && !announce) this.locateFeatureLabel(focus);
+      if (focus && !announce) {
+        if (focusRevision !== this.result.current_revision_no) this.$message.warning('成果版本已变化，未定位旧复核线索。');
+        else if (suspects.some((item) => item.featureId === focus)) this.locateFeatureLabel(focus);
+        else this.$message.warning('原复核线索已不在当前列表，请从当前线索继续处理。');
+      }
       if (announce) this.$message.success(`已按 V${this.result.current_revision_no} 重新筛查：${this.pendingReviewSuspects.length} 处细碎线索待处理`);
       return true;
     },
@@ -1365,22 +1371,10 @@ export default {
         // 刚打开成果时还没有过修改，不算：那时本机的草稿可能正是要恢复的
         this.draftHadEdits = false;
         this.draftWriteQueue = this.draftWriteQueue.then(() => clearEditDraft(key));
-        // 恢复后没另外落过盘就回到了已保存状态（如恢复后直接放弃）：被恢复的那份也一并清掉
-        this.releaseAdoptedDrafts();
       }
     },
     currentDraftKey() {
       return this.context?.resultId ? sessionDraftKey(this.context.projectId, this.context.resultId, this.draftSessionId) : null;
-    },
-    // 被恢复进画布的其他会话 / 旧版草稿：当前会话的草稿已经落盘（或画布已回到已保存状态），
-    // 原那份没有再留着的意义。只清「用户确认恢复时看到的那一份」，别的标签页之后又写过的不动
-    async releaseAdoptedDrafts() {
-      const pending = this.adoptedDrafts || [];
-      this.adoptedDrafts = [];
-      for (const entry of pending) {
-        const result = await this.draftWriteQueue.then(() => clearEditDraftIfUnchanged(entry.key, entry.draft));
-        if (result === 'failed') this.adoptedDrafts.push(entry);
-      }
     },
     async writeLocalDraft(key) {
       // 定时器触发时成果可能已切换、或已不再有未保存修改：那都不是这次要存的内容
@@ -1396,8 +1390,6 @@ export default {
       this.draftWriteQueue = this.draftWriteQueue.then(() => saveEditDraft(key, draft));
       const saved = await this.draftWriteQueue;
       if (!saved) this.$message.error('本机草稿保存失败，请先导出草稿 GeoJSON，避免未保存修改丢失。');
-      // 当前会话的草稿已落盘：被恢复进来的那些原草稿可以清了
-      if (saved) await this.releaseAdoptedDrafts();
       return saved;
     },
     async flushLocalDraft() {
@@ -1445,15 +1437,14 @@ export default {
         const owner = entry.key === key ? '当前编辑会话' : '其他编辑会话或历史草稿';
         if (action === 'restore') {
           const choice = await this.$confirm(
-            `发现${owner}于 ${when} 保存的未提交修改（基于 V${draft.baseRevision}，${countLabel}）。恢复到画布继续编辑？`,
+            `发现${owner}于 ${when} 保存的未提交修改（基于 V${draft.baseRevision}，${countLabel}）。恢复到画布继续编辑？原草稿会保留，确认不再需要后可手动丢弃。`,
             '恢复未保存的修改',
             { confirmButtonText: '恢复修改', cancelButtonText: '丢弃草稿', distinguishCancelAndClose: true, type: 'warning', closeOnClickModal: false },
           ).then(() => 'restore', (reason) => reason);
           if (pauseIfEditing()) return;
           if (choice === 'restore') {
-            // 恢复进画布的草稿归当前编辑会话：记下原键，等当前会话的草稿落盘（或画布回到已保存
-            // 状态）再清。否则「刷新 → 恢复 → 保存」之后每次打开都会再把同一份草稿提示一遍
-            if (this.restoreLocalDraft(draft)) this.adoptedDrafts.push(entry);
+            // 来源会话可能仍在其他标签页编辑；恢复只复制，不自动删除其草稿。
+            this.restoreLocalDraft(draft);
             return;
           }
           if (choice === 'cancel') await this.discardStoredDraft(entry.key, draft, seq);

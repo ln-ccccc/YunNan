@@ -104,3 +104,72 @@ test('读取草稿期间已有未保存编辑时，不打开恢复弹窗', async
   await pending;
   assert.equal(confirmations, 0);
 });
+
+test('恢复其他标签页草稿并落盘时，不删除仍可能被其他标签页使用的原草稿', async () => {
+  const deleted = [];
+  const methods = componentWith({
+    sessionDraftKey: (p, r, s) => `${p}:${r}:${s}`,
+    completedDraftJson: (_sketch, _last, current) => current,
+    saveEditDraft: async () => true,
+    clearEditDraftIfUnchanged: async (key) => { deleted.push(key); return 'deleted'; },
+  });
+  const ctx = {
+    context: { projectId: 1, resultId: 2 }, result: { current_revision_no: 0 }, draftSessionId: 'B',
+    draftWriteQueue: Promise.resolve(true), isDirty: true, draw: {}, adoptedDrafts: [{key:'1:2:A', draft:{drawJson:'{}'}}],
+    currentDrawJson: () => '{"features":[]}', isSketching: () => false, currentDraftKey: methods.currentDraftKey,
+    releaseAdoptedDrafts: methods.releaseAdoptedDrafts, $message: { error() {} },
+  };
+  await methods.writeLocalDraft.call(ctx, '1:2:B');
+  assert.deepEqual(deleted, [], '当前会话落盘不能删除其他活跃标签页的草稿');
+});
+
+test('复核链接版本过期时提示并取消旧线索定位', async () => {
+  const calls = [];
+  const methods = componentWith({
+    window: { location: { search: '?review=1' } },
+    readReviewContext: () => ({ revision: 1, threshold: 100, focus: 'feature-old' }),
+  });
+  const ctx = {
+    context: {projectId:1,resultId:2}, result: { current_revision_no: 2 }, draw: {}, reloadSeq: 1,
+    loadReviewSuspects: async (options) => calls.push(options.focus),
+    $message: { warning: (text) => calls.push(text) },
+  };
+  await methods.startReviewMode.call(ctx);
+  assert.ok(calls.some((value) => typeof value === 'string' && value.includes('版本')));
+  assert.ok(calls.includes(null), '旧版本图斑定位不能直接应用到新版本');
+});
+
+test('复核链接没有修订号时不自动定位无法核实的线索', async () => {
+  const calls = [];
+  const methods = componentWith({
+    window: { location: { search: '?review=1' } },
+    readReviewContext: () => ({ revision: null, threshold: 100, focus: 'old-feature' }),
+  });
+  const ctx = {
+    context: {projectId:1,resultId:2}, result: { current_revision_no: 2 }, draw: {}, reloadSeq: 1,
+    loadReviewSuspects: async (options) => calls.push(options.focus),
+    $message: { warning: (text) => calls.push(text) },
+  };
+  await methods.startReviewMode.call(ctx);
+  assert.ok(calls.includes(null));
+});
+
+test('复核请求期间生成新版本，不应用旧入口线索定位', async () => {
+  const response = deferred();
+  const calls = [];
+  const methods = componentWith({
+    getClassificationQualityReview: () => response.promise,
+    bindReviewSuspects: () => [{featureId:'old-feature'}],
+  });
+  const ctx = {
+    context:{projectId:1,resultId:2}, result:{current_revision_no:1}, draw:{}, reloadSeq:1,
+    locateFeatureLabel: (id) => calls.push(`locate:${id}`),
+    $message: { warning: (message) => calls.push(message), info(){}, success(){} },
+  };
+  const pending = methods.loadReviewSuspects.call(ctx, {seq:1, focus:'old-feature', focusRevision:1});
+  ctx.result.current_revision_no = 2;
+  response.resolve({small_area_threshold_m2:100});
+  await pending;
+  assert.ok(!calls.includes('locate:old-feature'));
+  assert.ok(calls.some((message) => message.includes('版本')));
+});

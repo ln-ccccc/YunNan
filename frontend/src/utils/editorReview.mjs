@@ -8,7 +8,8 @@ const MAX_THRESHOLD_M2 = 1000000;
 export function readReviewContext(search = '') {
   const params = new URLSearchParams(typeof search === 'string' ? search : '');
   if (params.get('review') !== '1') return null;
-  const revision = Number(params.get('review_revision'));
+  const revisionValue = params.get('review_revision');
+  const revision = revisionValue === null || revisionValue.trim() === '' ? null : Number(revisionValue);
   const threshold = Number(params.get('review_threshold'));
   const focus = params.get('review_focus');
   return {
