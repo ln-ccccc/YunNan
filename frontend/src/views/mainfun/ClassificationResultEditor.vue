@@ -299,7 +299,7 @@ import {
   rewriteFeatureCollectionJson,
 } from '@/utils/classificationEditor.mjs';
 import { createEditorHistory } from '@/utils/classificationEditorHistory.mjs';
-import { featureSummary, selectionClass, filterFeatureRows, shortcutAction, survivingSelection, setEditorMode, canApplyMerge, locateCollection, unsavedWork, completedDraftJson } from '@/utils/editorFeatureList.mjs';
+import { featureSummary, selectionClass, filterFeatureRows, shortcutAction, survivingSelection, setEditorMode, canApplyMerge, locateCollection, unsavedWork, completedDraftJson, hoveredFeatureId } from '@/utils/editorFeatureList.mjs';
 import {
   SOURCE_IMAGERY_LAYER_ID,
   SOURCE_IMAGERY_SOURCE_ID,
@@ -581,6 +581,8 @@ export default {
     this.reloadResult();
   },
   beforeUnmount() {
+    // 路由守卫之后仍可能有异步认证等待；卸载前捕获此期间完成的最后修改。
+    if (this.isDirty && this.draw && this.result) this.writeLocalDraft(this.currentDraftKey());
     document.removeEventListener('keydown', this.handleKeydown);
     window.removeEventListener('beforeunload', this.handleBeforeUnload);
     this.hostResizeObserver?.disconnect();
@@ -814,6 +816,14 @@ export default {
           },
         });
         this.map.addControl(this.draw, 'top-right');
+        this.hoveredDrawId = null;
+        this.map.on('mousemove', (event) => {
+          const layers = ['gl-draw-polygon-fill.hot', 'gl-draw-polygon-fill.cold'].filter((id) => this.map?.getLayer(id));
+          if (!layers.length || !this.draw) return;
+          const features = this.map.queryRenderedFeatures(event.point, { layers });
+          this.setHoveredFeature(hoveredFeatureId(features, this.draw.getMode()));
+        });
+        this.map.on('mouseout', () => this.setHoveredFeature(null));
         const polygonButton = this.map.getContainer().querySelector('.mapbox-gl-draw_polygon');
         const trashButton = this.map.getContainer().querySelector('.mapbox-gl-draw_trash');
         if (polygonButton) { polygonButton.title = '绘制图斑'; polygonButton.setAttribute('aria-label', '绘制图斑'); }
@@ -893,11 +903,9 @@ export default {
         this.resetDrawing();
         this.drawMode = this.draw.getMode();
         this.map.on('draw.modechange', (event) => { this.drawMode = event.mode; });
+        this.map.on('draw.modechange', () => this.setHoveredFeature(null));
         this.map.on('draw.modechange', (event) => {
-          if (event.mode !== SKETCH_MODE && this.draw) {
-            this.lastCompletedDrawJson = this.currentDrawJson();
-            if (this.isDirty) this.syncLocalDraft();
-          }
+          if (event.mode !== SKETCH_MODE && this.draw && this.history) this.syncHistoryState();
         });
         this.map.on('draw.create', this.handleDrawCreate);
         this.map.on('draw.update', this.handleDrawUpdate);
@@ -1081,6 +1089,18 @@ export default {
     },
     changeDrawMode(mode, options = {}) {
       setEditorMode(this.draw, mode, options, (current) => { this.drawMode = current; });
+      this.setHoveredFeature(null);
+    },
+    setHoveredFeature(id) {
+      if (!this.map || this.hoveredDrawId === id) return;
+      this.hoveredDrawId = id;
+      const hovered = id === null ? false : ['==', ['get', 'id'], id];
+      for (const suffix of ['cold', 'hot']) {
+        const layer = `gl-draw-lines.${suffix}`;
+        if (!this.map.getLayer(layer)) continue;
+        this.map.setPaintProperty(layer, 'line-color', ['case', ['==', ['get', 'active'], 'true'], '#f59e0b', hovered, '#ffffff', classColorExpression()]);
+        this.map.setPaintProperty(layer, 'line-width', ['case', ['==', ['get', 'active'], 'true'], 3.5, hovered, 4, 2]);
+      }
     },
     refreshFeatureRows() {
       if (!this.draw) { this.featureRows = []; return; }
@@ -1260,14 +1280,25 @@ export default {
     // 不恢复（避免把旧版本上的修改盖到新版本上），只让用户下载留存
     async offerDraftRestore(seq) {
       const key = this.currentDraftKey();
-      if (!key || !this.draw || !this.result || this.isDirty) return;
+      if (!key || !this.draw || !this.result || this.isDirty || this.isSketching()) return;
+      const draw = this.draw;
+      const baseline = this.currentDrawJson();
+      const revision = this.result.current_revision_no;
+      const unchanged = () => seq === this.reloadSeq && this.draw === draw && this.result?.current_revision_no === revision
+        && !this.isDirty && !this.isSketching() && this.currentDrawJson() === baseline;
+      const pauseIfEditing = () => {
+        if (unchanged()) return false;
+        if (seq === this.reloadSeq && this.draw === draw) this.$message.warning('画布已开始编辑，本机草稿仍保留；可重新加载成果后查看。');
+        return true;
+      };
       const drafts = await loadResultDrafts(this.context.projectId, this.context.resultId);
-      if (seq !== this.reloadSeq || !this.draw || this.isDirty) return;
+      if (pauseIfEditing()) return;
       if (!drafts) {
         this.$message.warning('无法读取本机草稿，请检查浏览器存储权限。');
         return;
       }
       for (const entry of drafts) {
+        if (pauseIfEditing()) return;
         const draft = entry.draft;
         const action = decideDraftAction(draft, this.result.current_revision_no);
         const when = this.formatTime(draft.updatedAt);
@@ -1279,7 +1310,7 @@ export default {
             '恢复未保存的修改',
             { confirmButtonText: '恢复修改', cancelButtonText: '丢弃草稿', distinguishCancelAndClose: true, type: 'warning', closeOnClickModal: false },
           ).then(() => 'restore', (reason) => reason);
-          if (seq !== this.reloadSeq) return;
+          if (pauseIfEditing()) return;
           if (choice === 'restore') {
             this.restoreLocalDraft(draft);
             return;
@@ -1292,7 +1323,7 @@ export default {
           '发现旧版本的草稿',
           { confirmButtonText: '下载草稿文件', cancelButtonText: '丢弃草稿', distinguishCancelAndClose: true, type: 'warning', closeOnClickModal: false },
         ).then(() => 'download', (reason) => reason);
-        if (seq !== this.reloadSeq) return;
+        if (pauseIfEditing()) return;
         if (choice === 'cancel') await this.discardStoredDraft(entry.key, draft, seq);
         if (choice === 'download') this.downloadLocalDraft(draft);
       }
@@ -1311,6 +1342,10 @@ export default {
       }
     },
     restoreLocalDraft(draft) {
+      if (this.isDirty || this.isSketching()) {
+        this.$message.warning('画布已有未保存内容，本机草稿未恢复。');
+        return;
+      }
       let featureCollection;
       try {
         featureCollection = JSON.parse(draft.drawJson);
@@ -1350,6 +1385,7 @@ export default {
     },
     recordMutation(kind = 'edit') {
       if (!this.history) return;
+      this.setHoveredFeature(null);
       this.editGeneration += 1;
       this.history.record(kind, this.currentDrawJson(), Date.now());
       this.syncHistoryState();
@@ -1798,6 +1834,7 @@ export default {
             this.applyFeatureIdMap(assignedIds);
             this.history.migrateIds(assignedIds);
           }
+          this.lastCompletedDrawJson = rewriteFeatureCollectionJson(this.lastCompletedDrawJson, assignedIds);
           this.history.markSaved(rewriteFeatureCollectionJson(submittedDrawJson, assignedIds));
           this.syncHistoryState();
           // 保存期间没再改过的面，后端已经在保存时认可了它们：还在「校验中」或「未确认」的据此记为合法
@@ -2000,6 +2037,7 @@ export default {
     },
     async goBack() {
       if (this.minerReturnUrl) {
+        if (!(await this.confirmDiscardUnsaved())) return;
         if (!(await this.flushLocalDraft())) return;
         window.location.assign(this.minerReturnUrl);
         return;

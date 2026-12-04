@@ -169,3 +169,39 @@ test('route leave and route update both cancel navigation if draft persistence f
     assert.deepEqual(results, [false]);
   }
 });
+
+test('返回 Miner 前先确认未完成绘制，并在草稿写入失败时留在编辑器', async () => {
+  const source = readFileSync(new URL('../src/views/mainfun/ClassificationResultEditor.vue', import.meta.url), 'utf8');
+  const start = source.indexOf('    async goBack() {');
+  const end = source.indexOf('\n    },', start);
+  const method = source.slice(start, end + 6).trim().replace(/,\s*$/, '');
+  const calls = [];
+  const editor = new Function('window', `return ({${method}})`)(
+    { location: { assign: () => calls.push('navigate') } },
+  );
+  Object.assign(editor, {
+    minerReturnUrl: 'http://localhost:24000/#/editing',
+    confirmDiscardUnsaved: async () => { calls.push('confirm'); return true; },
+    flushLocalDraft: async () => { calls.push('flush'); return false; },
+  });
+  await editor.goBack();
+  assert.deepEqual(calls, ['confirm', 'flush']);
+});
+
+test('离开守卫完成后仍有新编辑时，卸载前先保存最后快照', () => {
+  const source = readFileSync(new URL('../src/views/mainfun/ClassificationResultEditor.vue', import.meta.url), 'utf8');
+  const start = source.indexOf('  beforeUnmount() {');
+  const end = source.indexOf('\n  },', start);
+  const hook = source.slice(start, end + 4).trim().replace(/,\s*$/, '');
+  const calls = [];
+  const editor = new Function('document', 'window', 'setUnsavedEditsProvider', `return ({${hook}})`)(
+    { removeEventListener() {} }, { removeEventListener() {} }, () => {},
+  );
+  Object.assign(editor, {
+    isDirty: true, draw: {}, result: {}, currentDraftKey: () => '1:2:session',
+    writeLocalDraft: (key) => calls.push(`save:${key}`),
+    destroyMap: () => calls.push('destroy'),
+  });
+  editor.beforeUnmount();
+  assert.deepEqual(calls, ['save:1:2:session', 'destroy']);
+});

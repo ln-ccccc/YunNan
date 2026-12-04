@@ -761,7 +761,9 @@ test('the editor is wired to the validation coordinator (2026-11-25)', () => {
     '「未确认」会连续出现，同样内容的提示合并成一条（选项必须放在第一个对象参数里）');
   assert.doesNotMatch(withoutComments(sliceBetween('data() {', 'computed: {')), /validationScheduler|validationCoordinator|simplifiedResults/,
     '调度器、协调器、登记簿不进 data()：它们不需要响应式');
-  assert.doesNotMatch(withoutComments(sliceBetween('this.map.on(\'load\'', 'destroyMap() {')), /mousedown|mouseup|mousemove/, '不得另加鼠标事件');
+  const mouseHandling = withoutComments(sliceBetween("this.map.on('mousemove'", "this.map.on('mouseout'"));
+  assert.doesNotMatch(mouseHandling, /validat|queueGeometryValidation|geometry\/validate/i, '悬停只更新样式，不得按鼠标移动请求几何校验');
+  assert.doesNotMatch(withoutComments(sliceBetween('this.map.on(\'load\'', 'destroyMap() {')), /mousedown|mouseup/, '不得将几何校验绑定鼠标按下或释放');
 
   // 事件 → 协调器：create / update 记为校验中，delete 清掉记录
   const handlers = withoutComments(sliceBetween('handleDrawCreate(event) {', 'handleSelectionChange(event) {'));

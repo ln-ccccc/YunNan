@@ -104,6 +104,8 @@ async function installFixture(context, backend, requests) {
         current_revision_no: 0, classes, current_feature_collection: { type: 'FeatureCollection', features: [forest] },
         roi_geometry: roiGeometry, map_manifest: { project_id: PROJECT_ID, bounds: [102.68, 25.03, 102.74, 25.09], api_tile_url: null },
       };
+    } else if (request.method() === 'GET' && endpoint.endsWith('/source-imagery')) {
+      data = { available: false, reason: '测试夹具无当年影像' };
     } else if (request.method() === 'GET' && endpoint.endsWith('/revisions')) {
       data = { current_revision_no: 0, revisions: [{ revision_no: 0, source: 'auto', feature_count: 1, created_at: '2026-10-09T10:00:00Z' }] };
     } else if (request.method() === 'POST' && endpoint.endsWith('/geometry/validate')) {
@@ -404,7 +406,7 @@ async function main() {
     t = await createTools(page, box);
     const faceA = t.quadAt(0.08, 0.10, 0.06, 0.06);          // 校验类场景用的面
     const faceAInside = t.at(0.11, 0.13);
-    const CONFIRM_DISCARD = '丢弃修改并继续';
+    const CONFIRM_DISCARD = '保留草稿并继续';
 
     assert.equal(await t.featureCount(), 1, '夹具初始只有一个面');
     assert.equal(await t.chip(), null, '没有编辑过：不显示校验状态');
@@ -541,6 +543,12 @@ async function main() {
       await page.waitForFunction((id) => new URLSearchParams(window.location.search).get('result_id') === String(id)
         && document.querySelector('.classification-map canvas.maplibregl-canvas') && !document.querySelector('.el-overlay'), resultId, { timeout: 15000 });
       await page.waitForTimeout(1200);
+      // 切回旧成果会提示先前保留的草稿；关闭提示而不删除，后续场景继续使用服务端基线。
+      const restoreDialog = page.locator('.el-message-box').filter({ hasText: '恢复未保存的修改' });
+      if (await restoreDialog.isVisible()) {
+        await restoreDialog.locator('.el-message-box__headerbtn').click();
+        await restoreDialog.waitFor({ state: 'detached' });
+      }
     };
     backend.validate.plan.push({ mode: 'hold', verdict: OUTSIDE });
     await t.drawPolygon(faceA);

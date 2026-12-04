@@ -1,8 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { featureSummary, selectionClass, filterFeatureRows, shortcutAction, survivingSelection, setEditorMode, canApplyMerge, locateCollection, unsavedWork, completedDraftJson } from '../src/utils/editorFeatureList.mjs';
+import * as editorFeatures from '../src/utils/editorFeatureList.mjs';
 
 const square = { type: 'Polygon', coordinates: [[[100, 25], [100.001, 25], [100.001, 25.001], [100, 25.001], [100, 25]]] };
+test('悬停只针对普通图斑，绘制和顶点编辑中不改变描边', () => {
+  assert.equal(typeof editorFeatures.hoveredFeatureId, 'function');
+  const { hoveredFeatureId } = editorFeatures;
+  const features = [{ properties: { meta: 'vertex', id: 'vertex' } }, { properties: { meta: 'feature', id: 'parcel', active: 'false' } }];
+  assert.equal(hoveredFeatureId(features, 'simple_select'), 'parcel');
+  assert.equal(hoveredFeatureId(features, 'draw_polygon'), null);
+  assert.equal(hoveredFeatureId([{ properties: { meta: 'feature', id: 'chosen', active: 'true' } }], 'simple_select'), null);
+  assert.equal(hoveredFeatureId([], 'simple_select'), null);
+});
 test('图斑摘要的面积和顶点数处理孔洞与多面', () => {
   const single = featureSummary({ id: 'draw-1', properties: { class_code: 2 }, geometry: square });
   assert.equal(single.id, 'draw-1');

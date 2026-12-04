@@ -84,6 +84,8 @@ async function main() {
         vector_status: 'ready', current_revision_no: serverRevision,
         classes, current_feature_collection: initialFeatureCollection,
       };
+    } else if (request.method() === 'GET' && endpoint.endsWith('/classification-results/142/source-imagery')) {
+      data = { available: false, reason: '测试夹具无当年影像' };
     } else if (request.method() === 'GET' && endpoint.endsWith('/classification-results/142/revisions')) {
       data = { revisions: [{ revision_no: serverRevision, source: 'auto', feature_count: initialFeatureCollection.features.length, created_at: '2026-10-09T10:00:00Z' }] };
     } else if (request.method() === 'POST' && endpoint.endsWith('/classification-results/142/geometry/validate')) {

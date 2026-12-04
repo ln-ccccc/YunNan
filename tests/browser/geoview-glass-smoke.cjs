@@ -22,6 +22,7 @@ async function main() {
     let data;
     if (endpoint === '/api/auth/session') data = { authenticated: true, username: '视觉测试管理员' };
     else if (endpoint.includes('history')) data = [{ record_id: 'visual-1', id: 1, type: '地物分类', before_img: thumb, after_img: thumb, data: { fid: 1, year: 2024, project_id: 42, result_id: 142, file: '合成测试影像' } }];
+    else if (endpoint.endsWith('/classification-results/142/source-imagery')) data = { available: false, reason: '测试夹具无当年影像' };
     else if (endpoint.endsWith('/classification-results/142/revisions')) data = { revisions: [{ revision_no: 0, source: 'auto', feature_count: 1, created_at: '2026-10-09T10:00:00Z' }] };
     else if (endpoint.endsWith('/classification-results/142')) data = { result_id: 142, project_id: 42, mine_fid: 1, year: 2024, vector_status: 'ready', current_revision_no: 0, classes, current_feature_collection: { type: 'FeatureCollection', features: [{ type: 'Feature', id: 'auto-1', properties: { class_code: 1, class_name: 'forest' }, geometry: { type: 'Polygon', coordinates: [[[102.70,25.05],[102.72,25.05],[102.72,25.07],[102.70,25.07],[102.70,25.05]]] } }] } };
     else { missing.push(endpoint); await route.fulfill({ status: 404, headers, json: { success: false, code: 1, msg: '未提供测试 fixture' } }); return; }
@@ -165,11 +166,15 @@ async function main() {
     await page.getByRole('button', { name: '继续编辑', exact: true }).click();
     await discardGuard.waitFor({ state: 'detached' });
     await page.getByText('存在未保存编辑', { exact: false }).waitFor();
-    // 确认腿：丢弃修改并继续→重载完成回到已保存态
+    // 确认腿：保留本机草稿并重载，恢复提示可关闭而不删除草稿。
     await page.getByRole('button', { name: '重新加载', exact: true }).click();
-    await page.getByRole('button', { name: '丢弃修改并继续', exact: true }).click();
+    await page.getByRole('button', { name: '保留草稿并继续', exact: true }).click();
     await page.getByText('当前版本已保存', { exact: false }).waitFor();
-    checks.push('WebGL画布真实点选、改类；编辑器三种尺寸；未保存丢弃双向确认（取消保留/确认丢弃后重载）');
+    const restoreDialog = page.locator('.el-message-box').filter({ hasText: '恢复未保存的修改' });
+    await restoreDialog.waitFor();
+    await restoreDialog.locator('.el-message-box__headerbtn').click();
+    await restoreDialog.waitFor({ state: 'detached' });
+    checks.push('WebGL画布真实点选、改类；编辑器三种尺寸；未保存确认取消后保留画布，继续后保留本机草稿');
     await page.emulateMedia({ reducedMotion: 'reduce' });
     const reduced = await page.locator('.platform-header .icon-menu').evaluate(node => getComputedStyle(node).transitionDuration);
     assert.ok(reduced.split(',').every(value => parseFloat(value) <= 0.00001));

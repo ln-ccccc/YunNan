@@ -19,6 +19,12 @@ export function unsavedWork(dirty, sketching) { return Boolean(dirty || sketchin
 export function completedDraftJson(sketching, lastCompleted, current) {
   return sketching ? lastCompleted : current;
 }
+
+export function hoveredFeatureId(features, mode) {
+  if (mode !== 'simple_select') return null;
+  const item = features.find((feature) => feature?.properties?.meta === 'feature');
+  return item?.properties?.active === 'false' && item.properties.id != null ? item.properties.id : null;
+}
 function ringArea(ring) {
   if (!Array.isArray(ring) || ring.length < 3) return 0;
   let total = 0;
