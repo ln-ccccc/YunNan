@@ -653,7 +653,7 @@ def _build_trend_report_summary(project_id, class_name, direction):
             # 只有掩膜占比的年份：面积估计 = 占比 × 矿山面积；矿界面积缺失时不出面积
             if not mine_area_m2 or percent is None:
                 return None
-            return round(mine_area_m2 * percent / 100.0 / 1e6, 6)
+            return mine_area_m2 * percent / 100.0 / 1e6
 
         # 逐端点取值（2026-11-24 审计，面积分母口径）。此前一律"占比序列 × 整矿面积"：
         # 审校占比的分母是"已绘图斑面积"，图斑不铺满矿界时会把整矿算成某个地类
@@ -674,7 +674,7 @@ def _build_trend_report_summary(project_id, class_name, direction):
                     break
                 endpoints.append((
                     float((stats.get("percent") or {}).get(class_name, 0.0)),
-                    round(float((stats.get("area_m2") or {}).get(class_name, 0.0)) / 1e6, 6),
+                    float((stats.get("area_m2") or {}).get(class_name, 0.0)) / 1e6,
                     stats,
                 ))
                 continue
@@ -683,7 +683,7 @@ def _build_trend_report_summary(project_id, class_name, direction):
                 # 也算进了分母，只在没有矢量统计时才退回它
                 endpoints.append((
                     float((auto_stats.get("percent") or {}).get(class_name, 0.0)),
-                    round(float((auto_stats.get("area_m2") or {}).get(class_name, 0.0)) / 1e6, 6),
+                    float((auto_stats.get("area_m2") or {}).get(class_name, 0.0)) / 1e6,
                     auto_stats,
                 ))
                 continue
@@ -758,8 +758,8 @@ def _build_trend_report_summary(project_id, class_name, direction):
                 "start_percent": round(start_percent, 4),
                 "end_percent": round(end_percent, 4),
                 "delta_percent": round(delta_percent, 4),
-                "start_area_km2": start_area,
-                "end_area_km2": end_area,
+                "start_area_km2": round(start_area, 6) if start_area is not None else None,
+                "end_area_km2": round(end_area, 6) if end_area is not None else None,
                 "delta_area_km2": (
                     round(end_area - start_area, 6)
                     if start_area is not None and end_area is not None

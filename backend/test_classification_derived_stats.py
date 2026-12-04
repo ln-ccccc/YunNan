@@ -738,6 +738,27 @@ class TestClassificationDerivedStats(unittest.TestCase):
         self.assertIsNone(classification_stats.vector_coverage(fc({"type": "Polygon", "coordinates": [square]}), None))
         self.assertEqual(classification_stats.vector_coverage(fc(), ROI)["interpreted_ratio"], 0.0)
 
+    def test_trend_area_difference_uses_unrounded_endpoints(self):
+        from applications.project_hub.project_map import get_project_trend_report
+
+        self._login()
+        project_id = self._create_project("趋势面积精度")
+        _fid_dir, results = self._seed_mine(project_id, 713)
+        self._seed_two_trend_mines(project_id, (713,), 1_000_000.0)
+        for year, area in ((2023, 100.49), (2024, 101.51)):
+            result = results[year]
+            path = classification_stats.write_revision_stats(
+                project_id, result.id, 0, json.loads(result.current_feature_collection_json), ROI
+            )
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            payload["area_m2"]["water"] = area
+            path.write_text(json.dumps(payload), encoding="utf-8")
+        report = get_project_trend_report(project_id, None, class_name="water", direction="all")
+        row = next(row for row in report["tables"]["selected_class_rows"] if row["fid"] == 713)
+        self.assertEqual(row["start_area_km2"], 0.000100)
+        self.assertEqual(row["end_area_km2"], 0.000102)
+        self.assertEqual(row["delta_area_km2"], 0.000001)
+
     def test_trend_excludes_incomparable_mines_and_counts_them_separately(self):
         """可比性看两期解译范围的空间交集（共同有效范围）；不可比与无从判断的矿山不进升降统计。"""
         from applications.project_hub.project_map import get_project_trend_report
