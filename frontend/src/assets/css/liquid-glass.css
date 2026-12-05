@@ -364,3 +364,26 @@ body {
   #app .classification-editor .class-option.active { outline: 2px solid Highlight; }
   #app .geoview-sidebar .el-menu-item.is-active { outline: 2px solid Highlight; }
 }
+
+/* 矢量编辑器紧凑工作区 */
+#app .classification-editor h1 { font-size: 18px; letter-spacing: 0; }
+#app .classification-editor .eyebrow { display: none; }
+#app .classification-editor .editor-header { align-items: center; }
+#app .classification-editor .editor-toolbar { gap: 4px; padding: 5px 8px; border-radius: 4px; background: #fff; box-shadow: none; backdrop-filter: none; }
+#app .classification-editor .toolbar-actions { justify-content: flex-start; gap: 4px; }
+#app .classification-editor .editor-workspace { grid-template-columns: 230px minmax(0, 1fr) 275px; gap: 6px; }
+#app .classification-editor .editor-workspace.class-hidden { grid-template-columns: 30px minmax(0, 1fr) 275px; }
+#app .classification-editor .editor-workspace.revision-hidden { grid-template-columns: 230px minmax(0, 1fr) 30px; }
+#app .classification-editor .editor-workspace.class-hidden.revision-hidden { grid-template-columns: 30px minmax(0, 1fr) 30px; }
+#app .classification-editor .editor-panel, #app .classification-editor .map-card { border-radius: 4px; box-shadow: none; }
+#app .classification-editor .editor-panel { padding: 10px; }
+#app .classification-editor .class-option { display: inline-grid; width: calc(50% - 4px); min-height: 34px; margin: 4px 4px 0 0; padding: 5px; border: 1px solid #d8e1dc; border-radius: 4px; }
+#app .classification-editor .class-option small { display: none; }
+#app .classification-editor .el-button { min-height: 32px; padding: 6px 9px; }
+#app .classification-editor .editor-workspace { min-height: 320px; }
+
+#app .classification-editor .work-tabs { display: flex; gap: 3px; margin: 8px 0; }
+#app .classification-editor .work-tabs button { flex: 1; padding: 6px 2px; border: 1px solid #d8e1dc; border-radius: 4px; background: #fff; color: #30483e; cursor: pointer; }
+#app .classification-editor .work-tabs button.active { background: #eaf3ef; border-color: #9cbfb0; }
+
+body:has(.classification-editor) .el-message--success { margin-top: 140px; }

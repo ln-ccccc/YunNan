@@ -47,7 +47,8 @@ const editorState=()=>{
   await page.getByRole('button',{name:'撤销',exact:true}).click();state=await page.evaluate(editorState);assert.equal(state.features.length,1);assert.equal(state.features[0].properties.feature_id,'auto-142-1');
   await page.getByRole('button',{name:'重做',exact:true}).click();state=await page.evaluate(editorState);assert.equal(state.features.length,2);
   await page.getByRole('button',{name:'撤销',exact:true}).click();
-  await page.locator('summary').filter({hasText:'图斑列表'}).click();
+  const featureList = page.locator('details.feature-list').filter({has: page.locator('summary', {hasText:'图斑列表'})});
+  if (!(await featureList.evaluate(el => el.open))) await featureList.locator('summary').click();
   await page.locator('.feature-row').filter({hasText:'auto-142-1'}).click();await page.locator('.selection-count').waitFor();
   async function redraw(){await page.getByRole('button',{name:'重画选中图斑'}).click();const overlay=page.locator('.split-drawing-overlay');for(const [x,y] of [[.4,.4],[.6,.4],[.6,.6],[.4,.6]])await overlay.click({position:{x:box.width*x,y:box.height*y}});await page.getByRole('button',{name:'预览重画'}).click();await page.getByText('重画预览',{exact:true}).waitFor();}
   await redraw();assert.deepEqual((await page.evaluate(editorState)).features[0].geometry,feature.geometry);

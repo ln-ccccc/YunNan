@@ -15,6 +15,7 @@
         </div>
       </div>
       <div class="header-actions">
+        <el-button v-if="result && result.vector_status !== 'vector_failed'" plain @click="showRevisions = !showRevisions; panelsHidden.revision = false">{{ showRevisions ? '图斑属性' : '版本记录' }}</el-button>
         <el-button :disabled="saving" plain @click="goBack">{{ minerReturnUrl ? '返回来源列表' : '返回分类结果' }}</el-button>
         <el-button :loading="loading" :disabled="saving" plain @click="reloadResult">重新加载</el-button>
       </div>
@@ -86,7 +87,11 @@
       <div v-else class="editor-toolbar">
         <div class="toolbar-state">
           <span class="state-dot" :class="{ dirty: isDirty }" />
-          {{ isDirty ? '存在未保存编辑' : '当前版本已保存' }}
+          <span>{{ isDirty ? '存在未保存编辑' : '当前版本已保存' }}</span>
+          <span>正式 V{{ result.current_revision_no ?? '-' }}</span>
+          <span v-if="isDirty">{{ localDraftSaved ? '本机草稿已保存' : '本机草稿待保存' }}</span>
+          <span v-if="topologyLoading">正在检查几何</span>
+          <span v-if="saving">正在保存</span>
           <span v-if="selectedDrawIds.length" class="selection-count">已选择 {{ selectedDrawIds.length }} 个面</span>
           <!-- 编辑期校验的状态（2026-11-25）：校验中 / 未通过 / 未确认。什么都不显示表示没有需要用户知道的状态 -->
           <span
@@ -148,29 +153,25 @@
           v-if="panelsHidden.class"
           class="panel-strip"
           type="button"
-          title="展开地类面板"
+          title="展开图斑面板"
           @click="togglePanel('class')"
-        >地类</button>
+        >图斑</button>
         <aside v-else class="editor-panel class-panel">
           <div class="panel-heading">
-            <span>地类</span>
-            <small>{{ selectedDrawIds.length ? (mixedClassSelection ? '选中图斑地类混合，点击批量改类' : '选中图斑，点击修改地类') : '无选中图斑：点击设置新建默认地类' }}</small>
+            <span>图斑与复核</span>
             <button class="panel-toggle" type="button" title="收起，给地图腾出宽度" @click="togglePanel('class')">收起</button>
           </div>
-          <el-button size="small" :loading="topologyLoading" :disabled="saving || sketching" plain @click="inspectTopology">检查几何</el-button>
-          <el-button v-if="!splitSession" size="small" :disabled="saving || sketching || merging || simplifying || selectedDrawIds.length !== 1" plain @click="startSplit">拆分选中图斑</el-button>
-          <el-button v-if="!splitSession" size="small" :disabled="saving || sketching || merging || simplifying || selectedDrawIds.length !== 1" plain @click="startRedraw">重画选中图斑</el-button>
-          <div v-if="splitSession" class="feature-selection" data-test="split-session">
-            <strong>{{ splitSession.parts ? (splitSession.kind === 'redraw' ? '重画预览' : '拆分预览') : (splitSession.kind === 'redraw' ? '绘制新边界' : '绘制切割线') }}</strong>
-            <p v-if="!splitSession.parts">请在地图上依次点击{{ splitSession.kind === 'redraw' ? '新边界' : '切线' }}的各点；绘制时地图暂不可平移，完成后可预览或取消。{{ splitSession.kind === 'redraw' ? '原有内环会保留，必须位于新边界内。' : '' }}</p>
-            <p v-else>{{ splitSession.kind === 'redraw' ? '保留原图斑编号、地类及内环。' : `将生成 ${splitSession.parts.length} 个继承原地类的新图斑。` }}原面积约 {{ formatTopologyArea(splitSession.originalArea) }} m²，新面积约 {{ formatTopologyArea(splitSession.partsArea) }} m²；相对基准覆盖减少 {{ formatTopologyArea(splitSession.lostArea) }} m²、增加 {{ formatTopologyArea(splitSession.gainedArea) }} m²。{{ splitSession.overlapText }}。</p>
-            <div class="feature-navigation">
-              <button v-if="!splitSession.parts" type="button" :disabled="splitSession.busy || splitSession.points.length < (splitSession.kind === 'redraw' ? 3 : 2)" @click="finishSplitLine">{{ splitSession.kind === 'redraw' ? '预览重画' : '预览拆分' }}</button>
-              <button v-else type="button" :disabled="splitSession.busy" @click="applySplitPreview">{{ splitSession.kind === 'redraw' ? '确认重画' : '确认拆分' }}</button>
-              <button type="button" @click="cancelSplit">{{ splitSession.kind === 'redraw' ? '取消重画' : '取消拆分' }}</button>
-            </div>
-          </div>
-          <div v-if="reviewLoading || reviewActive" class="review-strip" data-test="review-strip">
+          <nav class="work-tabs" aria-label="作业队列">
+            <button type="button" :class="{ active: leftTab === 'features' }" @click="leftTab = 'features'">图斑</button>
+            <button type="button" :class="{ active: leftTab === 'review' }" @click="leftTab = 'review'">智能复核</button>
+            <button type="button" :class="{ active: leftTab === 'topology' }" @click="leftTab = 'topology'">几何检查</button>
+          </nav>
+          <el-button size="small" :loading="topologyLoading" :disabled="saving || sketching" plain @click="leftTab = 'topology'; inspectTopology()">检查几何</el-button>
+          <el-button v-if="!splitSession" size="small" :disabled="saving || sketching || merging || simplifying || selectedDrawIds.length !== 1" plain @click="showRevisions = false; panelsHidden.revision = false; startSplit()">拆分选中图斑</el-button>
+          <el-button v-if="!splitSession" size="small" :disabled="saving || sketching || merging || simplifying || selectedDrawIds.length !== 1" plain @click="showRevisions = false; panelsHidden.revision = false; startRedraw()">重画选中图斑</el-button>
+          <p v-if="leftTab === 'review' && !reviewLoading && !reviewActive" class="panel-note">请从成果列表的智能复核入口打开复核线索。</p>
+          <p v-if="leftTab === 'topology' && !topologyLoading && !topologyReport" class="panel-note">点击“检查几何”查看当前画布的检查结果。</p>
+          <div v-if="(reviewLoading || reviewActive) && leftTab === 'review'" class="review-strip" data-test="review-strip">
             <strong>复核线索</strong>
             <span>{{ reviewLoading ? '读取中…' : reviewPositionLabel }}</span>
             <div class="feature-navigation">
@@ -179,7 +180,7 @@
             </div>
             <small v-if="!reviewLoading">面积小于 {{ reviewThreshold }} m² 的图斑，从小到大逐个查看；删除或放大后自动跳过，保存后重新筛查。</small>
           </div>
-          <details v-if="topologyReport" class="feature-list topology-report" open data-test="topology-report">
+          <details v-if="topologyReport && leftTab === 'topology'" class="feature-list topology-report" open data-test="topology-report">
             <summary>几何检查：{{ topologyReport.overlaps.length }} 对重叠</summary>
             <p>{{ topologySummary(topologyReport.overlaps) }}</p>
             <p>覆盖减少 {{ formatTopologyArea(topologyReport.coverage.lost_area_m2) }} m²；增加 {{ formatTopologyArea(topologyReport.coverage.gained_area_m2) }} m²。原有空白不会自动填充。</p>
@@ -204,6 +205,53 @@
               <button type="button" :disabled="(topologyPage + 1) * 50 >= topologyReport.overlaps.length" @click="topologyPage++">下一页</button>
             </div>
           </details>
+          <details v-show="leftTab === 'features'" class="feature-list" open>
+            <summary>图斑列表（{{ featureRows.length }}）</summary>
+            <input v-model="featureSearch" aria-label="搜索图斑编号" placeholder="搜索图斑编号">
+            <select v-model="featureClassFilter" aria-label="筛选图斑地类">
+              <option value="">全部地类</option>
+              <option v-for="definition in result.classes || []" :key="definition.class_code" :value="String(definition.class_code)">{{ definition.class_name_zh || definition.class_name }}</option>
+            </select>
+            <div class="feature-navigation">
+              <button type="button" :disabled="!filteredFeatureRows.length || sketching" @click="navigateFeature(-1)">上一个图斑</button>
+              <button type="button" :disabled="!filteredFeatureRows.length || sketching" @click="navigateFeature(1)">下一个图斑</button>
+            </div>
+            <p v-if="!filteredFeatureRows.length">没有匹配图斑</p>
+            <button v-for="row in filteredFeatureRows" :key="row.id" type="button" class="feature-row" :class="{ active: selectedDrawIds.includes(row.id) }" :disabled="sketching" @click="locateFeature(row.id)">
+              <span>{{ row.label }}</span><small>{{ className(row.classCode) }} · 约 {{ formatArea(row.area) }} m²</small>
+            </button>
+          </details>
+        </aside>
+
+        <div class="map-card" :class="{ 'rollback-pending': rollbackPending }">
+          <div ref="mapContainer" class="classification-map" />
+          <div v-if="splitSession" class="split-drawing-overlay" :class="{ preview: splitSession.parts }" @click.stop.prevent="addSplitPoint" />
+          <div v-if="rollbackPending" class="map-freeze-note" data-test="rollback-pending">正在用历史版本创建新版本，地图暂不可操作…</div>
+          <div v-if="!hasBasemap" class="map-notice">
+            当前项目没有可用底图，仍可编辑已有矢量；建议在 Miner 项目工作台先完成离线底图切片并启用。
+          </div>
+        </div>
+
+        <button
+          v-if="panelsHidden.revision"
+          class="panel-strip revision-strip"
+          type="button"
+          title="展开属性面板"
+          @click="togglePanel('revision')"
+        >属性</button>
+        <aside v-else class="editor-panel revision-panel">
+          <div v-show="!showRevisions">
+            <div class="panel-heading"><span>图斑属性与地类</span><small>选中图斑后可修改地类；未选中时设置新建默认地类。</small><button class="panel-toggle" type="button" @click="togglePanel('revision')">收起</button></div>
+          <div v-if="splitSession" class="feature-selection" data-test="split-session">
+            <strong>{{ splitSession.parts ? (splitSession.kind === 'redraw' ? '重画预览' : '拆分预览') : (splitSession.kind === 'redraw' ? '绘制新边界' : '绘制切割线') }}</strong>
+            <p v-if="!splitSession.parts">{{ splitSession.kind === 'redraw' ? '请绘制新的图斑边界。' : '请绘制穿过选中图斑的切割线。' }}请在地图上依次点击各点；绘制时地图暂不可平移，完成后可预览或取消。{{ splitSession.kind === 'redraw' ? '原有内环会保留，必须位于新边界内。' : '' }}</p>
+            <p v-else>{{ splitSession.kind === 'redraw' ? '保留原图斑编号、地类及内环。' : `将生成 ${splitSession.parts.length} 个继承原地类的新图斑。` }}原面积约 {{ formatTopologyArea(splitSession.originalArea) }} m²，新面积约 {{ formatTopologyArea(splitSession.partsArea) }} m²；相对基准覆盖减少 {{ formatTopologyArea(splitSession.lostArea) }} m²、增加 {{ formatTopologyArea(splitSession.gainedArea) }} m²。{{ splitSession.overlapText }}。</p>
+            <div class="feature-navigation">
+              <button v-if="!splitSession.parts" type="button" :disabled="splitSession.busy || splitSession.points.length < (splitSession.kind === 'redraw' ? 3 : 2)" @click="finishSplitLine">{{ splitSession.kind === 'redraw' ? '预览重画' : '预览拆分' }}</button>
+              <button v-else type="button" :disabled="splitSession.busy" @click="applySplitPreview">{{ splitSession.kind === 'redraw' ? '确认重画' : '确认拆分' }}</button>
+              <button type="button" @click="cancelSplit">{{ splitSession.kind === 'redraw' ? '取消重画' : '取消拆分' }}</button>
+            </div>
+          </div>
           <button
             v-for="definition in result.classes || []"
             :key="definition.class_code"
@@ -230,47 +278,14 @@
               <small>各图斑面积相加，重叠部分会重复计算；正式统计以后端为准。</small>
             </template>
           </div>
-          <details class="feature-list">
-            <summary>图斑列表（{{ featureRows.length }}）</summary>
-            <input v-model="featureSearch" aria-label="搜索图斑编号" placeholder="搜索图斑编号">
-            <select v-model="featureClassFilter" aria-label="筛选图斑地类">
-              <option value="">全部地类</option>
-              <option v-for="definition in result.classes || []" :key="definition.class_code" :value="String(definition.class_code)">{{ definition.class_name_zh || definition.class_name }}</option>
-            </select>
-            <div class="feature-navigation">
-              <button type="button" :disabled="!filteredFeatureRows.length || sketching" @click="navigateFeature(-1)">上一个图斑</button>
-              <button type="button" :disabled="!filteredFeatureRows.length || sketching" @click="navigateFeature(1)">下一个图斑</button>
-            </div>
-            <p v-if="!filteredFeatureRows.length">没有匹配图斑</p>
-            <button v-for="row in filteredFeatureRows" :key="row.id" type="button" class="feature-row" :class="{ active: selectedDrawIds.includes(row.id) }" :disabled="sketching" @click="locateFeature(row.id)">
-              <span>{{ row.label }}</span><small>{{ className(row.classCode) }} · 约 {{ formatArea(row.area) }} m²</small>
-            </button>
-          </details>
-          <label class="fill-control">填充透明度 <input v-model.number="fillOpacity" type="range" min="0" max="0.8" step="0.05" @input="applyFillOpacity"> {{ Math.round(fillOpacity * 100) }}%</label>
+          <label class="fill-control">填充透明度 <input v-model.number="fillOpacity" type="range" min="0" max="0.8" step="0.01" @input="applyFillOpacity"> {{ Math.round(fillOpacity * 100) }}%</label>
           <label class="fill-control"><input v-model="outlineOnly" type="checkbox" @change="applyFillOpacity"> 仅显示边界</label>
           <div class="panel-note">
             使用地图右上角的绘制按钮新建面；单击选中后可拖动顶点、改类或删除，Shift+点击可多选
             （多选后改类即批量改类，两个及以上同地类面可合并）。保存后会生成新的不可变版本。
           </div>
-        </aside>
-
-        <div class="map-card" :class="{ 'rollback-pending': rollbackPending }">
-          <div ref="mapContainer" class="classification-map" />
-          <div v-if="splitSession" class="split-drawing-overlay" :class="{ preview: splitSession.parts }" @click.stop.prevent="addSplitPoint" />
-          <div v-if="rollbackPending" class="map-freeze-note" data-test="rollback-pending">正在用历史版本创建新版本，地图暂不可操作…</div>
-          <div v-if="!hasBasemap" class="map-notice">
-            当前项目没有可用底图，仍可编辑已有矢量；建议在 Miner 项目工作台先完成离线底图切片并启用。
           </div>
-        </div>
-
-        <button
-          v-if="panelsHidden.revision"
-          class="panel-strip revision-strip"
-          type="button"
-          title="展开版本记录"
-          @click="togglePanel('revision')"
-        >版本</button>
-        <aside v-else class="editor-panel revision-panel">
+          <div v-show="showRevisions">
           <div class="panel-heading">
             <span>版本记录</span>
             <small>对比历史版本，回滚会创建新版本</small>
@@ -309,6 +324,7 @@
               <small>{{ revision.feature_count }} 个面 · {{ revision.author || (revision.source === 'auto' ? '自动成果' : '作者未知') }} · {{ formatTime(revision.created_at) }}</small>
             </li>
             </ol>
+          </div>
           </div>
           <!-- 键盘操作说明（2026-11-24）：此前的说明一个键都没提。放在版本记录下方——
                那里有整块空白；放进左侧地类面板会被面板高度裁掉、要在面板里滚动才看得到 -->
@@ -436,7 +452,7 @@ function drawStyles() {
       filter: ['all', ['==', '$type', 'Polygon']],
       paint: {
         'fill-color': ['case', ['==', ['get', 'active'], 'true'], '#f59e0b', classColorExpression()],
-        'fill-opacity': 0.2,
+        'fill-opacity': 0.18,
       },
     },
     {
@@ -554,12 +570,15 @@ export default {
       merging: false,
       simplifying: false,
       isDirty: false,
+      localDraftSaved: false,
       activeClassCode: 0,
       selectedDrawIds: [],
       featureRows: [],
       featureSearch: '',
       featureClassFilter: '',
-      fillOpacity: 0.2,
+      fillOpacity: 0.18,
+      showRevisions: false,
+      leftTab: 'features',
       outlineOnly: false,
       // 复核线索导航（Miner「智能复核」跳转带来，契约 §6.3）：线索按 feature_id 记录，只存在内存里；
       // 是否仍需处理按画布现状即时判断，不落库、不写浏览器存储
@@ -1535,6 +1554,7 @@ export default {
       this.reviewThreshold = payload.small_area_threshold_m2;
       this.reviewSuspects = suspects;
       this.reviewActive = true;
+      this.leftTab = 'review';
       if (focus && !announce) {
         if (focusRevision !== this.result.current_revision_no) this.$message.warning('成果版本已变化，未定位旧复核线索。');
         else if (suspects.some((item) => item.featureId === focus)) this.locateFeatureLabel(focus);
@@ -1657,6 +1677,7 @@ export default {
     // 注意只在该清的时候清：reloadResult 会直接把 isDirty 置 false 而不经过这里，之前排上的
     // 写入发现「没有修改」时什么都不做，草稿才留得下来供重新打开后恢复
     syncLocalDraft() {
+      this.localDraftSaved = false;
       if (this.draftTimer) {
         clearTimeout(this.draftTimer);
         this.draftTimer = null;
@@ -1692,6 +1713,7 @@ export default {
       };
       this.draftWriteQueue = this.draftWriteQueue.then(() => saveEditDraft(key, draft));
       const saved = await this.draftWriteQueue;
+      if (saved && this.isDirty && key === this.currentDraftKey() && draft.baseRevision === this.result?.current_revision_no && drawJson === this.currentDrawJson()) this.localDraftSaved = true;
       if (!saved) this.$message.error('本机草稿保存失败，请先导出草稿 GeoJSON，避免未保存修改丢失。');
       return saved;
     },

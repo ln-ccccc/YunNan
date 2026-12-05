@@ -594,7 +594,9 @@ async function main() {
     backend.save = '422';
     const savesBefore = requests.save.length;
     await t.waitToastsCleared();
+    const saveResponse = page.waitForResponse((response) => response.url().endsWith('/revisions/checked') && response.request().method() === 'POST');
     await t.toolbarButton('保存新版本').click();
+    await saveResponse;
     const lastSave = requests.save.at(-1);
     const submittedTotal = lastSave.feature_collection.features.length;
     await t.waitToast(new RegExp(`无法保存：第 2 个面（共 ${submittedTotal} 个）几何必须完全位于成果 ROI 内`));

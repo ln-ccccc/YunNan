@@ -39,6 +39,9 @@ const overlaps = [{feature_ids:['auto-142-1','auto-142-2'],candidate_feature_ind
     await page.getByText('当前版本已保存',{exact:true}).waitFor();
     await page.locator('.mapbox-gl-draw_polygon').waitFor();
     await page.waitForTimeout(1200);
+    await page.getByRole('button',{name:'版本记录',exact:true}).click();
+    await page.getByText('对比历史版本，回滚会创建新版本',{exact:true}).waitFor();
+    await page.getByRole('button',{name:'图斑属性',exact:true}).click();
     await page.getByRole('button',{name:'检查几何',exact:true}).click();
     await page.getByText('位置改变 · 不同地类').waitFor();
     await page.getByRole('button',{name:'定位新增处'}).click();
