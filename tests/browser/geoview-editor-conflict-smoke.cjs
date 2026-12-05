@@ -21,7 +21,13 @@ const feature = {type:'Feature',id:'draw-1',properties:{feature_id:'auto-142-1',
    else if(endpoint.endsWith('/source-imagery'))data={available:false,reason:'无测试影像'};
    else if(req.method()==='GET'&&endpoint.endsWith('/revisions'))data={current_revision_no:revision,revisions:[]};
    else if(req.method()==='POST'&&endpoint.endsWith('/geometry/validate'))data={items:JSON.parse(req.postData()).geometries.map(()=>({ok:true}))};
-   else if(req.method()==='POST'&&endpoint.endsWith('/revisions')){saveRequests++;revision=1;return route.fulfill({status:409,headers,json:{success:false,code:1,msg:'冲突',data:{details:{base_revision_no:0,current_revision_no:1}}}});}
+   // 第二批起保存分两步：先只读几何检查，再带指纹走受检保存。旧 POST …/revisions 编辑器不再使用，不提供 fixture。
+   else if(req.method()==='POST'&&endpoint.endsWith('/geometry/topology-check'))data={complete:true,fingerprint:'f'.repeat(64),overlaps:[],coverage:{lost_area_m2:0,gained_area_m2:0}};
+   else if(req.method()==='POST'&&endpoint.endsWith('/revisions/checked')){
+    const body=JSON.parse(req.postData()||'{}');
+    assert.equal(body.topology_fingerprint,'f'.repeat(64),'受检保存必须携带几何检查返回的指纹');
+    saveRequests++;revision=1;return route.fulfill({status:409,headers,json:{success:false,code:1,msg:'冲突',data:{details:{base_revision_no:0,current_revision_no:1}}}});
+   }
    else throw Error(`未提供 fixture: ${endpoint}`);
    return route.fulfill({headers,json:{success:true,code:0,data}});
   });

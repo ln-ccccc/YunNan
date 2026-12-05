@@ -2,6 +2,8 @@
 
 `liquid-glass-smoke.cjs` 验证 Miner；`geoview-glass-smoke.cjs` 验证 GeoView；`geoview-editor-save-race-smoke.cjs` 回归分类编辑器保存竞态（2026-10-31 审计 P1：保存挂起期间改类入口冻结、绘图新修改被保留并可再次保存、绘制中未闭合手势由快照比对兜底）；`geoview-editor-tile-zoom-smoke.cjs` 回归编辑器底图 zoom 收敛（2026-10-31 审计 P2：manifest min_zoom/max_zoom 应用于 raster source，放大不越级请求）。使用可见 Chromium、真实鼠标/键盘及下载，生成截图、视频、trace 和结果 JSON。HTTP fixture 仅在该浏览器上下文拦截；不登录真实账号，不写入真实项目，不调用实际推理。
 
+第二批起保存分两步：先 `geometry/topology-check` 只读检查，再带指纹走 `revisions/checked`。`geoview-editor-save-race-smoke.cjs` 的保存闸门改挂在受检保存上（原三组时序不变），并追加第四组：几何检查在途时画完的面留在画布上，检查响应到达后放弃本次保存、不发受检保存请求，重新保存才写入。`geoview-editor-conflict-smoke.cjs` 的 409 同样改由受检保存返回，并核对带上了检查指纹。两个夹具都不再提供旧 `POST …/revisions`，编辑器退回旧路径会直接失败。
+
 `geoview-editor-vertex-guard-smoke.cjs` 回归分类编辑器的顶点删除防护和几项不依赖后端即可验证的编辑行为（2026-11-24 审计 A1/E 组）：三角面用删除按钮和 Delete 键都必须被拦且弹出看得见的说明；四边形 Shift 选两个顶点被拦、删一个生效、再删被拦；脏状态导出的是草稿；放弃全部修改要确认；无底图提示浮层不拦截地图点击；异类选中时合并置灰；保存 422 时提示序号并定位。2026-11-24 通读绘制库后追加（共 21 组）：绘制中 Backspace / Delete / Ctrl+Z 退回上一个点、空草稿才丢弃；Esc 取消绘制、退出顶点模式并清除选中；未完成绘制时保存与导出草稿被拦截且不发请求；放弃全部修改会连同画到一半的草稿一起丢弃；撤销过的草稿仍可继续绘制；叠在大图斑上的小图斑能被单独点中、相邻顶点只隔约 9px 时点顶点恰好选中它（库的"小面优先命中"与点目标择近都由项目代码补上）；间距宽松时点边上的小圆点新增顶点；键盘说明默认收起、展开不撑高工作区；贴边的小图斑不抢点击；被取代的成果显示告警且仍可保存；后端回越界时画面一结束就提示、回合法时不提示。无头 + 真 GPU，只出截图和结果 JSON，默认连 4402 端口的 GeoView 预览：
 
 ```powershell
@@ -46,7 +48,7 @@ node tests/browser/geoview-glass-smoke.cjs
 node tests/browser/geoview-entry-smoke.cjs
 ```
 
-没有新增仓库依赖。可用 `AUDIT_BROWSER_EXECUTABLE` 指定测试 Chromium。脚本总在 finally 关闭本次浏览器，不启动服务或系统安装。
+没有新增仓库依赖。可用 `AUDIT_BROWSER_EXECUTABLE` 指定测试 Chromium。脚本总在 finally 关闭本次浏览器，不启动服务或系统安装。跨标签草稿、几何检查、拆分三个夹具自带本地应答服务，要加载 express；它是 Miner 的依赖，从仓库根目录直接跑解析不到，需用 `EXPRESS_PACKAGE` 指到 `miner/node_modules/express`。
 
 Miner 侧栏 2026-10-26 起收敛为 3 个主入口（项目工作台/矿山地图/解译平台）加"更多工具"折叠组（6 个工具入口）；脚本导航循环只走工具入口（6×6=36 次），展开折叠组按 `aria-expanded` 当前状态操作。`GUI_NAVIGATION_ONLY=1` 仅做相同 fixture/1440×1000/36 次导航的性能采样，关闭录像和 trace，以免截图编码改变测量；保留 rAF 帧间隔、longtask、页面可见性和 CDP 任务/布局/脚本时长。可切换 `MINER_UI_URL` 对比两个生产构建。`GUI_DISABLE_BLUR=1` 仅在采样浏览器临时关闭模糊，`GUI_REDUCED_MOTION=1` 使用减少动态效果，用于诊断，不修改项目样式。完整验收前清除这些诊断变量。
 

@@ -47,6 +47,8 @@ const OK = { ok: true };
 const UNION_GEOMETRY = { type: 'Polygon', coordinates: [[[102.7095, 25.0582], [102.7120, 25.0582], [102.7120, 25.0590], [102.7095, 25.0590], [102.7095, 25.0582]]] };
 const SIMPLIFIED_GEOMETRY = { type: 'Polygon', coordinates: [[[102.7132, 25.0635], [102.7163, 25.0635], [102.7163, 25.0620], [102.7148, 25.0624], [102.7132, 25.0620], [102.7132, 25.0635]]] };
 const SIMPLIFIED_CENTROID = [102.7148, 25.0627];
+// 保存前只读几何检查的固定应答用的指纹（夹具不算几何，检查一律回「无重叠、覆盖未减少」）
+const TOPOLOGY_FINGERPRINT = 'f'.repeat(64);
 const SIMPLIFY_OUTCOMES = {
   changed: { outcome: 'changed', geometry: SIMPLIFIED_GEOMETRY, tolerance: 2e-6, area_change: 0.0031, shape_change: 0.018 },
   unchanged: { outcome: 'unchanged' },
@@ -157,8 +159,16 @@ async function installFixture(context, backend, requests) {
       if (backend.union.mode === 'hold') { await hold('union', respond); await respond().catch(() => {}); return; }
       await respond();
       return;
-    } else if (request.method() === 'POST' && endpoint.endsWith('/revisions')) {
+    } else if (request.method() === 'POST' && endpoint.endsWith('/geometry/topology-check')) {
+      // 保存前的只读几何检查（第二批起每次保存先过这一步，再带指纹走受检保存）。夹具不算几何：固定回
+      // 「检查完成、无重叠、覆盖未减少」，不触发「几何变化确认」，保存场景的时序与旧流程一致；
+      // ROI 是否越界仍由受检保存裁定（下面的 422）
+      requests.topology.push(bodyOf(request));
+      await route.fulfill({ headers, json: { code: 0, success: true, data: { complete: true, fingerprint: TOPOLOGY_FINGERPRINT, overlaps: [], coverage: { lost_area_m2: 0, gained_area_m2: 0 } } } });
+      return;
+    } else if (request.method() === 'POST' && endpoint.endsWith('/revisions/checked')) {
       const payload = bodyOf(request);
+      assert.equal(payload?.topology_fingerprint, TOPOLOGY_FINGERPRINT, '受检保存必须携带几何检查返回的指纹');
       requests.save.push(payload);
       if (backend.save === '422') {
         await fail(422, '分类成果保存数据不合法', { field: 'geometry', reason: '几何必须完全位于成果 ROI 内', feature_index: 1 });
@@ -355,7 +365,7 @@ async function main() {
   // ── 请求超时（15 秒）：单独一个浏览器上下文，与下面的主流程并行，不拖长总时长 ──
   const timeoutRun = (async () => {
     const timeoutBackend = createBackend();
-    const timeoutRequests = { validate: [], simplify: [], union: [], save: [] };
+    const timeoutRequests = { validate: [], simplify: [], union: [], topology: [], save: [] };
     const timeoutContext = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
     const timeoutFixture = await installFixture(timeoutContext, timeoutBackend, timeoutRequests);
     const timeoutPage = await timeoutContext.newPage();
@@ -383,7 +393,7 @@ async function main() {
   const timeoutRunSafe = timeoutRun.catch((error) => ({ interrupted: String(error) }));
 
   const backend = createBackend();
-  const requests = { validate: [], simplify: [], union: [], save: [] };
+  const requests = { validate: [], simplify: [], union: [], topology: [], save: [] };
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
   const fixture = await installFixture(context, backend, requests);
   const page = await context.newPage();

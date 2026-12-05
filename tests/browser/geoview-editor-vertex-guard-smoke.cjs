@@ -119,7 +119,11 @@ async function main() {
       data = { available: false, reason: '测试夹具无当年影像' };
     } else if (request.method() === 'GET' && endpoint.endsWith(`/classification-results/${RESULT_ID}/revisions`)) {
       data = { current_revision_no: 0, revisions: [{ revision_no: 0, source: 'auto', feature_count: 1, created_at: '2026-10-09T10:00:00Z' }] };
-    } else if (request.method() === 'POST' && endpoint.endsWith(`/classification-results/${RESULT_ID}/revisions`)) {
+    } else if (request.method() === 'POST' && endpoint.endsWith(`/classification-results/${RESULT_ID}/geometry/topology-check`)) {
+      // 保存前的只读几何检查（第二批起每次保存先过这一步，再带指纹走受检保存）。夹具不算几何：
+      // 固定回「检查完成、无重叠、覆盖未减少」，于是不弹「几何变化确认」，直接进入受检保存
+      data = { complete: true, fingerprint: 'f'.repeat(64), overlaps: [], coverage: { lost_area_m2: 0, gained_area_m2: 0 } };
+    } else if (request.method() === 'POST' && endpoint.endsWith(`/classification-results/${RESULT_ID}/revisions/checked`)) {
       // 后端对 ROI 外的要素返回 422，details 带 feature_index（提交 FC 的 0 起下标）
       await route.fulfill({ status: 422, headers, json: { success: false, code: 1, msg: '分类成果保存数据不合法', data: { details: { field: 'geometry', reason: '几何必须完全位于成果 ROI 内', feature_index: 1 } } } });
       return;
@@ -427,7 +431,8 @@ async function main() {
     const cleanCount = await featureCount();
     assert.equal(await mode(), 'simple_select');
     const savePosts = [];
-    page.on('request', (request) => { if (request.method() === 'POST' && request.url().includes('/revisions')) savePosts.push(request.url()); });
+    // 保存流程的任一步（几何检查、受检保存）都算保存请求：被拦截的保存不应发出其中任何一个
+    page.on('request', (request) => { if (request.method() === 'POST' && (request.url().includes('/revisions') || request.url().includes('/geometry/topology-check'))) savePosts.push(request.url()); });
     const undo = async () => {
       await focusCanvas();
       await page.keyboard.down('Control'); await page.keyboard.press('z'); await page.keyboard.up('Control');
