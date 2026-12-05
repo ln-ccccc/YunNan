@@ -407,6 +407,7 @@ class TestClassificationDerivedStats(unittest.TestCase):
         project_id = self._create_project("提交失败对账项目")
         _fid_dir, results = self._seed_mine(project_id)
         result = results[2024]
+        result_id = result.id
         calls = {"count": 0}
 
         def fail_first_commit(connection):
@@ -415,15 +416,15 @@ class TestClassificationDerivedStats(unittest.TestCase):
 
         event.listen(db.engine, "commit", fail_first_commit)
         try:
-            response = self._save(project_id, result.id, 0, _left_right_fc(2))
+            response = self._save(project_id, result_id, 0, _left_right_fc(2))
         finally:
             event.remove(db.engine, "commit", fail_first_commit)
         db.session.remove()
 
         self.assertEqual(response.status_code, 500)
-        self.assertEqual(ClassificationResult.query.get(result.id).current_revision_no, 0)
-        self.assertEqual(ClassificationRevision.query.filter_by(result_id=result.id).count(), 1)
-        revisions_dir = self.storage_root / "projects" / str(project_id) / "outputs" / "classification-results" / str(result.id) / "revisions"
+        self.assertEqual(ClassificationResult.query.get(result_id).current_revision_no, 0)
+        self.assertEqual(ClassificationRevision.query.filter_by(result_id=result_id).count(), 1)
+        revisions_dir = self.storage_root / "projects" / str(project_id) / "outputs" / "classification-results" / str(result_id) / "revisions"
         self.assertEqual(sorted(path.name for path in revisions_dir.iterdir()), [], "不得留下孤立快照或 sidecar")
 
     def test_settle_keeps_files_when_revision_actually_committed_and_when_db_unreachable(self):
@@ -454,7 +455,7 @@ class TestClassificationDerivedStats(unittest.TestCase):
 
         # 数据库不可用、对不了账 → 不动文件（孤儿无害，缺失有害）
         unreachable = MagicMock()
-        unreachable.filter_by.return_value.first.side_effect = OperationalError(
+        unreachable.filter_by.return_value.with_for_update.return_value.first.side_effect = OperationalError(
             "SELECT", {}, RuntimeError("模拟数据库不可用")
         )
         with patch.object(ClassificationRevision, "query", unreachable):

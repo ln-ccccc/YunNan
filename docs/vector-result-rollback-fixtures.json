@@ -4,5 +4,6 @@
   "invalid": {"expected_http": 422, "field": "confirm"},
   "failure": {"expected_http": 422, "code": "INVALID_REVISION_SNAPSHOT"},
   "conflict": {"expected_http": 409},
-  "stale_confirmation": {"expected_http": 422, "code": "ROLLBACK_CONFIRMATION_STALE"}
+  "stale_confirmation": {"expected_http": 422, "code": "ROLLBACK_CONFIRMATION_STALE"},
+  "same_revision": {"expected_http": 422, "field": "target_revision_no"}
 }

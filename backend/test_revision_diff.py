@@ -1,6 +1,7 @@
 import unittest
 
-from applications.project_hub.revision_diff import RevisionDiffError, compare_snapshots
+from applications.project_hub.revision_diff import RevisionDiffError, compare_snapshots, build_audit_summary
+import json
 
 
 def feature(fid, code, rings):
@@ -46,6 +47,21 @@ class TestRevisionDiff(unittest.TestCase):
     def test_extreme_coordinate_reports_invalid_snapshot(self):
         invalid=feature('bad',1,[[[10**400,25],[101,25],[101,26],[10**400,25]]])
         with self.assertRaises(RevisionDiffError):compare_snapshots(fc(invalid),fc())
+
+    def test_audit_tracks_per_feature_changes_with_bounded_size(self):
+        before=fc(*(feature('a'+str(i),1,[A]) for i in range(700)))
+        after=fc(*(feature('a'+str(i),2,[A]) for i in range(700)))
+        data=build_audit_summary(before,after,{'feature_count':700})
+        self.assertEqual(data['diff']['counts']['class_changed'],700)
+        self.assertGreater(data['diff']['omitted'],0)
+        self.assertEqual(data['diff']['changes'][0]['before_class_code'],1)
+        self.assertEqual(data['diff']['changes'][0]['after_class_code'],2)
+        self.assertLessEqual(len(json.dumps(data,ensure_ascii=False).encode('utf-8')),48000)
+
+    def test_unusable_historical_identity_is_explicit_in_audit(self):
+        data=build_audit_summary(fc(feature(None,1,[A])),fc(),{'feature_count':0})
+        self.assertFalse(data['diff']['complete'])
+        self.assertIn('编号',data['diff']['reason'])
 
 
 if __name__=='__main__': unittest.main()

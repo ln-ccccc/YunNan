@@ -1,4 +1,5 @@
 """只读比较两个分类成果快照；不将坐标序列化顺序视为几何变化。"""
+import json
 from applications.project_hub._geometry import geometry_area_m2
 from applications.project_hub.geometry_engine import GeometryProblem, parse_geometry
 
@@ -54,3 +55,24 @@ def compare_snapshots(before, after):
             'before_bounds':list(left['geometry'].bounds) if left else None, 'after_bounds':list(right['geometry'].bounds) if right else None,
         })
     return {'counts':counts, 'changes':changes}
+
+
+def build_audit_summary(before, after, extras):
+    details = dict(extras)
+    try:
+        diff = compare_snapshots(before, after)
+    except RevisionDiffError as error:
+        details['diff'] = {'complete':False, 'reason':str(error), 'changes':[]}
+        return details
+    rows = diff['changes']
+    summary = {'complete':True, 'counts':diff['counts'], 'changes':[], 'omitted':len(rows)}
+    details['diff'] = summary
+    for row in rows:
+        item = {key:row[key] for key in ('feature_id','added','removed','class_changed','geometry_changed','before_class_code','after_class_code')}
+        summary['changes'].append(item)
+        summary['omitted'] = len(rows) - len(summary['changes'])
+        if len(json.dumps(details, ensure_ascii=False).encode('utf-8')) > 48000:
+            summary['changes'].pop()
+            summary['omitted'] = len(rows) - len(summary['changes'])
+            break
+    return details

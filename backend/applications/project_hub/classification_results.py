@@ -10,6 +10,8 @@ from pathlib import Path
 
 import rasterio
 from shapely.geometry import mapping, shape
+from sqlalchemy import cast, text
+from sqlalchemy.dialects.mysql import BINARY
 from sqlalchemy.exc import IntegrityError
 
 from applications.extensions import db
@@ -222,7 +224,14 @@ def _write_json_temporary(path, payload):
         raise TypeError("写入 JSON 文件的必须是待序列化的对象，不能是已经序列化好的文本")
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.parent / f".{uuid.uuid4().hex}.geojson.tmp"
-    temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    try:
+        temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    except BaseException:
+        # 写到一半失败（磁盘满、配额、IO 错误）不留残缺的临时文件。此时调用方还没拿到
+        # 临时路径，无从清理；正式路径尚未触碰，只需清掉这次自己的临时名
+        with suppress(OSError):
+            temporary.unlink(missing_ok=True)
+        raise
     return temporary
 
 
@@ -363,7 +372,7 @@ def _new_manual_feature_id(result_id, historic_ids):
             return candidate
 
 
-def _validate_save_payload(result, payload, *, body_size):
+def _validate_save_payload(result, payload, *, body_size, _restore_ids=None):
     if body_size is not None and body_size > MAX_SAVE_BODY_BYTES:
         _validation_error("body", "请求 JSON 超过 10 MiB")
     if not isinstance(payload, dict) or not (
@@ -456,9 +465,12 @@ def _validate_save_payload(result, payload, *, body_size):
                 feature_index,
             )
         elif feature_id not in base_ids:
-            if not feature_id.startswith("client-"):
+            if feature_id in (_restore_ids or set()):
+                pass
+            elif not feature_id.startswith("client-"):
                 _validation_error("feature.properties.feature_id", "既有 ID 不属于基准版本", feature_index)
-            feature_id = _new_manual_feature_id(result.id, historic_ids | seen_ids)
+            else:
+                feature_id = _new_manual_feature_id(result.id, historic_ids | seen_ids)
         if feature_id in seen_ids:
             _validation_error("feature.properties.feature_id", "请求内 feature_id 必须唯一", feature_index)
         seen_ids.add(feature_id)
@@ -625,7 +637,7 @@ def split_result_geometry(project_id, result_id, payload, *, body_size=None):
             "areas_m2": [geometry_area_m2(geometry) for geometry in output]}
 
 
-def _claim_current_revision(result, base_revision_no, revision_no, feature_collection_json):
+def _claim_current_revision(result, base_revision_no, revision_no, feature_collection_json, expected_current_json=None):
     import json as _json
 
     try:
@@ -633,11 +645,17 @@ def _claim_current_revision(result, base_revision_no, revision_no, feature_colle
         feature_count = len(collection.get("features") or []) if isinstance(collection, dict) else 0
     except (TypeError, ValueError):
         feature_count = 0
-    return ClassificationResult.query.filter(
+    query = ClassificationResult.query.filter(
         ClassificationResult.id == result.id,
         ClassificationResult.project_id == result.project_id,
         ClassificationResult.current_revision_no == base_revision_no,
-    ).update(
+    )
+    if expected_current_json is not None:
+        if db.engine.dialect.name in {"mysql", "mariadb"}:
+            query = query.filter(cast(ClassificationResult.current_feature_collection_json, BINARY()) == cast(expected_current_json.encode("utf-8"), BINARY()))
+        else:
+            query = query.filter(ClassificationResult.current_feature_collection_json == expected_current_json)
+    return query.update(
         {
             "current_feature_collection_json": feature_collection_json,
             "current_revision_no": revision_no,
@@ -662,7 +680,35 @@ def _save_conflict(result, base_revision_no):
     )
 
 
-def _settle_snapshot_after_failure(result, revision_no, snapshot_path, revision_stats_path, snapshot_installed):
+def _claim_rejected(result, base_revision_no, expected_current_json=None):
+    """条件更新落败后的原因判定。调用前必须已 rollback：这里在新事务里读最新已提交的行。
+
+    - 版本号已前进：他人先保存了，沿用既有的 409；
+    - 版本号没变、但当前内容与回滚预览时不一致：回滚要替换的必须是预览时核验过的那份内容，
+        按预览过期处理（422，与指纹过期同一个错误码），不能报成「已有新版本」误导用户去刷新。
+    普通保存只按版本号 CAS，不走内容比对（它的校验基准是不可变的修订快照，与当前行内容无关）。
+    """
+    if expected_current_json is None:
+        return _save_conflict(result, base_revision_no)
+    db.session.expire_all()
+    row = db.session.query(
+        ClassificationResult.current_revision_no,
+        ClassificationResult.current_feature_collection_json,
+    ).filter_by(id=result.id, project_id=result.project_id).first()
+    if row is None or row[0] != base_revision_no:
+        return _save_conflict(result, base_revision_no)
+    if row[1] == expected_current_json:
+        # 版本号、内容都没变却落败：SQL 里的二进制比较与读回的文本对不上（字符集或排序规则异常）。
+        # 此时不能确定内容 CAS 是否严格——既不放行，也不误报成他人保存，按服务异常处理并留日志
+        LOGGER.error("回滚内容 CAS 与会话读取结果不一致 result_id=%s，请检查数据库字符集与排序规则", result.id)
+        raise RuntimeError("rollback content CAS disagrees with the session read")
+    return ClassificationValidationError("成果内容与回滚预览时不一致，请重新预览", {
+        "field": "fingerprint", "code": "ROLLBACK_CONFIRMATION_STALE",
+        "base_revision_no": base_revision_no, "current_revision_no": row[0],
+    })
+
+
+def _settle_snapshot_after_failure(result, revision_no, snapshot_path, revision_stats_path, snapshot_installed, stats_installed=False):
     """提交失败后处置已转正的修订快照与统计 sidecar，返回 removed / committed / unknown。
 
     保存的顺序是"先落盘、后提交"（文件先于 DB：提交成功而文件缺失，比反过来
@@ -674,37 +720,43 @@ def _settle_snapshot_after_failure(result, revision_no, snapshot_path, revision_
     - 对账本身失败（数据库不可用）→ 不动文件：孤儿文件无害（下次保存同一修订号
       会原子覆盖；统计 sidecar 按版本号寻址，孤儿不会被任何有效成果引用），
       缺失快照有害。
-    调用前必须已 rollback。未转正（snapshot_installed=False）时无需处置。
+    调用前必须已 rollback。清理前重新取得成果行写锁；另一写者提交前不能判断共享路径为孤儿。
+    若仅 sidecar 已写入，也在锁内对账并清理；两者均未写入时无需处置。
     """
-    if not snapshot_installed:
+    if not snapshot_installed and not stats_installed:
         return "removed"
     try:
+        # 与保存 CAS 竞争同一行锁，跨进程串行化对账与文件清理；原生 UPDATE 不修改业务列。
+        db.session.execute(text("UPDATE classification_results SET id=id WHERE id=:result_id"), {"result_id":result.id})
         committed = (
             ClassificationRevision.query.filter_by(
                 result_id=result.id, revision_no=revision_no
-            ).first()
+            ).with_for_update().first()
             is not None
         )
+        if committed:
+            return "committed"
+        paths = ([snapshot_path] if snapshot_installed else []) + [revision_stats_path]
+        for path in paths:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                LOGGER.warning(
+                    "清理未提交修订的落盘文件失败 result_id=%s revision_no=%s",
+                    result.id, revision_no, exc_info=True,
+                )
+        return "removed"
     except Exception:  # noqa: BLE001 - 对账失败按"不确定"处理，不动文件
         LOGGER.warning(
             "保存提交失败后无法对账修订快照，保留文件 result_id=%s revision_no=%s",
             result.id, revision_no, exc_info=True,
         )
         return "unknown"
-    if committed:
-        return "committed"
-    for path in (snapshot_path, revision_stats_path):
-        try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            LOGGER.warning(
-                "清理未提交修订的落盘文件失败 result_id=%s revision_no=%s",
-                result.id, revision_no, exc_info=True,
-            )
-    return "removed"
+    finally:
+        db.session.rollback()
 
 
-def check_classification_topology(project_id, result_id, payload, *, body_size=None):
+def check_classification_topology(project_id, result_id, payload, *, body_size=None, _restore_ids=None):
     """按基准修订和待保存快照只读检查；不改变原请求及正式成果。"""
     from applications.project_hub.topology_review import compare_feature_collections
 
@@ -720,7 +772,7 @@ def check_classification_topology(project_id, result_id, payload, *, body_size=N
     # 预览允许检查清空的覆盖影响；真正保存仍按 v1 规则要求确认清空。
     preview_payload = dict(payload)
     preview_payload["confirm_empty"] = True
-    revision_no, _normalized = _validate_save_payload(result, preview_payload, body_size=body_size)
+    revision_no, _normalized = _validate_save_payload(result, preview_payload, body_size=body_size, _restore_ids=_restore_ids)
     base = _base_revision_payload(result, revision_no)
     roi = json.loads(result.roi_geometry_json) if result.roi_geometry_json else None
     if roi is None:
@@ -768,7 +820,100 @@ def save_checked_classification_revision(project_id, result_id, payload, *, acto
     return save_classification_revision(project_id, result_id, legacy_payload, actor=actor, body_size=body_size)
 
 
-def save_classification_revision(project_id, result_id, payload, *, actor, body_size=None):
+def _rollback_target(result, target_revision_no):
+    revision = ClassificationRevision.query.filter_by(result_id=result.id, revision_no=target_revision_no).first()
+    if revision is None:
+        raise ValueError("分类成果修订不存在")
+    relative_dir, _, auto_path = _snapshot_paths(result.project_id, result.id)
+    expected = auto_path if target_revision_no == 0 else relative_dir / "revisions" / f"{target_revision_no}.geojson"
+    try:
+        if revision.snapshot_path != expected.as_posix():
+            raise ValueError("历史快照路径不属于该成果")
+        path = resolve_storage_path(get_storage_root(), expected)
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        database = json.loads(revision.feature_collection_json)
+        if stored != database:
+            raise ValueError("历史文件与数据库快照不一致")
+    except OSError as error:
+        raise ClassificationValidationError("历史快照完整性检查失败", {
+            "code":"INVALID_REVISION_SNAPSHOT", "reason":"历史快照文件缺失或不可读取",
+        }) from error
+    except (TypeError, ValueError) as error:
+        raise ClassificationValidationError("历史快照完整性检查失败", {
+            "code":"INVALID_REVISION_SNAPSHOT", "reason":str(error),
+        }) from error
+    from applications.project_hub.revision_diff import RevisionDiffError, compare_snapshots
+    try:
+        compare_snapshots(database, database)
+    except RevisionDiffError as error:
+        raise ClassificationValidationError("历史快照无法恢复", {
+            "code":"INVALID_REVISION_SNAPSHOT", "reason":str(error),
+        }) from error
+    features = [{"type":"Feature", "properties":{
+        "feature_id":feature["properties"]["feature_id"], "class_code":feature["properties"]["class_code"],
+    }, "geometry":feature["geometry"]} for feature in database["features"]]
+    return revision, {"type":"FeatureCollection", "features":features}
+
+
+def preview_classification_rollback(project_id, result_id, payload, *, body_size=None, _include_collection=False):
+    if body_size is not None and body_size > MAX_SAVE_BODY_BYTES:
+        _validation_error("body", "请求 JSON 超过 10 MiB")
+    result = _result_for_project(project_id, result_id)
+    if not isinstance(payload, dict) or set(payload) != {"base_revision_no", "target_revision_no"}:
+        _validation_error("body", "请求体必须包含基准和目标版本")
+    for field in ("base_revision_no", "target_revision_no"):
+        value = payload[field]
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0 or value > 2 ** 53 - 1:
+            _validation_error(field, "必须是非负安全整数")
+    base, target = payload["base_revision_no"], payload["target_revision_no"]
+    if result.current_revision_no != base:
+        raise _save_conflict(result, base)
+    if target == base:
+        # 目标就是当前版本：没有可恢复的内容，不允许造出一个内容相同的空转修订
+        _validation_error("target_revision_no", "目标版本就是当前版本，没有需要恢复的内容", message="无需回滚")
+    base_revision, _ = _rollback_target(result, base)
+    try:
+        if json.loads(result.current_feature_collection_json) != json.loads(base_revision.feature_collection_json):
+            raise ValueError("当前成果与基准修订内容不一致")
+    except (TypeError, ValueError) as error:
+        raise ClassificationValidationError("当前基准完整性检查失败", {
+            "code":"INVALID_REVISION_SNAPSHOT", "reason":str(error),
+        }) from error
+    revision, collection = _rollback_target(result, target)
+    ids = _feature_ids(collection)
+    save_payload = {"base_revision_no":base, "feature_collection":collection, "confirm_empty":True}
+    topology = check_classification_topology(project_id, result_id, save_payload, body_size=body_size, _restore_ids=ids)
+    diff = compare_classification_revisions(project_id, result_id, base, target)
+    identity = {"project_id":int(project_id), "result_id":int(result_id), "base_revision_no":base,
+                "target_revision_no":target, "feature_collection":collection}
+    fingerprint = hashlib.sha256(json.dumps(identity, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
+    preview = {"target_revision":diff["to_revision"], "base_revision_no":base, "fingerprint":fingerprint,
+               "diff":diff, "topology":topology}
+    return (preview, collection, result.current_feature_collection_json) if _include_collection else preview
+
+
+def rollback_classification_revision(project_id, result_id, payload, *, actor, body_size=None):
+    if body_size is not None and body_size > MAX_SAVE_BODY_BYTES:
+        _validation_error("body", "请求 JSON 超过 10 MiB")
+    if not isinstance(payload, dict) or set(payload) != {"base_revision_no", "target_revision_no", "confirm", "fingerprint"}:
+        _validation_error("body", "请求体必须包含版本、确认及指纹")
+    if payload["confirm"] is not True:
+        _validation_error("confirm", "必须明确确认回滚")
+    fingerprint = payload["fingerprint"]
+    if not isinstance(fingerprint, str) or len(fingerprint) != 64 or any(ch not in "0123456789abcdef" for ch in fingerprint):
+        _validation_error("fingerprint", "必须是 64 位小写 SHA-256 摘要")
+    params = {key:payload[key] for key in ("base_revision_no", "target_revision_no")}
+    preview, collection, expected_current_json = preview_classification_rollback(project_id, result_id, params, body_size=body_size, _include_collection=True)
+    if not hmac.compare_digest(fingerprint, preview["fingerprint"]):
+        raise ClassificationValidationError("回滚预览已过期，请重新预览", {"field":"fingerprint", "code":"ROLLBACK_CONFIRMATION_STALE"})
+    save_payload = {"base_revision_no":params["base_revision_no"], "feature_collection":collection, "confirm_empty":True}
+    return save_classification_revision(project_id, result_id, save_payload, actor=actor, body_size=body_size,
+                                        _restore_ids=_feature_ids(collection), _audit_action="rollback",
+                                        _audit_details={"target_revision_no":params["target_revision_no"]},
+                                        _expected_current_json=expected_current_json)
+
+
+def save_classification_revision(project_id, result_id, payload, *, actor, body_size=None, _restore_ids=None, _audit_action="manual_save", _audit_details=None, _expected_current_json=None):
     result = _result_for_project(project_id, result_id)
     if result.vector_status == "vector_failed":
         raise ClassificationConflictError(
@@ -780,7 +925,7 @@ def save_classification_revision(project_id, result_id, payload, *, actor, body_
                 "reason": result.vector_error or "vectorization_failed",
             },
         )
-    base_revision_no, feature_collection = _validate_save_payload(result, payload, body_size=body_size)
+    base_revision_no, feature_collection = _validate_save_payload(result, payload, body_size=body_size, _restore_ids=_restore_ids)
     revision_no = base_revision_no + 1
     snapshot_relative_path = (
         Path("projects")
@@ -793,20 +938,27 @@ def save_classification_revision(project_id, result_id, payload, *, actor, body_
     )
     snapshot_path = resolve_storage_path(get_storage_root(), snapshot_relative_path)
     feature_collection_json = json.dumps(feature_collection, ensure_ascii=False)
+    from applications.project_hub.revision_diff import build_audit_summary
+    try:
+        audit_details = build_audit_summary(_base_revision_payload(result, base_revision_no), json.loads(feature_collection_json),
+                                            {"feature_count":len(feature_collection["features"]), **(_audit_details or {})})
+    except Exception as error:  # noqa: BLE001 - 保持旧保存兼容，审计明确记录不可比较并留日志
+        LOGGER.warning("逐图斑审计比较失败 result_id=%s error=%s", result.id, type(error).__name__)
+        audit_details = {"feature_count":len(feature_collection["features"]), **(_audit_details or {}),
+                         "diff":{"complete":False, "reason":"比较失败，请对照不可变版本快照", "changes":[]}}
     # 快照是否已从临时名转正到 revisions/<n>.geojson（转正发生在 commit 之前）
     snapshot_installed = False
+    stats_installed = False
     temporary_snapshot_path = None
     revision_stats_path = _revision_stats_path(result.project_id, result.id, revision_no)
     try:
         temporary_snapshot_path = _write_json_temporary(snapshot_path, feature_collection)
-        if _claim_current_revision(
-            result,
-            base_revision_no,
-            revision_no,
-            feature_collection_json,
-        ) != 1:
+        claim_args = (result, base_revision_no, revision_no, feature_collection_json)
+        if _expected_current_json is not None:
+            claim_args += (_expected_current_json,)
+        if _claim_current_revision(*claim_args) != 1:
             db.session.rollback()
-            raise _save_conflict(result, base_revision_no)
+            raise _claim_rejected(result, base_revision_no, _expected_current_json)
         # CAS 成功：本次保存是「该成果这一版本号」的唯一写者（并发保存在上面的条件
         # 更新处落败，走不到这里），此时才写修订的派生统计 sidecar——先文件、后提交
         # 数据库。写失败不阻断保存：读端在 sidecar 缺失时按当前矢量现算同一个纯函数
@@ -814,6 +966,7 @@ def save_classification_revision(project_id, result_id, payload, *, actor, body_
             write_revision_stats(
                 result.project_id, result.id, revision_no, feature_collection, _result_roi_geometry(result)
             )
+            stats_installed = True
         except OSError:
             LOGGER.warning(
                 "修订派生统计写盘失败（读取时将现算）result_id=%s revision_no=%s",
@@ -826,7 +979,9 @@ def save_classification_revision(project_id, result_id, payload, *, actor, body_
             ClassificationRevision(
                 result_id=result.id,
                 revision_no=revision_no,
-                source="manual",
+                # 回滚产生的修订在版本记录里标为 rollback（来源版本记在审计详情里），与手工编辑区分；
+                # 要素级 source 仍一律是 manual：修订 >=1 的快照里没有 auto 要素（契约第 3 节）
+                source="rollback" if _audit_action == "rollback" else "manual",
                 author=str(actor),
                 feature_count=len(feature_collection["features"]),
                 snapshot_path=snapshot_relative_path.as_posix(),
@@ -839,9 +994,9 @@ def save_classification_revision(project_id, result_id, payload, *, actor, body_
                 base_revision_no=base_revision_no,
                 revision_no=revision_no,
                 actor=str(actor),
-                action="manual_save",
+                action=_audit_action,
                 request_source="geoview",
-                details_json=json.dumps({"feature_count": len(feature_collection["features"])}),
+                details_json=json.dumps(audit_details, ensure_ascii=False),
             )
         )
         db.session.flush()
@@ -869,7 +1024,7 @@ def save_classification_revision(project_id, result_id, payload, *, actor, body_
     except IntegrityError as error:
         db.session.rollback()
         _settle_snapshot_after_failure(
-            result, revision_no, snapshot_path, revision_stats_path, snapshot_installed
+            result, revision_no, snapshot_path, revision_stats_path, snapshot_installed, stats_installed
         )
         if temporary_snapshot_path is not None:
             with suppress(OSError):
@@ -878,9 +1033,9 @@ def save_classification_revision(project_id, result_id, payload, *, actor, body_
     except Exception:
         db.session.rollback()
         if (
-            snapshot_installed
+            (snapshot_installed or stats_installed)
             and _settle_snapshot_after_failure(
-                result, revision_no, snapshot_path, revision_stats_path, snapshot_installed
+                result, revision_no, snapshot_path, revision_stats_path, snapshot_installed, stats_installed
             )
             == "committed"
         ):

@@ -4,7 +4,7 @@ from pathlib import Path
 
 import test_classification_result_api as fixtures
 from applications.extensions import db
-from applications.models.classification_result import ClassificationRevision
+from applications.models.classification_result import ClassificationEditAudit, ClassificationRevision
 
 CASES=json.loads((Path(__file__).resolve().parent.parent/'docs/vector-result-compare-fixtures.json').read_text(encoding='utf-8-sig'))
 
@@ -35,6 +35,11 @@ class TestRevisionDiffAPI(unittest.TestCase):
         self.assertEqual(data['from_revision']['revision_no'],0)
         self.assertEqual(data['to_revision']['revision_no'],1)
         self.assertEqual(self._revision_state(),before)
+        audit=ClassificationEditAudit.query.filter_by(result_id=self.result.id,revision_no=1).first()
+        details=json.loads(audit.details_json)
+        self.assertTrue(details['diff']['complete'])
+        self.assertEqual(details['diff']['counts']['class_changed'],1)
+        self.assertTrue(details['diff']['changes'][0]['class_changed'])
 
     def test_fixture_empty(self):
         response=self.get('from_revision=0&to_revision=0')
