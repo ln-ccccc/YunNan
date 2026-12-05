@@ -299,7 +299,7 @@
               </template>
             </div>
             <ol class="revision-list">
-            <li v-for="revision in revisions" :key="revision.revision_no">
+            <li v-for="revision in revisionsNewestFirst" :key="revision.revision_no">
               <div>
                 <strong>V{{ revision.revision_no }}</strong>
                 <span>{{ revision.source === 'auto' ? '自动基线' : revision.source === 'rollback' ? '回滚' : '人工编辑' }}</span>
@@ -621,6 +621,9 @@ export default {
     },
     displayedClassCode() { return selectionClass(this.selectedClassCodes, this.activeClassCode); },
     filteredFeatureRows() { return filterFeatureRows(this.featureRows, this.featureSearch, this.featureClassFilter); },
+    // 版本列表新的在前（2026-12-05 界面验收）：原来从 V0 往后排，版本一多（1366 宽下六七版）刚保存或
+    // 回滚出来的那一版落在面板可视区之外，要滚动才看得到。只影响列表的显示顺序，下拉选项不变
+    revisionsNewestFirst() { return [...(this.revisions || [])].reverse(); },
     selectedRows() {
       const ids = new Set(this.selectedDrawIds);
       return this.featureRows.filter((row) => ids.has(row.id));
