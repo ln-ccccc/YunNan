@@ -382,7 +382,7 @@ test('回滚遇到 409 提示未覆盖他人修改；请求发出后断网提示
   }
 });
 
-test('回滚到没有图斑的版本时确认框明确提示图斑会被全部移除，重叠说法区分编号变化与真新增', async () => {
+test('回滚到没有图斑的版本时确认框明确提示图斑会被全部移除，重叠说法按目标版本原有重叠陈述', async () => {
   let confirmText='';
   const methods=componentWith({
     previewClassificationRollback:async()=>rollbackPreview({
@@ -396,7 +396,8 @@ test('回滚到没有图斑的版本时确认框明确提示图斑会被全部�
   const {ctx}=rollbackFixture(methods,{$confirm:(text)=>{confirmText=text;return Promise.reject('cancel');}});
   await methods.rollbackToSelected.call(ctx);
   assert.match(confirmText,/V1 没有任何图斑，回滚后当前成果的图斑会被全部移除/);
-  assert.match(confirmText,/1 对新增或扩大的重叠，新增重叠范围 30\.25 m²；1 对落在当前版本已有的重叠范围之内/);
+  assert.match(confirmText,/重叠会变回 V1 当时的状态：与当前版本相比新增 2 对（新增重叠范围 30\.25 m²）。恢复后出现的重叠都是 V1 原有的，回滚不会修正/);
+  assert.doesNotMatch(confirmText,/拆分|合并|重画|编号变化/);
   assert.match(confirmText,/覆盖减少 120\.50 m²/);
 });
 

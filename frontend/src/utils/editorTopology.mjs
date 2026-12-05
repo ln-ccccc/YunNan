@@ -28,7 +28,7 @@ export function classifyOverlapReport(report) {
 }
 
 /**
- * 保存、拆分 / 重画预览、回滚确认时给用户看的重叠说明；没有需要确认的重叠时返回空串。
+ * 保存、拆分 / 重画预览时给用户看的重叠说明；没有需要确认的重叠时返回空串。
  * formatArea 把平方米数字转成展示用的字符串。
  */
 export function describeOverlapAttention(report, formatArea = (value) => String(value)) {
@@ -52,7 +52,29 @@ export function overlapRowLabel(row, statusLabel) {
 }
 
 /**
- * 回滚确认框的内容：恢复到哪个版本、会生成哪个新版本、图斑与覆盖怎么变、有没有重叠问题。
+ * 回滚确认框里的重叠说法。恢复出来的是目标版本的原样内容：其中出现的重叠都是那个版本原有的，
+ * 所以不套用「编号变化 / 真新增」的说法，也不提拆分合并重画——这里要说清的是重叠会怎样变，
+ * 以及回滚不修正它们（契约：不自动修正历史重叠，但要明确提示）。
+ * 没有任何变化时返回「重叠情况与当前版本相同。」；报告不完整（没有 overlap_change）时返回空串。
+ */
+export function describeRollbackOverlap(report, target, formatArea = (value) => String(value)) {
+  const rows = Array.isArray(report?.overlaps) ? report.overlaps : null;
+  const change = report?.overlap_change;
+  if (!rows || !change) return '';
+  const count = (status) => rows.filter((row) => row.status === status).length;
+  const labels = [['new', '新增'], ['increased', '扩大'], ['changed', '位置改变'], ['reduced', '减少'], ['removed', '消除']];
+  const items = labels.filter(([status]) => count(status) > 0).map(([status, label]) => `${label} ${count(status)} 对`);
+  if (!items.length) return '重叠情况与当前版本相同。';
+  const areas = [];
+  if (Number(change.gained_area_m2) > 0) areas.push(`新增重叠范围 ${formatArea(change.gained_area_m2)} m²`);
+  if (Number(change.lost_area_m2) > 0) areas.push(`消失 ${formatArea(change.lost_area_m2)} m²`);
+  const restoredOverlap = count('new') + count('increased') + count('changed') > 0;
+  const note = restoredOverlap ? `恢复后出现的重叠都是 V${target} 原有的，回滚不会修正，可在恢复后用「检查几何」查看并处理。` : '';
+  return [`重叠会变回 V${target} 当时的状态：与当前版本相比${items.join('、')}${areas.length ? `（${areas.join('，')}）` : ''}。`, note].filter(Boolean).join('');
+}
+
+/**
+ * 回滚确认框的内容：恢复到哪个版本、会生成哪个新版本、图斑与覆盖怎么变、重叠会怎样变。
  * preview 是 rollback-preview 的 data（diff 以当前版本为原版本、目标版本为目标版本）；
  * targetMeta 是目标版本的作者与时间等说明文字，可为空。
  */
@@ -64,8 +86,8 @@ export function rollbackConfirmMessage(preview, target, next, formatArea = (valu
     lines.push(`注意：V${target} 没有任何图斑，回滚后当前成果的图斑会被全部移除。`);
   }
   lines.push(`与当前版本相比：恢复 ${counts.added ?? 0} 个图斑，移除 ${counts.removed ?? 0} 个，${counts.class_changed ?? 0} 个改类，${counts.geometry_changed ?? 0} 个边界变化；覆盖减少 ${formatArea(coverage.lost_area_m2)} m²、增加 ${formatArea(coverage.gained_area_m2)} m²。`);
-  const overlapText = describeOverlapAttention(preview?.topology, formatArea);
-  if (overlapText) lines.push(`${overlapText}。`);
+  const overlapText = describeRollbackOverlap(preview?.topology, target, formatArea);
+  if (overlapText) lines.push(overlapText);
   return lines.join('');
 }
 
