@@ -105,7 +105,9 @@
           <el-button :disabled="sketching || !selectedDrawIds.length" plain @click="locateDrawFeatures(true)">定位选中图斑</el-button>
           <el-button :disabled="(!canUndo && !sketching) || saving" plain title="Ctrl+Z" @click="undoLastEdit">撤销</el-button>
           <el-button :disabled="!canRedo || saving || sketching" plain title="Ctrl+Y" @click="redoLastEdit">重做</el-button>
-          <el-button :disabled="!isDirty || saving || sketching" plain @click="discardAllEdits">放弃全部修改</el-button>
+          <!-- 绘制进行中仍可放弃：连画到一半的草稿一起丢弃，resetDrawing 负责先结束绘制模式。
+               拆分 / 重画进行中才禁用——那时 discardAllEdits 本来就直接返回，会话用自己的「取消」退出 -->
+          <el-button :disabled="!isDirty || saving || !!splitSession" plain @click="discardAllEdits">放弃全部修改</el-button>
           <el-button
             :loading="merging"
             :disabled="selectedDrawIds.length < 2 || mixedClassSelection || saving || merging || sketching"

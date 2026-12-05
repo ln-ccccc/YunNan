@@ -439,14 +439,19 @@ test('focus bounds fall back from features to ROI to manifest (E1)', () => {
 });
 
 test('discarding all edits asks for confirmation first (E2-a)', () => {
+  // 禁用条件里不能带 sketching：普通绘制进行中也要能放弃（连画到一半的草稿一起丢弃，
+  // resetDrawing 会先结束绘制模式）。第二批给工具栏统一加 || sketching 时把它带上过，
+  // 画图过程中按钮变灰，只能先 Esc 再点——geoview-editor-vertex-guard-smoke 的「放弃全部修改会连同
+  // 画到一半的草稿一起丢弃」在真实浏览器里报了出来。拆分 / 重画进行中仍禁用。
   assert.match(
     source,
-    /<el-button :disabled="!isDirty \|\| saving \|\| sketching" plain @click="discardAllEdits">放弃全部修改<\/el-button>/,
-    '按钮的禁用条件不变，点击改为走确认流程',
+    /<el-button :disabled="!isDirty \|\| saving \|\| !!splitSession" plain @click="discardAllEdits">放弃全部修改<\/el-button>/,
+    '按钮在无修改、保存在途、拆分或重画进行中禁用；普通绘制进行中不禁用',
   );
   assert.doesNotMatch(source, /@click="resetDrawing"/, '不得再直接绑定 resetDrawing');
   const body = sliceBetween('async discardAllEdits() {', 'currentDrawJson() {');
   assert.match(body, /if \(!this\.isDirty \|\| !this\.draw\) return;/, '非脏状态直接返回');
+  assert.match(body, /if \(this\.splitSession\) return;/, '拆分 / 重画进行中直接返回，与按钮的禁用条件对应');
   assert.match(
     body,
     /this\.\$confirm\(\s*'[^']*无法恢复[^']*',\s*'放弃修改',\s*\{ confirmButtonText: '放弃修改', cancelButtonText: '继续编辑', type: 'warning' \},?\s*\)/,
