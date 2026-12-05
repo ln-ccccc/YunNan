@@ -43,3 +43,17 @@ test('底图候选与已绑定矿山列表按 7 条一页分页渲染', () => {
     '矿山不足一页时不出现翻页控件',
   );
 });
+
+// 2026-12-05 最终综合验收：底图上传成功后会自动选中刚上传的底图，而导入目录里可能有
+// 几百个候选，新底图排在后面几页。选中项变化时要翻到它所在的页，否则选中的底图在屏幕上看不见。
+// 列表刷新的监听在前（页码回第一页）、选中项的监听在后，两者同一刻触发时以选中项为准。
+test('选中项变化时底图候选翻到它所在的那一页', () => {
+  const listWatcher = spatialResourcesSource.indexOf('() => [props.basemapCandidates, props.mineOptions]');
+  const selectionWatcher = spatialResourcesSource.indexOf('() => props.selectedBasemapCandidate,');
+  assert.ok(listWatcher > 0 && selectionWatcher > listWatcher, '选中项监听必须在列表监听之后注册');
+  assert.match(
+    spatialResourcesSource.slice(selectionWatcher),
+    /^\(\) => props\.selectedBasemapCandidate,\s*\(candidate\) => \{[\s\S]*?basemapCandidatePage\.value = Math\.floor\(index \/ LIST_PAGE_SIZE\) \+ 1;/,
+    '选中项变化时按它在列表中的下标换算页码',
+  );
+});

@@ -326,6 +326,14 @@ watch(
   },
 );
 
+watch(
+  () => props.selectedBasemapCandidate,
+  (candidate) => {
+    const index = (props.basemapCandidates || []).findIndex((item) => item.candidate === candidate);
+    if (index >= 0) basemapCandidatePage.value = Math.floor(index / LIST_PAGE_SIZE) + 1;
+  },
+);
+
 // 底图网页上传（2026-10-31）：文件交给父组件（ProjectWorkspace.uploadBasemap
 // 按大小自动分流：>64MB 分片续传 / 其余单发流式），均落盘 incoming/；成功后
 // 父组件会刷新候选列表并自动选中。

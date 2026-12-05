@@ -996,8 +996,8 @@ async function importMineVector(payload) {
   }
 }
 
-async function loadBasemapCandidates() {
-  const mutation = startSpatialMutation();
+async function loadBasemapCandidates(existingMutation = null) {
+  const mutation = existingMutation || startSpatialMutation();
   if (!mutation) return;
   spatialUi.busy = true;
   spatialUi.error = '';
@@ -1026,7 +1026,7 @@ async function uploadBasemap({ file, onProgress, onDone }) {
   try {
     const uploaded = await uploadToIncoming(mutation.projectId, file, onProgress);
     if (!isCurrentSpatialMutation(mutation)) return;
-    await loadBasemapCandidates();
+    await loadBasemapCandidates(mutation);
     if (isCurrentSpatialMutation(mutation)) {
       spatialUi.selectedBasemapCandidate = uploaded?.candidate
         || spatialUi.basemapCandidates.find((item) => item.filename === uploaded?.filename)?.candidate

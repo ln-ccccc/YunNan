@@ -381,3 +381,58 @@ test('interpretation editor entry uses an ordinary same-tab link', async () => {
   assert.equal(modal.props['editor-url'], link.props.href, '复核入口使用同一个成果地址');
   assert.doesNotMatch(modal.props['editor-url'], /feature_index|revision|return_to/, '缺少同版本证据时不猜测图斑');
 });
+
+// ---- 底图上传后选中新底图（2026-12-05 最终综合验收）----
+// 上传成功后要刷新候选列表并选中新底图。刷新此前另起了一次变更（新的 revision），列表回来时
+// 把选中项重置成第一个候选，而上传流程手里的那一次已不再「当前」，选中新底图的一步被跳过——
+// 列表里仍是旧底图被选中，新底图可能在后面的分页里。真实隔离环境上传真实底图样本时发现。
+test('basemap upload refreshes the candidate list and keeps the uploaded one selected', async () => {
+  const candidate = (name) => ({ candidate: `incoming/${name}`, filename: name, intersects_mines: true, type: 'raster', size_bytes: 100 });
+  let uploaded = false;
+  let candidateRequests = 0;
+  // 工作台的 api.* 走 createProjectWorkspaceApi（内部用真实 axios），这里换成假的实现
+  const api = {
+    listBasemapCandidates: async () => {
+      candidateRequests += 1;
+      const items = [candidate('old-0.tif'), candidate('old-1.tif')];
+      if (uploaded) items.push(candidate('new.tif'));
+      return { items };
+    },
+    uploadBasemap: async (projectId, file) => {
+      assert.equal(projectId, 7);
+      assert.equal(file.name, 'new.tif');
+      uploaded = true;
+      return candidate('new.tif');
+    },
+  };
+  const harness = setupComponent('ProjectWorkspace.vue', {}, { createProjectWorkspaceApi: () => api });
+  const { spatialUi } = harness.bindings;
+  harness.bindings.currentProjectId.value = 7;
+  await harness.bindings.loadBasemapCandidates();
+  assert.equal(spatialUi.basemapCandidates.length, 2);
+  assert.equal(spatialUi.selectedBasemapCandidate, 'incoming/old-0.tif', '读取候选后默认选中第一个与矿山相交的');
+
+  let done = 0;
+  await harness.bindings.uploadBasemap({ file: { name: 'new.tif', size: 100 }, onDone: () => { done += 1; } });
+  assert.equal(candidateRequests, 2, '上传成功后必须重新读取候选列表');
+  assert.equal(spatialUi.basemapCandidates.length, 3);
+  assert.equal(spatialUi.selectedBasemapCandidate, 'incoming/new.tif', '上传后选中的必须是新上传的底图');
+  assert.equal(spatialUi.error, '');
+  assert.equal(spatialUi.busy, false);
+  assert.equal(done, 1);
+
+  // 上传失败（同名重传被 409 拒绝）：说明原因，选中项与候选列表都不变
+  api.uploadBasemap = async () => {
+    throw Object.assign(new Error('Request failed with status code 409'), {
+      response: { status: 409, data: { success: false, code: 1, msg: 'incoming/ 已存在同名底图，请重命名后重试' } },
+    });
+  };
+  const requestsBeforeFailure = candidateRequests;
+  await harness.bindings.uploadBasemap({ file: { name: 'dup.tif', size: 100 }, onDone: () => { done += 1; } });
+  assert.equal(candidateRequests, requestsBeforeFailure, '上传失败不重新读取候选列表');
+  assert.equal(spatialUi.basemapCandidates.length, 3);
+  assert.equal(spatialUi.selectedBasemapCandidate, 'incoming/new.tif', '上传失败不得改变选中项');
+  assert.match(spatialUi.error, /同名/);
+  assert.equal(spatialUi.busy, false);
+  assert.equal(done, 2, '无论成败都要结束上传进度');
+});
