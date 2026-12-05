@@ -7,7 +7,7 @@ import { buildEditableFeatureCollection, buildAssignedFeatureIdMap, rewriteFeatu
 import { createEditorHistory } from '../src/utils/classificationEditorHistory.mjs';
 import { geometryKeysOf } from '../src/utils/classificationEditorValidation.mjs';
 import { prepareSplitCandidate, prepareRedrawCandidate, redrawGeometry } from '../src/utils/editorSplit.mjs';
-import { describeOverlapAttention, overlapRowLabel } from '../src/utils/editorTopology.mjs';
+import { describeOverlapAttention, overlapRowLabel, rollbackConfirmMessage, rollbackFailureMessage } from '../src/utils/editorTopology.mjs';
 
 const require = createRequire(import.meta.url);
 const { parse: parseSfc } = require('@vue/compiler-sfc');
@@ -21,7 +21,7 @@ for (const node of ast.program.body.toReversed()) {
   if (node.type === 'ExportDefaultDeclaration') code = code.slice(0, node.start) + 'globalThis.component = ' + code.slice(node.declaration.start);
 }
 function componentWith(globals) {
-  const context = { ...globals, buildEditableFeatureCollection, buildAssignedFeatureIdMap, rewriteFeatureCollectionJson, geometryKeysOf, prepareSplitCandidate, prepareRedrawCandidate, redrawGeometry, SKETCH_MODE, describeOverlapAttention, overlapRowLabel };
+  const context = { ...globals, buildEditableFeatureCollection, buildAssignedFeatureIdMap, rewriteFeatureCollectionJson, geometryKeysOf, prepareSplitCandidate, prepareRedrawCandidate, redrawGeometry, SKETCH_MODE, describeOverlapAttention, overlapRowLabel, rollbackConfirmMessage, rollbackFailureMessage };
   vm.runInNewContext(code, context);
   return context.component.methods;
 }
@@ -272,6 +272,132 @@ test('画布有未保存修改时比较定位不改选中状态', () => {
     changeDrawMode(){selected++;},setSelectedDrawIds(){selected++;},$message:{info(){}}};
   methods.locateRevisionDifference.call(ctx,{feature_id:'old-1',after_bounds:[100,25,101,26]});
   assert.equal(located,1);assert.equal(selected,0);
+});
+
+test('回滚预览期间产生新编辑时不发送回滚请求', async () => {
+  const response=deferred();let saves=0,confirms=0;let snapshot='before';const messages=[];
+  const methods=componentWith({previewClassificationRollback:()=>response.promise,rollbackClassificationRevision:async()=>{saves++;}});
+  const ctx={context:{projectId:1,resultId:2},result:{current_revision_no:3},compareTo:1,reloadSeq:1,editGeneration:1,
+    saving:false,isDirty:false,draw:{},isSketching:()=>false,currentDrawJson:()=>snapshot,
+    $confirm:()=>{confirms++;return Promise.resolve();},$message:{warning:(m)=>messages.push(m),error:(m)=>messages.push(m)}};
+  const pending=methods.rollbackToSelected.call(ctx);
+  snapshot='after';ctx.editGeneration++;
+  response.resolve({fingerprint:'a'.repeat(64),diff:{counts:{}},topology:{overlaps:[],coverage:{}},target_revision:{revision_no:1}});
+  await pending;
+  assert.equal(saves,0);assert.equal(confirms,0);assert.ok(messages.some((m)=>m.includes('画布已改变')));
+});
+
+test('回滚请求期间画布变化时保留本地画布并提示导出', async () => {
+  const sent=deferred(),response=deferred();let snapshot='before',drawSets=0;const messages=[];
+  const methods=componentWith({previewClassificationRollback:async()=>({fingerprint:'a'.repeat(64),diff:{counts:{added:1,removed:0,class_changed:0,geometry_changed:0}},topology:{overlaps:[],coverage:{lost_area_m2:0}},target_revision:{revision_no:1}}),
+    rollbackClassificationRevision:()=>{sent.resolve();return response.promise;}});
+  const ctx={context:{projectId:1,resultId:2},result:{current_revision_no:3},compareTo:1,reloadSeq:1,editGeneration:1,
+    saving:false,isDirty:false,isSketching:()=>false,currentDrawJson:()=>snapshot,formatTopologyArea:methods.formatTopologyArea,
+    draw:{set(){drawSets++;}},$confirm:()=>Promise.resolve(),$message:{warning:(m)=>messages.push(m),error:(m)=>messages.push(m)}};
+  const pending=methods.rollbackToSelected.call(ctx);await sent.promise;
+  snapshot='after';ctx.editGeneration++;
+  response.resolve({current_revision_no:4,feature_collection:collection([])});await pending;
+  assert.equal(drawSets,0);assert.equal(ctx.result.current_revision_no,3);
+  assert.ok(messages.some((m)=>m.includes('导出草稿')));
+});
+
+// ---- 回滚（2026-12-05 接手补齐）：取消、守卫、失败、成功四类 ----
+function rollbackFixture(methods, overrides = {}) {
+  const messages = [];
+  const state = { drawSets:0, resets:0, revisionsLoaded:0, reviewRefreshed:0 };
+  const ctx = {
+    context:{projectId:1,resultId:2}, result:{current_revision_no:3,current_feature_collection:collection([feature('d1','a',1)])},
+    compareTo:1, reloadSeq:1, editGeneration:1, saving:false, rollbackPending:false, isDirty:false, comparison:'old',
+    draw:{set(){state.drawSets++;}}, isSketching:()=>false, currentDrawJson:()=>'canvas-before',
+    formatTopologyArea:methods.formatTopologyArea, formatTime:()=>'2026-12-04 10:00', topologyFailureMessage:methods.topologyFailureMessage,
+    validationScheduler:{cancel(){}}, validationCoordinator:{reset(){}}, simplifiedResults:{clear(){}},
+    resetEditHistory(){state.resets++;}, setSelectedDrawIds(){}, refreshReviewAfterSave(){state.reviewRefreshed++;},
+    loadRevisions:async()=>{state.revisionsLoaded++;return true;},
+    $confirm:()=>Promise.resolve(), $message:{warning:(m)=>messages.push(m),error:(m)=>messages.push(m),success:(m)=>messages.push(m)},
+    ...overrides,
+  };
+  return {ctx,messages,state};
+}
+const rollbackPreview = (overrides={}) => ({fingerprint:'f'.repeat(64),
+  target_revision:{revision_no:1,author:'qa',created_at:'2026-12-04T02:00:00Z',feature_count:2},
+  diff:{counts:{added:1,removed:0,class_changed:0,geometry_changed:0}},
+  topology:{overlaps:[],coverage:{lost_area_m2:0,gained_area_m2:0},overlap_change:{gained_area_m2:0,lost_area_m2:0}}, ...overrides});
+
+test('用户取消回滚时不发回滚请求，画布与正式版本都不动', async () => {
+  let commits=0,confirmText='';
+  const methods=componentWith({previewClassificationRollback:async()=>rollbackPreview(),rollbackClassificationRevision:async()=>{commits++;}});
+  const {ctx,messages,state}=rollbackFixture(methods,{$confirm:(text)=>{confirmText=text;return Promise.reject('cancel');}});
+  await methods.rollbackToSelected.call(ctx);
+  assert.equal(commits,0);assert.equal(state.drawSets,0);assert.equal(ctx.result.current_revision_no,3);
+  assert.equal(ctx.saving,false);assert.equal(ctx.rollbackPending,false);assert.equal(messages.length,0);
+  assert.match(confirmText,/恢复为 V1（qa · 2026-12-04 10:00）的内容，并创建新版本 V4；历史版本保持不变/);
+  assert.match(confirmText,/恢复 1 个图斑，移除 0 个，0 个改类，0 个边界变化/);
+});
+
+test('画布有未保存修改、正在绘制或目标就是当前版本时不发任何回滚请求', async () => {
+  let previews=0,commits=0;
+  const methods=componentWith({previewClassificationRollback:async()=>{previews++;return rollbackPreview();},rollbackClassificationRevision:async()=>{commits++;}});
+  for (const patch of [{isDirty:true},{isSketching:()=>true},{compareTo:3}]) {
+    const {ctx}=rollbackFixture(methods,patch);
+    await methods.rollbackToSelected.call(ctx);
+  }
+  assert.equal(previews,0);assert.equal(commits,0);
+});
+
+test('回滚成功后画布换成新版本，编辑历史重置，版本记录与复核线索刷新，提交期间地图冻结', async () => {
+  const restored=collection([feature('d1','restored-id',2)]);
+  const {ctx,messages,state}=rollbackFixture(componentWith({}));
+  let pendingSeen;
+  const methods=componentWith({previewClassificationRollback:async()=>rollbackPreview(),
+    rollbackClassificationRevision:async()=>{pendingSeen=ctx.rollbackPending;return {current_revision_no:4,feature_collection:restored};}});
+  await methods.rollbackToSelected.call(ctx);
+  assert.equal(pendingSeen,true);
+  assert.equal(ctx.rollbackPending,false);assert.equal(ctx.saving,false);
+  assert.equal(state.drawSets,1);assert.equal(state.resets,1);assert.equal(state.revisionsLoaded,1);assert.equal(state.reviewRefreshed,1);
+  assert.equal(ctx.result.current_revision_no,4);assert.deepEqual(ctx.result.current_feature_collection,restored);
+  assert.equal(ctx.comparison,null);
+  assert.ok(messages.some((m)=>m.includes('已回滚为新版本 V4')));
+});
+
+test('预览后成果内容变化被拒绝时说明本次没有回滚，不说成已有新版本', async () => {
+  const stale=Object.assign(new Error('成果内容与回滚预览时不一致，请重新预览'),{status:422,details:{code:'ROLLBACK_CONFIRMATION_STALE'}});
+  const methods=componentWith({previewClassificationRollback:async()=>rollbackPreview(),rollbackClassificationRevision:async()=>{throw stale;}});
+  const {ctx,messages,state}=rollbackFixture(methods);
+  await methods.rollbackToSelected.call(ctx);
+  assert.equal(state.drawSets,0);assert.equal(ctx.result.current_revision_no,3);
+  assert.equal(ctx.rollbackPending,false);assert.equal(ctx.saving,false);
+  assert.ok(messages.some((m)=>m.includes('本次没有回滚')));
+  assert.ok(!messages.some((m)=>m.includes('已有新版本')));
+});
+
+test('回滚遇到 409 提示未覆盖他人修改；请求发出后断网提示结果不确定并保留画布', async () => {
+  const conflict=Object.assign(new Error('成果已被其他保存更新'),{status:409,details:{}});
+  const offline=Object.assign(new Error('Network Error'),{kind:'network'});
+  for (const [failure,expected] of [[conflict,/没有覆盖他人的修改/],[offline,/暂不能确定是否已生成新版本/]]) {
+    const methods=componentWith({previewClassificationRollback:async()=>rollbackPreview(),rollbackClassificationRevision:async()=>{throw failure;}});
+    const {ctx,messages,state}=rollbackFixture(methods);
+    await methods.rollbackToSelected.call(ctx);
+    assert.equal(state.drawSets,0);assert.equal(ctx.saving,false);assert.equal(ctx.rollbackPending,false);
+    assert.ok(messages.some((m)=>expected.test(m)),messages);
+  }
+});
+
+test('回滚到没有图斑的版本时确认框明确提示图斑会被全部移除，重叠说法区分编号变化与真新增', async () => {
+  let confirmText='';
+  const methods=componentWith({
+    previewClassificationRollback:async()=>rollbackPreview({
+      target_revision:{revision_no:1,author:'qa',feature_count:0},
+      diff:{counts:{added:0,removed:2,class_changed:0,geometry_changed:0}},
+      topology:{overlaps:[{status:'new',inside_historical_overlap:true},{status:'new',inside_historical_overlap:false}],
+        coverage:{lost_area_m2:120.5,gained_area_m2:0},overlap_change:{gained_area_m2:30.25,lost_area_m2:0}},
+    }),
+    rollbackClassificationRevision:async()=>({}),
+  });
+  const {ctx}=rollbackFixture(methods,{$confirm:(text)=>{confirmText=text;return Promise.reject('cancel');}});
+  await methods.rollbackToSelected.call(ctx);
+  assert.match(confirmText,/V1 没有任何图斑，回滚后当前成果的图斑会被全部移除/);
+  assert.match(confirmText,/1 对新增或扩大的重叠，新增重叠范围 30\.25 m²；1 对落在当前版本已有的重叠范围之内/);
+  assert.match(confirmText,/覆盖减少 120\.50 m²/);
 });
 
 test('恢复草稿弹窗等待时开始绘制，不能覆盖临时画布', async () => {

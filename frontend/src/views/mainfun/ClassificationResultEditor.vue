@@ -252,9 +252,10 @@
           </div>
         </aside>
 
-        <div class="map-card">
+        <div class="map-card" :class="{ 'rollback-pending': rollbackPending }">
           <div ref="mapContainer" class="classification-map" />
           <div v-if="splitSession" class="split-drawing-overlay" :class="{ preview: splitSession.parts }" @click.stop.prevent="addSplitPoint" />
+          <div v-if="rollbackPending" class="map-freeze-note" data-test="rollback-pending">正在用历史版本创建新版本，地图暂不可操作…</div>
           <div v-if="!hasBasemap" class="map-notice">
             当前项目没有可用底图，仍可编辑已有矢量；建议在 Miner 项目工作台先完成离线底图切片并启用。
           </div>
@@ -270,7 +271,7 @@
         <aside v-else class="editor-panel revision-panel">
           <div class="panel-heading">
             <span>版本记录</span>
-            <small>仅查看，不支持回滚</small>
+            <small>对比历史版本，回滚会创建新版本</small>
             <button class="panel-toggle" type="button" title="收起，给地图腾出宽度" @click="togglePanel('revision')">收起</button>
           </div>
           <!-- 版本列表不阻塞首屏（2026-11-23 P1）：加载中不得显示"暂无版本记录"误导用户 -->
@@ -282,6 +283,9 @@
               <label>原版本 <select v-model.number="compareFrom" aria-label="原版本" @change="comparison = null"><option v-for="item in revisions" :key="item.revision_no" :value="item.revision_no">V{{ item.revision_no }}</option></select></label>
               <label>目标版本 <select v-model.number="compareTo" aria-label="目标版本" @change="comparison = null"><option v-for="item in revisions" :key="item.revision_no" :value="item.revision_no">V{{ item.revision_no }}</option></select></label>
               <button type="button" :disabled="comparing || sketching" @click="compareRevisions">{{ comparing ? '对比中…' : '查看差异' }}</button>
+              <button type="button" :disabled="saving || sketching || isDirty || compareTo == null || compareTo === result.current_revision_no" data-test="rollback-preview" @click="rollbackToSelected">预览回滚到目标版本</button>
+              <small v-if="isDirty">画布有未保存的修改：请先保存或放弃，再预览回滚。</small>
+              <small v-else-if="compareTo === result.current_revision_no">目标版本就是当前版本，没有需要恢复的内容。</small>
               <template v-if="comparison">
                 <p>V{{ comparison.from_revision.revision_no }} → V{{ comparison.to_revision.revision_no }}：新增 {{ comparison.counts.added }}，删除 {{ comparison.counts.removed }}，改类 {{ comparison.counts.class_changed }}，几何变化 {{ comparison.counts.geometry_changed }}。</p>
                 <small>原版本：{{ comparison.from_revision.author }} · {{ formatTime(comparison.from_revision.created_at) }}<br>目标版本：{{ comparison.to_revision.author }} · {{ formatTime(comparison.to_revision.created_at) }}</small>
@@ -298,7 +302,7 @@
             <li v-for="revision in revisions" :key="revision.revision_no">
               <div>
                 <strong>V{{ revision.revision_no }}</strong>
-                <span>{{ revision.source === 'auto' ? '自动基线' : '人工编辑' }}</span>
+                <span>{{ revision.source === 'auto' ? '自动基线' : revision.source === 'rollback' ? '回滚' : '人工编辑' }}</span>
               </div>
               <small>{{ revision.feature_count }} 个面 · {{ revision.author || (revision.source === 'auto' ? '自动成果' : '作者未知') }} · {{ formatTime(revision.created_at) }}</small>
             </li>
@@ -335,6 +339,8 @@ import {
   getClassificationSourceImagery,
   checkClassificationTopology,
   compareClassificationRevisions,
+  previewClassificationRollback,
+  rollbackClassificationRevision,
   splitClassificationGeometry,
   saveCheckedClassificationRevision,
   simplifyClassificationGeometries,
@@ -371,7 +377,7 @@ import {
 } from '@/utils/classificationEditor.mjs';
 import { createEditorHistory } from '@/utils/classificationEditorHistory.mjs';
 import { prepareSplitCandidate, prepareRedrawCandidate, redrawGeometry } from '@/utils/editorSplit.mjs';
-import { describeOverlapAttention, overlapRowLabel } from '@/utils/editorTopology.mjs';
+import { describeOverlapAttention, overlapRowLabel, rollbackConfirmMessage, rollbackFailureMessage } from '@/utils/editorTopology.mjs';
 import { bindReviewSuspects, neighboringReviewSuspect, pendingReviewSuspects, readReviewContext } from '@/utils/editorReview.mjs';
 import { featureSummary, selectionClass, filterFeatureRows, shortcutAction, survivingSelection, setEditorMode, canApplyMerge, locateCollection, unsavedWork, completedDraftJson, hoveredFeatureId, geometryStamp } from '@/utils/editorFeatureList.mjs';
 import {
@@ -534,6 +540,8 @@ export default {
       // 底图覆盖提示（2026-11-23 处置 B）：null=不提示
       coverageNotice: null,
       saving: false,
+      // 回滚提交在途（2026-12-05）：地图冻结，不能在这个时候再改画布
+      rollbackPending: false,
       topologyLoading: false,
       topologyReport: null,
       topologySnapshot: null,
@@ -806,11 +814,12 @@ export default {
       this.isDirty = false;
       this.setSelectedDrawIds([]);
       this.loading = true;
-      // 切换成果时复位：在途旧保存/导出/合并/简化的 finally 不再清理新上下文的标志
+      // 切换成果时复位：在途旧保存/导出/合并/简化/回滚的 finally 不再清理新上下文的标志
       this.saving = false;
       this.exporting = false;
       this.merging = false;
       this.simplifying = false;
+      this.rollbackPending = false;
       if (!this.context) {
         this.loading = false;
         this.loadError = '缺少有效的 project_id 或 result_id，无法打开分类成果。';
@@ -2413,6 +2422,77 @@ export default {
     revisionChangeLabel(row) {
       return [row.added && '新增', row.removed && '删除', row.class_changed && '改类', row.geometry_changed && '几何变化'].filter(Boolean).join('、');
     },
+    // 回滚到选中的历史版本（第二批）：先只读预览差异与几何影响，用户确认后由服务端重新校验并以新修订落库，
+    // 历史版本不变。画布有未保存修改时不进入——回滚会拿历史内容整幅替换画布，未保存的编辑不能被静默丢掉。
+    // 与保存腿同构的上下文守卫（reloadSeq / 项目 / 成果）加画布比对：预览、确认期间换了成果或画布变了就不继续
+    async rollbackToSelected() {
+      if (!this.context || !this.result || !this.draw || this.saving || this.rollbackPending) return;
+      if (this.isDirty || this.isSketching() || this.compareTo == null) return;
+      const seq = this.reloadSeq;
+      const {projectId,resultId} = this.context;
+      const target = this.compareTo, base = this.result.current_revision_no;
+      if (target === base) return;  // 目标就是当前版本，没有可恢复的内容；服务端同样拒绝
+      const snapshot = this.currentDrawJson(), editSeq = this.editGeneration;
+      const owns = () => this.reloadSeq === seq && this.context?.projectId === projectId && this.context?.resultId === resultId;
+      const unchanged = () => this.result?.current_revision_no === base && this.compareTo === target && this.editGeneration === editSeq && this.currentDrawJson() === snapshot && !this.isSketching();
+      let sent = false;
+      this.saving = true;
+      try {
+        const preview = await previewClassificationRollback(projectId,resultId,{base_revision_no:base,target_revision_no:target});
+        if (!owns()) return;
+        if (!unchanged()) { this.$message.warning('预览期间画布已改变，请先处理编辑再回滚。'); return; }
+        const meta = preview.target_revision || {};
+        const message = rollbackConfirmMessage(
+          preview, target, base + 1, this.formatTopologyArea,
+          [meta.author, meta.author && this.formatTime(meta.created_at)].filter(Boolean).join(' · '),
+        );
+        const confirmed = await this.$confirm(message, '确认回滚', {confirmButtonText:'确认回滚',cancelButtonText:'取消',type:'warning',closeOnClickModal:false})
+          .then(() => true, () => false);
+        if (!confirmed || !owns()) return;  // 取消：画布与正式版本都不动
+        if (!unchanged()) { this.$message.warning('确认期间画布已改变，本次没有回滚。'); return; }
+        // 提交期间会用历史内容整幅替换画布：冻结地图，不让这个期间的编辑与结果冲突
+        if (typeof document !== 'undefined' && this.$refs?.mapContainer?.contains?.(document.activeElement)) document.activeElement.blur();
+        sent = true;
+        this.rollbackPending = true;
+        const saved = await rollbackClassificationRevision(projectId,resultId,{
+          base_revision_no:base,target_revision_no:target,confirm:true,fingerprint:preview.fingerprint,
+        });
+        if (!owns()) return;
+        if (!unchanged()) {
+          // 地图冻结期间仍有画布变化（键盘或其他脚本）：服务端已回滚，本地画布与它的草稿基准原样保留并提示留存
+          this.$message.warning(`已回滚为新版本 V${saved.current_revision_no}；但请求期间画布又有修改，请先导出草稿再重新加载。`);
+          return;
+        }
+        this.result.current_feature_collection = saved.feature_collection;
+        this.result.current_revision_no = saved.current_revision_no;
+        // 以下与保存成功后画布未被改动的分支相同：画布换成服务端规范化后的正式版本，新版本即编辑基线
+        this.validationScheduler.cancel();
+        this.validationCoordinator.reset();
+        this.simplifiedResults.clear();
+        this.draw.set(saved.feature_collection || emptyFeatureCollection());
+        this.resetEditHistory();
+        this.setSelectedDrawIds([]);
+        this.comparison = null;
+        this.$message.success(`已回滚为新版本 V${saved.current_revision_no}，历史版本保持不变`);
+        this.saving = false;
+        this.refreshReviewAfterSave(owns);
+        this.loadRevisions().catch(() => {
+          if (owns()) this.$message.warning(`已回滚为新版本 V${saved.current_revision_no}；版本列表刷新失败，可点击「重新加载」查看。`);
+        });
+      } catch (error) {
+        if (!owns()) return;
+        if (sent && (error?.kind === 'timeout' || error?.kind === 'network')) {
+          this.$message.error('回滚请求没有收到结果，暂不能确定是否已生成新版本。请先导出草稿，再点「重新加载」查看正式版本。');
+        } else {
+          this.$message.error(rollbackFailureMessage(error, '回滚预览或保存失败。', this.topologyFailureMessage(error)));
+        }
+      } finally {
+        if (owns() || this.reloadSeq === -1) {
+          this.saving = false;
+          this.rollbackPending = false;
+        }
+      }
+    },
     async compareRevisions() {
       if (!this.context || this.comparing || this.isSketching() || this.compareFrom == null || this.compareTo == null) return;
       const seq = this.reloadSeq;
@@ -2912,6 +2992,24 @@ h1 {
 }
 .split-drawing-overlay { position: absolute; inset: 0; z-index: 4; cursor: crosshair; }
 .split-drawing-overlay.preview { cursor: default; }
+
+/* 回滚提交在途（2026-12-05）：这一步会用历史内容整幅替换画布，期间的鼠标编辑没法并入结果。
+   请求返回前冻结地图；撤销 / 重做 / 保存 / 改类已由 saving 拦下 */
+.map-card.rollback-pending .classification-map,
+.map-card.rollback-pending .classification-map * { pointer-events: none; }
+.map-freeze-note {
+  position: absolute;
+  left: 50%;
+  top: 12px;
+  transform: translateX(-50%);
+  z-index: 5;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(17, 24, 39, 0.78);
+  color: #fff;
+  font-size: 12px;
+  pointer-events: none;
+}
 
 /* 纯文字提示，没有可点内容：不拦截鼠标。否则被它盖住的那块地图上点击画不出顶点、
    选不中图斑，且没有任何反馈（2026-11-24 真实浏览器回归抓到；没有底图的项目一直显示它） */

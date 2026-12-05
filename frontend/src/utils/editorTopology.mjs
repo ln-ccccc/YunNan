@@ -50,3 +50,34 @@ export function overlapRowLabel(row, statusLabel) {
   if (row?.inside_historical_overlap !== true) return statusLabel;
   return row.status === 'new' ? '编号变化' : `${statusLabel}（在已有重叠范围内）`;
 }
+
+/**
+ * 回滚确认框的内容：恢复到哪个版本、会生成哪个新版本、图斑与覆盖怎么变、有没有重叠问题。
+ * preview 是 rollback-preview 的 data（diff 以当前版本为原版本、目标版本为目标版本）；
+ * targetMeta 是目标版本的作者与时间等说明文字，可为空。
+ */
+export function rollbackConfirmMessage(preview, target, next, formatArea = (value) => String(value), targetMeta = '') {
+  const counts = preview?.diff?.counts || {};
+  const coverage = preview?.topology?.coverage || {};
+  const lines = [`将把成果恢复为 V${target}${targetMeta ? `（${targetMeta}）` : ''}的内容，并创建新版本 V${next}；历史版本保持不变。`];
+  if (!Number(preview?.target_revision?.feature_count)) {
+    lines.push(`注意：V${target} 没有任何图斑，回滚后当前成果的图斑会被全部移除。`);
+  }
+  lines.push(`与当前版本相比：恢复 ${counts.added ?? 0} 个图斑，移除 ${counts.removed ?? 0} 个，${counts.class_changed ?? 0} 个改类，${counts.geometry_changed ?? 0} 个边界变化；覆盖减少 ${formatArea(coverage.lost_area_m2)} m²、增加 ${formatArea(coverage.gained_area_m2)} m²。`);
+  const overlapText = describeOverlapAttention(preview?.topology, formatArea);
+  if (overlapText) lines.push(`${overlapText}。`);
+  return lines.join('');
+}
+
+/**
+ * 回滚失败时给用户看的原因。incompleteMessage 是几何检查未完成时的说法（调用方读 errors 列表后给出）。
+ * 「结果不确定」（超时、断网且请求已发出）由调用方单独提示，不走这里。
+ */
+export function rollbackFailureMessage(error, fallback, incompleteMessage) {
+  const details = error?.details || {};
+  if (error?.status === 409) return '成果已有新版本，本次没有回滚，也没有覆盖他人的修改。请重新加载后再预览回滚。';
+  if (details.code === 'ROLLBACK_CONFIRMATION_STALE') return '成果内容在预览之后发生了变化，本次没有回滚。请重新加载后再预览回滚。';
+  if (details.code === 'INVALID_REVISION_SNAPSHOT') return `历史版本的快照不完整，本次没有回滚：${details.reason || '请管理员核对该版本的快照文件'}`;
+  if (details.code === 'TOPOLOGY_CHECK_INCOMPLETE') return incompleteMessage;
+  return details.reason || error?.message || fallback;
+}
