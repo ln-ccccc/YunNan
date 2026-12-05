@@ -145,8 +145,8 @@ async function main() {
     await shot('geoview-editor-1440.png');
     for (const width of [1024, 390]) {
       await page.setViewportSize({ width, height: 1000 }); await settle();
-      await page.locator('.geoview-sidebar.el-menu--collapse').waitFor();
-      await page.locator('.sidebar-panels').waitFor({ state: 'detached' });
+      await page.locator('.geoview-shell > .el-aside').waitFor({ state: 'hidden' });
+      await page.locator('.platform-header').waitFor({ state: 'hidden' });
       await shot(`geoview-editor-${width}.png`);
     }
     await page.setViewportSize({ width: 1440, height: 1000 }); await settle();
@@ -175,6 +175,10 @@ async function main() {
     await restoreDialog.locator('.el-message-box__headerbtn').click();
     await restoreDialog.waitFor({ state: 'detached' });
     checks.push('WebGL画布真实点选、改类；编辑器三种尺寸；未保存确认取消后保留画布，继续后保留本机草稿');
+    await page.getByRole('button', { name: '返回分类结果', exact: true }).click();
+    await page.waitForURL('**/segmentation*');
+    await page.locator('.platform-header').waitFor({ state: 'visible' });
+    await page.locator('.geoview-shell > .el-aside').waitFor({ state: 'visible' });
     await page.emulateMedia({ reducedMotion: 'reduce' });
     const reduced = await page.locator('.platform-header .icon-menu').evaluate(node => getComputedStyle(node).transitionDuration);
     assert.ok(reduced.split(',').every(value => parseFloat(value) <= 0.00001));

@@ -386,4 +386,38 @@ body {
 #app .classification-editor .work-tabs button { flex: 1; padding: 6px 2px; border: 1px solid #d8e1dc; border-radius: 4px; background: #fff; color: #30483e; cursor: pointer; }
 #app .classification-editor .work-tabs button.active { background: #eaf3ef; border-color: #9cbfb0; }
 
-body:has(.classification-editor) .el-message--success { margin-top: 140px; }
+body:has(.classification-editor) .el-message--success { margin-top: 140px; pointer-events: none; }
+
+/* 编辑器路由只保留自身返回入口，导航仍在其他页面正常显示。 */
+#app .geoview-shell.is-editor { padding: 6px; gap: 0; }
+#app .geoview-shell.is-editor > .el-aside,
+#app .geoview-shell.is-editor .platform-header { display: none; }
+#app .geoview-shell.is-editor .main-ctx { padding: 0; }
+#app .classification-editor { padding: 0 0 4px; font-size: 13px; }
+#app .classification-editor .editor-header { margin-bottom: 3px; min-height: 36px; }
+#app .classification-editor .source-imagery-bar { margin: 2px auto; gap: 3px 8px; }
+#app .classification-editor .editor-toolbar { box-sizing: border-box; margin: 3px auto 5px; min-height: 0; }
+#app .classification-editor .toolbar-state { font-size: 12px; gap: 6px; }
+#app .classification-editor .panel-heading { padding-bottom: 8px; }
+#app .classification-editor .feature-list > input,
+#app .classification-editor .feature-list > select,
+#app .classification-editor .feature-navigation button {
+  box-sizing: border-box; min-height: 32px; padding: 5px 8px; border: 1px solid #cddbd3;
+  border-radius: 4px; background: #fff; color: #263e35; font: inherit;
+}
+#app .classification-editor .feature-navigation button { cursor: pointer; }
+#app .classification-editor .feature-navigation button:disabled { opacity: .5; cursor: not-allowed; }
+#app .classification-editor .feature-list > input:focus-visible,
+#app .classification-editor .feature-list > select:focus-visible,
+#app .classification-editor .feature-navigation button:focus-visible { outline: 2px solid #4d8a72; outline-offset: 1px; }
+#app .classification-editor .fill-control input { accent-color: #287158; }
+#app .classification-editor .parcel-row { border-radius: 4px; padding: 6px; }
+#app .classification-editor .parcel-main { display: flex; align-items: center; gap: 6px; font-weight: 600; }
+#app .classification-editor .parcel-main .class-swatch { flex: none; }
+#app .classification-editor .parcel-id { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 17px; }
+#app .classification-editor .class-label { display: block; margin-top: 12px; font-size: 13px; }
+#app .classification-editor .feature-selection strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+@media (max-width: 1600px) {
+  #app .classification-editor .toolbar-state { flex-basis: 100%; }
+}

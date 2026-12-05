@@ -104,7 +104,8 @@
         </div>
         <div class="toolbar-actions">
           <el-button :type="drawMode === 'simple_select' ? 'primary' : ''" :disabled="saving || sketching" plain @click="activateSelect">选择</el-button>
-          <el-button :type="sketching ? 'primary' : ''" :disabled="saving || sketching" plain @click="activateDraw">绘制</el-button>
+          <el-button v-if="!splitSession" size="small" :disabled="saving || sketching || merging || simplifying || selectedDrawIds.length !== 1" plain @click="showRevisions = false; panelsHidden.revision = false; startSplit()">拆分选中图斑</el-button>
+          <el-button v-if="!splitSession" size="small" :disabled="saving || sketching || merging || simplifying || selectedDrawIds.length !== 1" plain @click="showRevisions = false; panelsHidden.revision = false; startRedraw()">重画选中图斑</el-button>
           <el-button :disabled="saving || sketching || !selectedDrawIds.length" plain @click="deleteSelectedFeatures">删除选中</el-button>
           <el-button :disabled="sketching || !featureRows.length" plain @click="locateDrawFeatures(false)">定位全部图斑</el-button>
           <el-button :disabled="sketching || !selectedDrawIds.length" plain @click="locateDrawFeatures(true)">定位选中图斑</el-button>
@@ -167,8 +168,6 @@
             <button type="button" :class="{ active: leftTab === 'topology' }" @click="leftTab = 'topology'">几何检查</button>
           </nav>
           <el-button size="small" :loading="topologyLoading" :disabled="saving || sketching" plain @click="leftTab = 'topology'; inspectTopology()">检查几何</el-button>
-          <el-button v-if="!splitSession" size="small" :disabled="saving || sketching || merging || simplifying || selectedDrawIds.length !== 1" plain @click="showRevisions = false; panelsHidden.revision = false; startSplit()">拆分选中图斑</el-button>
-          <el-button v-if="!splitSession" size="small" :disabled="saving || sketching || merging || simplifying || selectedDrawIds.length !== 1" plain @click="showRevisions = false; panelsHidden.revision = false; startRedraw()">重画选中图斑</el-button>
           <p v-if="leftTab === 'review' && !reviewLoading && !reviewActive" class="panel-note">请从成果列表的智能复核入口打开复核线索。</p>
           <p v-if="leftTab === 'topology' && !topologyLoading && !topologyReport" class="panel-note">点击“检查几何”查看当前画布的检查结果。</p>
           <div v-if="(reviewLoading || reviewActive) && leftTab === 'review'" class="review-strip" data-test="review-strip">
@@ -217,8 +216,8 @@
               <button type="button" :disabled="!filteredFeatureRows.length || sketching" @click="navigateFeature(1)">下一个图斑</button>
             </div>
             <p v-if="!filteredFeatureRows.length">没有匹配图斑</p>
-            <button v-for="row in filteredFeatureRows" :key="row.id" type="button" class="feature-row" :class="{ active: selectedDrawIds.includes(row.id) }" :disabled="sketching" @click="locateFeature(row.id)">
-              <span>{{ row.label }}</span><small>{{ className(row.classCode) }} · 约 {{ formatArea(row.area) }} m²</small>
+            <button v-for="row in filteredFeatureRows" :key="row.id" type="button" class="feature-row parcel-row" :class="{ active: selectedDrawIds.includes(row.id) }" :disabled="sketching" :title="row.label" @click="locateFeature(row.id)">
+              <span class="parcel-main"><i class="class-swatch" :style="{ backgroundColor: classColor((result.classes || []).find(item => item.class_code === row.classCode) || { class_code: row.classCode }) }" />{{ className(row.classCode) }} · {{ formatArea(row.area) }} m²</span><small class="parcel-id">{{ row.label }}</small>
             </button>
           </details>
         </aside>
@@ -252,19 +251,6 @@
               <button type="button" @click="cancelSplit">{{ splitSession.kind === 'redraw' ? '取消重画' : '取消拆分' }}</button>
             </div>
           </div>
-          <button
-            v-for="definition in result.classes || []"
-            :key="definition.class_code"
-            class="class-option"
-            :class="{ active: displayedClassCode === definition.class_code }"
-            type="button"
-            :disabled="saving || sketching"
-            @click="selectClass(definition.class_code)"
-          >
-            <span class="class-swatch" :style="{ backgroundColor: classColor(definition) }" />
-            <span>{{ definition.class_name_zh || definition.class_name }}</span>
-            <small>{{ definition.class_name }}</small>
-          </button>
           <div v-if="selectedRows.length" class="feature-selection">
             <template v-if="selectedRows.length === 1">
               <strong>图斑 {{ selectedRows[0].label }}</strong>
@@ -278,12 +264,23 @@
               <small>各图斑面积相加，重叠部分会重复计算；正式统计以后端为准。</small>
             </template>
           </div>
+          <div v-else class="feature-selection">尚未选中图斑</div>
+          <strong class="class-label">{{ selectedRows.length ? '修改选中图斑地类' : '新建图斑默认地类' }}</strong>
+          <button
+            v-for="definition in result.classes || []"
+            :key="definition.class_code"
+            class="class-option"
+            :class="{ active: displayedClassCode === definition.class_code }"
+            type="button"
+            :disabled="saving || sketching"
+            @click="selectClass(definition.class_code)"
+          >
+            <span class="class-swatch" :style="{ backgroundColor: classColor(definition) }" />
+            <span>{{ definition.class_name_zh || definition.class_name }}</span>
+            <small>{{ definition.class_name }}</small>
+          </button>
           <label class="fill-control">填充透明度 <input v-model.number="fillOpacity" type="range" min="0" max="0.8" step="0.01" @input="applyFillOpacity"> {{ Math.round(fillOpacity * 100) }}%</label>
           <label class="fill-control"><input v-model="outlineOnly" type="checkbox" @change="applyFillOpacity"> 仅显示边界</label>
-          <div class="panel-note">
-            使用地图右上角的绘制按钮新建面；单击选中后可拖动顶点、改类或删除，Shift+点击可多选
-            （多选后改类即批量改类，两个及以上同地类面可合并）。保存后会生成新的不可变版本。
-          </div>
           </div>
           <div v-show="showRevisions">
           <div class="panel-heading">
@@ -329,7 +326,8 @@
           <!-- 键盘操作说明（2026-11-24）：此前的说明一个键都没提。放在版本记录下方——
                那里有整块空白；放进左侧地类面板会被面板高度裁掉、要在面板里滚动才看得到 -->
           <details class="key-hints">
-            <summary>键盘操作</summary>
+            <summary>操作帮助与快捷键</summary>
+            <p>使用绘制工具新建面；单击选中后可改类或编辑顶点，Shift+点击可多选。应用编辑仅修改画布，保存后生成正式版本。</p>
             <ul>
               <li><kbd>回车</kbd> / <kbd>双击</kbd> / 单击起点：完成绘制；<kbd>Esc</kbd>：取消绘制、退出顶点编辑或取消选中</li>
               <li>绘制中 <kbd>Backspace</kbd> / <kbd>Delete</kbd> / <kbd>Ctrl</kbd>+<kbd>Z</kbd>：退回上一个点</li>
@@ -680,6 +678,7 @@ export default {
     },
   },
   watch: {
+    drawMode(mode) { this.applyDrawPointVisibility(mode); },
     '$route.fullPath'() {
       if (this.routeRollbackPath === this.$route.fullPath) {
         this.routeRollbackPath = null;
@@ -970,6 +969,11 @@ export default {
           },
         });
         this.map.addControl(this.draw, 'top-right');
+        const drawButton = this.$refs.mapContainer.querySelector('.mapbox-gl-draw_polygon');
+        if (drawButton) { drawButton.title = '绘制新图斑'; drawButton.setAttribute('aria-label', '绘制新图斑'); }
+        const drawTrashControl = this.$refs.mapContainer.querySelector('.mapbox-gl-draw_trash');
+        if (drawTrashControl) { drawTrashControl.title = '删除选中图斑或顶点；绘制时退回上一个点'; drawTrashControl.setAttribute('aria-label', drawTrashControl.title); }
+        this.applyDrawPointVisibility('simple_select');
         this.hoveredDrawId = null;
         this.map.on('mousemove', (event) => {
           const layers = ['gl-draw-polygon-fill.hot', 'gl-draw-polygon-fill.cold'].filter((id) => this.map?.getLayer(id));
@@ -1609,6 +1613,15 @@ export default {
       this.simplifiedResults.retainOnly(new Set(this.canvasGeometryKeys().keys()));
       this.setSelectedDrawIds([]);
       this.recordMutation('delete');
+    },
+    applyDrawPointVisibility(mode) {
+      const opacity = mode === 'simple_select' ? 0 : 1;
+      for (const suffix of ['cold', 'hot']) {
+        for (const layer of ['gl-draw-vertex-outer', 'gl-draw-vertex-inner', 'gl-draw-midpoint']) {
+          const id = `${layer}.${suffix}`;
+          if (this.map?.getLayer(id)) this.map.setPaintProperty(id, 'circle-opacity', opacity);
+        }
+      }
     },
     applyFillOpacity() {
       if (!this.map) return;

@@ -39,6 +39,20 @@ const overlaps = [{feature_ids:['auto-142-1','auto-142-2'],candidate_feature_ind
     await page.getByText('当前版本已保存',{exact:true}).waitFor();
     await page.locator('.mapbox-gl-draw_polygon').waitFor();
     await page.waitForTimeout(1200);
+    const editorState = async (mode) => page.evaluate(async (mode) => {
+      function find(v) { if (!v || typeof v !== 'object') return null; if (v.component) { if (v.component.type?.name === 'ClassificationResultEditor') return v.component.proxy; return find(v.component.subTree); } if (Array.isArray(v.children)) for (const child of v.children) { const found = find(child); if (found) return found; } return null; }
+      const editor = find(document.querySelector('#app')._vnode);
+      if (mode === 'direct_select') editor.changeDrawMode(mode, { featureId: editor.draw.getAll().features[0].id });
+      if (mode === 'simple_select') editor.changeDrawMode(mode);
+      await editor.$nextTick();
+      return { mode: editor.draw.getMode(), opacity: editor.map.getPaintProperty('gl-draw-vertex-outer.hot', 'circle-opacity') };
+    }, mode);
+    assert.equal((await editorState()).opacity, 0, '普通选择不显示顶点');
+    const editing = await editorState('direct_select');
+    assert.equal(editing.mode, 'direct_select');
+    assert.equal(editing.opacity, 1, '顶点编辑时恢复顶点');
+    await editorState('simple_select');
+
     await page.getByRole('button',{name:'版本记录',exact:true}).click();
     await page.getByText('对比历史版本，回滚会创建新版本',{exact:true}).waitFor();
     await page.getByRole('button',{name:'图斑属性',exact:true}).click();

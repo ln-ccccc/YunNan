@@ -1,5 +1,5 @@
 <template>
-  <el-container class="geoview-shell" :class="{ 'is-nav-expanded': !isCollapse }">
+  <el-container class="geoview-shell" :class="{ 'is-nav-expanded': !isCollapse, 'is-editor': $route.name === 'ClassificationResultEditor' }">
     <el-aside width="auto">
       <AsideVue
         :is-collapse="isCollapse"
