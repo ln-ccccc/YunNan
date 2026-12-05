@@ -187,7 +187,7 @@
             </div>
             <div v-for="(item, i) in topologyReport.overlaps.slice(topologyPage * 50, (topologyPage + 1) * 50)" :key="i">
               <button type="button" class="feature-row" :disabled="sketching" @click="locateTopology(item)">
-                <span>{{ overlapRowLabel(item, topologyStatus(item.status)) }} · {{ item.relation === 'same_class' ? '同地类' : '不同地类' }}</span>
+                <span>{{ topologyRowLabel(item) }} · {{ item.relation === 'same_class' ? '同地类' : '不同地类' }}</span>
                 <small>{{ item.feature_ids.join(' / ') }} · {{ item.class_codes.map(className).join(' / ') }} · 当前 {{ formatTopologyArea(item.area_m2) }} m²</small>
                 <small>新增 {{ formatTopologyArea(item.added_area_m2) }} m² · 减少 {{ formatTopologyArea(item.removed_area_m2) }} m²</small>
               </button>
@@ -1398,6 +1398,12 @@ export default {
     },
     topologyStatus(status) {
       return ({new:'新增重叠', increased:'扩大', changed:'位置改变', unchanged:'已有', reduced:'减少', removed:'消除'})[status] || status;
+    },
+    // 模板只能解析到组件自己的成员，import 进来的函数直接写在模板里是 undefined（2026-12-05 接手续办
+    // 引入过这个回归：几何报告一有重叠行渲染就抛错，界面被整棵重新挂载，地图从页面上消失）。
+    // 所以这里包成方法给模板用；test/editorTemplateBindings.test.mjs 守着这一类问题
+    topologyRowLabel(item) {
+      return overlapRowLabel(item, this.topologyStatus(item.status));
     },
     topologySummary(items) {
       const statuses = ['new', 'increased', 'changed', 'unchanged', 'reduced', 'removed'];
