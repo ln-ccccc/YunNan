@@ -7,6 +7,7 @@ import { buildEditableFeatureCollection, buildAssignedFeatureIdMap, rewriteFeatu
 import { createEditorHistory } from '../src/utils/classificationEditorHistory.mjs';
 import { geometryKeysOf } from '../src/utils/classificationEditorValidation.mjs';
 import { prepareSplitCandidate, prepareRedrawCandidate, redrawGeometry } from '../src/utils/editorSplit.mjs';
+import { describeOverlapAttention, overlapRowLabel } from '../src/utils/editorTopology.mjs';
 
 const require = createRequire(import.meta.url);
 const { parse: parseSfc } = require('@vue/compiler-sfc');
@@ -20,7 +21,7 @@ for (const node of ast.program.body.toReversed()) {
   if (node.type === 'ExportDefaultDeclaration') code = code.slice(0, node.start) + 'globalThis.component = ' + code.slice(node.declaration.start);
 }
 function componentWith(globals) {
-  const context = { ...globals, buildEditableFeatureCollection, buildAssignedFeatureIdMap, rewriteFeatureCollectionJson, geometryKeysOf, prepareSplitCandidate, prepareRedrawCandidate, redrawGeometry, SKETCH_MODE };
+  const context = { ...globals, buildEditableFeatureCollection, buildAssignedFeatureIdMap, rewriteFeatureCollectionJson, geometryKeysOf, prepareSplitCandidate, prepareRedrawCandidate, redrawGeometry, SKETCH_MODE, describeOverlapAttention, overlapRowLabel };
   vm.runInNewContext(code, context);
   return context.component.methods;
 }

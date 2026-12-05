@@ -11,6 +11,12 @@ from applications.project_hub.geometry_engine import GeometryProblem, RoiContext
 
 MAX_PAIR_CHECKS = 20000
 MAX_OVERLAP_PAIRS = 2000
+# 这三种状态表示一对图斑的重叠关系是新出现的或变大的，保存前要用户确认
+ATTENTION_STATUSES = ('new', 'increased', 'changed')
+# 判定「落在已有重叠范围之内」的容差（平方米）。拆分、合并之后同一块历史重叠由 GEOS 重新求交，
+# 边界坐标的浮点误差会留下远小于 1 平方毫米的碎屑。容差只用于这个判定：
+# 任何正面积重叠都会检出并列出，面积照实返回，不被它过滤。
+HISTORICAL_OVERLAP_TOLERANCE_M2 = 1e-6
 
 
 class _TooComplex(Exception):
@@ -116,8 +122,18 @@ def _overlaps(entries, budget):
     return result
 
 
+def _incomplete(errors):
+    """检查没完成时的固定形状：各段都是显式的空值，调用方不得当作「没有异常」。"""
+    return {'complete':False, 'errors':errors, 'overlaps':[], 'coverage':None, 'overlap_change':None}
+
+
 def compare_feature_collections(base, candidate, roi_geometry=None, *, max_pair_checks=MAX_PAIR_CHECKS):
-    """输出逐位置重叠变化和相对基准的覆盖变化；计算失败不伪装为无异常。"""
+    """输出逐位置重叠变化和相对基准的覆盖变化；计算失败不伪装为无异常。
+
+    重叠行按稳定编号配对，所以拆分、合并、重画后重新领号的历史重叠会以 `new` 出现；
+    行上的 `fresh_area_m2` / `inside_historical_overlap` 与顶层的 `overlap_change` 不看编号只看土地，
+    用来区分「编号关系变了」和「真的多出了一块被重叠的地」。
+    """
     roi = RoiContext(parse_geometry(roi_geometry)[0]) if roi_geometry is not None else None
     reserved_ids = set()
     for collection in (base, candidate):
@@ -129,16 +145,20 @@ def compare_feature_collections(base, candidate, roi_geometry=None, *, max_pair_
     new, new_errors = _entries(candidate, 'candidate', roi, reserved_ids)
     errors = old_errors + new_errors
     if errors:
-        return {'complete':False, 'errors':errors, 'overlaps':[], 'coverage':None}
+        return _incomplete(errors)
     try:
         budget = [max_pair_checks]
         old_pairs, new_pairs = _overlaps(old, budget), _overlaps(new, budget)
     except _TooComplex as exc:
-        return {'complete':False, 'errors':[{'code':'TOPOLOGY_TOO_COMPLEX', 'reason':str(exc)}], 'overlaps':[], 'coverage':None}
+        return _incomplete([{'code':'TOPOLOGY_TOO_COMPLEX', 'reason':str(exc)}])
     rows = []
     old_indexes = {entry['id']:entry['index'] for entry in old}
     new_indexes = {entry['id']:entry['index'] for entry in new}
     empty = GeometryCollection()
+    # 不看编号、只看土地：基准 / 候选里所有两两重叠各自并成一片。编号变化（拆分、合并、重画后
+    # 重新领号）不会改变它，真正多出来或少掉的重叠范围才会体现在它的差里
+    old_region = unary_union([pair['geometry'] for pair in old_pairs.values()]) if old_pairs else empty
+    new_region = unary_union([pair['geometry'] for pair in new_pairs.values()]) if new_pairs else empty
     for key in sorted(set(old_pairs) | set(new_pairs)):
         before = old_pairs.get(key, {}).get('geometry', empty)
         after = new_pairs.get(key, {}).get('geometry', empty)
@@ -156,6 +176,9 @@ def compare_feature_collections(base, candidate, roi_geometry=None, *, max_pair_
             status = 'reduced'
         else:
             status = 'unchanged'
+        # 本对新增的重叠里，落在基准任何一对重叠范围之外的部分：大于零才是原来没被重叠过的土地
+        fresh = added.difference(old_region) if has_added else empty
+        fresh_area = _area(fresh)
         pair = (new_pairs.get(key) or old_pairs[key])['entries']
         info = {item['id']:item for item in pair}
         rows.append({
@@ -167,14 +190,21 @@ def compare_feature_collections(base, candidate, roi_geometry=None, *, max_pair_
             'relation':'same_class' if info[key[0]]['class_code'] == info[key[1]]['class_code'] else 'different_class',
             'status':status, 'area_m2':_area(after), 'previous_area_m2':_area(before),
             'added_area_m2':_area(added), 'removed_area_m2':_area(removed),
+            'fresh_area_m2':fresh_area,
+            # 新出现或变大的重叠全部落在基准已有的重叠范围之内：编号关系变了，但不是新的重叠面积
+            'inside_historical_overlap':status in ATTENTION_STATUSES and fresh_area <= HISTORICAL_OVERLAP_TOLERANCE_M2,
             'bounds':_spatial_bounds(after if not after.is_empty else before),
             'added_bounds':_spatial_bounds(added), 'removed_bounds':_spatial_bounds(removed),
+            'fresh_bounds':_spatial_bounds(fresh),
         })
     old_union = unary_union([item['geometry'] for item in old]) if old else empty
     new_union = unary_union([item['geometry'] for item in new]) if new else empty
     lost, gained = old_union.difference(new_union), new_union.difference(old_union)
+    overlap_lost, overlap_gained = old_region.difference(new_region), new_region.difference(old_region)
     return {
         'complete':True, 'errors':[], 'overlaps':rows,
+        'overlap_change':{'gained_area_m2':_area(overlap_gained), 'lost_area_m2':_area(overlap_lost),
+                          'gained_bounds':_spatial_bounds(overlap_gained), 'lost_bounds':_spatial_bounds(overlap_lost)},
         'coverage':{'lost_area_m2':_area(lost), 'gained_area_m2':_area(gained),
                     'lost_bounds':_spatial_bounds(lost), 'gained_bounds':_spatial_bounds(gained),
                     'lost_feature_ids':_affected_features(old, lost),

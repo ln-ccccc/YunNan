@@ -27,7 +27,9 @@
 - `POST .../geometry/topology-check`：请求字段为 `base_revision_no` 与 `feature_collection`，只读；可提交空集合检查清空影响。服务端先按既有保存规则校验几何、身份和容量，再比较基准及候选覆盖。`data` 含 `base_revision_no`、`complete`、`errors`、`overlaps`、`coverage`。`overlaps` 按稳定图斑 ID 配对，含类别、`new` / `unchanged` / `increased` / `reduced` / `changed` / `removed`、旧/新面积、新增/减少面积及定位范围；候选无 ID 用不与任何真实 ID 冲突的临时标识及提交序号。`coverage` 分别报告相对基准新增/减少的面积、定位范围及相关图斑。旧/新相同面积但位置不同不抵消；原有未分类区域不视为新增空白。点接触、共边不算重叠；孔洞合法；面积使用服务端球面面积函数，不按固定面积阈值忽略微小重叠。
 - `POST .../revisions/checked`：请求为既有保存字段加可选布尔值 `confirm_new_overlap` 及 `topology_fingerprint`。只读检查返回按项目、成果、基准版本和提交要素计算的 SHA-256 快照摘要；明确确认新增重叠时必须带匹配摘要。服务端在写入前再次检查提交快照并比对摘要；确认针对不同快照时以 422 `TOPOLOGY_CONFIRMATION_STALE` 拒绝，摘要只防止错误套用确认，不是鉴权令牌。新增或扩大的正面积重叠未确认时以 422 `NEW_OVERLAP_CONFIRMATION_REQUIRED` 返回可定位问题；匹配确认后按既有 CAS 创建新修订。既有重叠本身不阻止保存；删除造成的覆盖减少是提示，不自动判为非法。几何、ROI 和容量的既有硬性校验不放宽。
 
-重叠行增加 `new_feature_ids`，指出该对中不在基准快照的图斑编号。拆分等操作会产生新编号，其 `new` 表示图斑对关系首次出现，不证明这块区域原本没有历史重叠；界面须说明并保守提示，不能将其宣称为新增几何面积或据此静默放行。
+重叠行带 `new_feature_ids`（该对中不在基准快照的图斑编号），以及两个不看编号、只看土地的字段：`fresh_area_m2` 是本对新增的重叠里落在基准任何一对重叠范围之外的部分；`inside_historical_overlap` 表示新出现或变大的重叠全部落在基准已有的重叠范围之内（容差 1e-6 m²，只吸收浮点碎屑，不影响重叠的检出与报告——任何正面积重叠都会列出，面积照实返回）。顶层 `overlap_change` 给出相对基准新变成重叠、不再重叠的范围面积 `gained_area_m2` / `lost_area_m2` 及定位范围。
+
+只按编号配对分不开两种情形：拆分、合并、重画后重新领号的历史重叠会以 `new` 出现，但 `inside_historical_overlap=true`，拆分与合并不改变 `overlap_change`；新画的面压到别人身上同样带新编号，但 `fresh_area_m2>0`。确认规则不变：状态为 `new` / `increased` / `changed` 的对子，受检保存前都要用户确认；界面须按上述字段把「编号变化」与「新增重叠范围」分开说，不能把前者宣称为新增重叠面积，也不能据此静默放行。样本 `relabelled` 见 `docs/vector-result-topology-fixtures.json`，测试 `backend/test_topology_identity.py`。
 - 基准缺稳定图斑编号、计算资源上限或其他无法完成比较的情况不得报告为空结果：响应应明确检查未完成及原因；受检保存不得把未完成当作通过。可供实现和调用方共享的成功、空结果、参数错误和失败样本见 `docs/vector-result-topology-fixtures.json`。
 
 ### 拆分预览（增量接口）
