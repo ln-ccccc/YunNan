@@ -284,8 +284,8 @@
               <label>目标版本 <select v-model.number="compareTo" aria-label="目标版本" @change="comparison = null"><option v-for="item in revisions" :key="item.revision_no" :value="item.revision_no">V{{ item.revision_no }}</option></select></label>
               <button type="button" :disabled="comparing || sketching" @click="compareRevisions">{{ comparing ? '对比中…' : '查看差异' }}</button>
               <button type="button" :disabled="saving || sketching || isDirty || compareTo == null || compareTo === result.current_revision_no" data-test="rollback-preview" @click="rollbackToSelected">预览回滚到目标版本</button>
-              <small v-if="isDirty">画布有未保存的修改：请先保存或放弃，再预览回滚。</small>
-              <small v-else-if="compareTo === result.current_revision_no">目标版本就是当前版本，没有需要恢复的内容。</small>
+              <small v-if="isDirty" class="rollback-hint">画布有未保存的修改：请先保存或放弃，再预览回滚。</small>
+              <small v-else-if="compareTo === result.current_revision_no" class="rollback-hint">目标版本就是当前版本，没有需要恢复的内容。</small>
               <template v-if="comparison">
                 <p>V{{ comparison.from_revision.revision_no }} → V{{ comparison.to_revision.revision_no }}：新增 {{ comparison.counts.added }}，删除 {{ comparison.counts.removed }}，改类 {{ comparison.counts.class_changed }}，几何变化 {{ comparison.counts.geometry_changed }}。</p>
                 <small>原版本：{{ comparison.from_revision.author }} · {{ formatTime(comparison.from_revision.created_at) }}<br>目标版本：{{ comparison.to_revision.author }} · {{ formatTime(comparison.to_revision.created_at) }}</small>
@@ -2874,6 +2874,8 @@ h1 {
 .revision-compare label { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin: 6px 0; }
 .revision-compare select { min-width: 75px; }
 .revision-compare small { display: block; overflow-wrap: anywhere; }
+/* 回滚按钮下方的原因说明：紧贴按钮下沿不好认（1366 宽实测），留出一行间距 */
+.revision-compare .rollback-hint { margin-top: 4px; }
 .feature-list > input, .feature-list > select { box-sizing: border-box; width: 100%; margin-top: 6px; }
 .feature-navigation { display: flex; gap: 6px; margin: 7px 0; }
 .feature-navigation button { flex: 1; }
