@@ -5,10 +5,12 @@
 - 只做结构性质检（地类构成/细碎图斑线索），不承诺识别准确率——精度评估需要
   地面真值，模型迭代不在本期范围（AGENTS §9）。"疑似清单"是人工复核线索，
   非误判判定。
-- 面积口径与项目地图一致（project_map 面积链）：矢量属性 area→TBTYMJ_1→
-  TBTYMJ（官方图斑面积别名，m²）优先，真值非数字逐级回落；无属性时按
-  WGS84 球面几何近似计算兜底（Chamberlain & Duquette 公式，与 JS 生态
-  turf.area 同源，正反均忽略地球扁率，相对误差 ~0.1% 量级）。
+- 面积只按几何算，用概览、sidecar、趋势、导出共用的那个球面面积函数（_geometry.geometry_area_m2）。
+  2026-12-05 之前这里优先读属性 area→TBTYMJ_1→TBTYMJ：那是项目地图里矿山边界要素的取值链
+  （官方便调的图斑面积），被照搬到了分类图斑上。分类图斑的属性是服务端权威的六个字段，自动矢量化
+  不写面积属性，人工保存只保留 class_code 与 feature_id；历史上非标准的快照若带了正值面积属性，
+  复核的细碎图斑判断、排序和地类构成就会同它自己的几何、同所有正式统计对不上（同一个图斑只要
+  保存一次，属性被剥掉，口径就翻转）。生产历史数据的实际分布未核实（不访问生产库）。
   不读 binding.area_snapshot（量纲随源数据，历史项目曾误映射平方度）。
 - 复核对象是 current（已保存的当前版本，包括人工清空后的空集合——复核
   必须反映当前版本，而不是回退到已被取代的 auto）。只有 current 从未落库、
@@ -25,9 +27,6 @@ DEFAULT_SMALL_AREA_THRESHOLD_M2 = 100.0
 MAX_SMALL_AREA_THRESHOLD_M2 = 1_000_000.0
 MAX_SUSPECTS = 200
 
-_AREA_PROPERTY_ALIASES = ("area", "TBTYMJ_1", "TBTYMJ")
-
-
 def _ring_centroid(ring):
     """外环顶点均值作为定位质心（复核线索用途，非严格形心）。
     GeoJSON 环首尾重复闭合点只计一次，避免闭合点加权放大末端。"""
@@ -42,17 +41,11 @@ def _ring_centroid(ring):
 
 
 def feature_area_m2(properties, geometry):
-    """面积链：属性 area/TBTYMJ_1/TBTYMJ 逐个尝试数值解析，全部无效回落几何计算。"""
-    for alias in _AREA_PROPERTY_ALIASES:
-        candidate = (properties or {}).get(alias)
-        if candidate in (None, ""):
-            continue
-        try:
-            value = float(candidate)
-        except (TypeError, ValueError):
-            continue
-        if value > 0:
-            return value
+    """分类图斑的面积：只按几何算，与概览、sidecar、趋势、编辑器是同一个函数。
+
+    properties 留在签名里只为调用方不必改；面积类属性（area / TBTYMJ_1 / TBTYMJ）一律不读，
+    原因见模块说明。
+    """
     return geometry_area_m2(geometry)
 
 

@@ -27,10 +27,26 @@ from applications.project_hub.quality_review import (
 from test_project_api import TestProjectAPI
 
 
+def _side_for_area(area, lat):
+    """在纬度 lat 处、经纬度对齐的正方形边长（度）取多少时球面面积等于 area（平方米）。二分求解。"""
+    def square(side):
+        return {"type": "Polygon", "coordinates": [[[0.0, lat], [side, lat], [side, lat + side], [0.0, lat + side], [0.0, lat]]]}
+    low, high = 0.0, 0.05
+    for _ in range(80):
+        middle = (low + high) / 2
+        if geometry_area_m2(square(middle)) < area:
+            low = middle
+        else:
+            high = middle
+    return (low + high) / 2
+
+
 def _square_feature(class_code, area=None, tbty=None, lon=100.0, lat=26.0, side=0.01):
+    """给定 area 时按几何面积造正方形；同时挂一个明显不对的 area 属性，复核不得采信它（2026-12-05）。"""
     properties = {"class_code": class_code, "class_name": f"class_{class_code}"}
     if area is not None:
-        properties["area"] = area
+        side = _side_for_area(area, lat)
+        properties["area"] = max(area * 10, 1_000_000.0)
     if tbty is not None:
         properties["TBTYMJ_1"] = tbty
     return {
@@ -94,18 +110,16 @@ class TestGeometryArea(QualityReviewBase):
         hole_area = geometry_area_m2({"type": "Polygon", "coordinates": [hole]})
         self.assertAlmostEqual(polygon_area, outer_only - hole_area, delta=1.0)
 
-    def test_property_alias_chain(self):
-        # area 属性缺失时逐级回落 TBTYMJ_1，真值非数字（"待定"）继续回落几何
-        with_property = feature_area_m2(
-            {"TBTYMJ_1": 2500},
-            {"type": "Polygon", "coordinates": [[[100.0, 26.0], [100.01, 26.0], [100.01, 26.01], [100.0, 26.01], [100.0, 26.0]]]},
-        )
-        self.assertEqual(with_property, 2500.0)
-        fallback = feature_area_m2(
-            {"area": "待定", "TBTYMJ_1": "待定", "TBTYMJ": None},
-            {"type": "Polygon", "coordinates": [[[100.0, 26.0], [100.01, 26.0], [100.01, 26.01], [100.0, 26.01], [100.0, 26.0]]]},
-        )
-        self.assertGreater(fallback, 1_000_000.0)
+    def test_area_attributes_are_not_trusted(self):
+        # 历史非标准快照可能带 area / TBTYMJ 属性（官方图斑面积的别名）。分类图斑的面积只按几何算：
+        # 属性既不优先也不参与回落——否则细碎图斑判断、排序和地类构成会同它自己的几何、
+        # 同概览与 sidecar 的正式统计对不上，而且保存一版（属性被剥掉）口径就翻转
+        square = {"type": "Polygon", "coordinates": [[[100.0, 26.0], [100.01, 26.0], [100.01, 26.01], [100.0, 26.01], [100.0, 26.0]]]}
+        geometric = geometry_area_m2(square)
+        self.assertGreater(geometric, 1_000_000.0)
+        for properties in ({"area": 2500}, {"TBTYMJ_1": 2500}, {"TBTYMJ": "2500"}, {"area": "待定", "TBTYMJ_1": None}, {}, None):
+            with self.subTest(properties=properties):
+                self.assertEqual(feature_area_m2(properties, square), geometric)
 
 
 class TestQualityReviewApi(QualityReviewBase):
@@ -126,10 +140,10 @@ class TestQualityReviewApi(QualityReviewBase):
         by_code = {row["class_code"]: row for row in data["class_stats"]}
         self.assertEqual(by_code[0]["count"], 1)
         self.assertAlmostEqual(by_code[0]["area_percent"], 97.85, delta=0.01)
-        # 默认阈值 100 m²：两个细碎图斑按面积升序
+        # 默认阈值 100 m²：两个细碎图斑按面积升序（属性里的面积是错的，按几何算才是 30 / 80）
         self.assertEqual(data["small_feature_count"], 2)
         self.assertEqual([s["area_m2"] for s in data["suspects"]], [30.0, 80.0])
-        self.assertEqual(data["suspects"][0]["centroid"][0], 100.005)
+        self.assertEqual(data["suspects"][0]["centroid"][0], round(100.0 + _side_for_area(30.0, 26.0) / 2, 6))
 
         # 自定义阈值放宽后细碎清单同步变化
         data2 = self._review(result.id, "?small_area_threshold_m2=6000").get_json()["data"]

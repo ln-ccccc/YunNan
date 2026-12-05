@@ -319,6 +319,8 @@ v1 不定义面向客户端的处理中状态；若后续需要暴露处理中�
 | `suspects[].feature_id` | 图斑的稳定身份，供编辑器在画布上定位 | 数据里没有 `feature_id` 时为 `null`，消费方不得改用 `feature_index` 代替 |
 | `suspects[].feature_index` | 在本次响应集合里的 0 起下标 | 只对本次响应有效，保存一版之后即漂移，不得持久化或跨请求使用 |
 
+图斑面积（`area_m2`、`total_area_m2`、`class_stats[].area_m2`）只按几何计算，与概览、sidecar、趋势共用同一个球面面积函数；不读取要素上的 `area` / `TBTYMJ_1` / `TBTYMJ` 类属性（2026-12-05 订正：此前照搬了项目地图里矿山边界要素的属性取值链，分类图斑的写入路径不产生这些属性，历史非标准快照若带有会让复核与自己的几何、与正式统计对不上）。
+
 编辑器入口是可选的兼容参数，缺省时行为与不带参数完全一致：`review=1` 进入复核线索导航，`review_revision` 是 Miner
 跳转时看到的修订号，`review_threshold` 是当时的阈值（m²），`review_focus` 是优先定位的 `feature_id`。编辑器加载成果后重新
 请求复核接口，`revision_no` 与画布的当前版本一致才启用线索导航，否则只普通打开并提示；线索导航只用 `feature_id`，按画布
