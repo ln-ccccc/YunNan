@@ -11,9 +11,10 @@
 
       <!-- 快捷操作区 -->
       <div class="action-panel" style="margin-bottom: 10px;">
-        <button type="button" class="action-btn add-btn" @click="$emit('open-inference')">
+        <button type="button" class="action-btn add-btn" :disabled="!canStartInference" :title="inferenceUnavailableReason" @click="$emit('open-inference')">
           <i class="icon">+</i> 添加矿山与解译
         </button>
+        <p v-if="inferenceUnavailableReason" class="panel-empty" role="status">{{ inferenceUnavailableReason }}</p>
         <button type="button" class="action-btn trend-btn" @click="$emit('open-trend-report')">
           <i class="icon">↗</i> 趋势统计与导出
         </button>
@@ -74,6 +75,7 @@
           <input type="text" :value="searchMineId" @input="$emit('update:searchMineId', $event.target.value)" placeholder="输入矿山名称或ID..." @keyup.enter="emitSearch">
           <button type="button" @click="emitSearch">查</button>
         </div>
+        <small v-if="searchPending" role="status">地图加载中，完成后将自动定位</small>
       </div>
 
       <!-- 统计列表：与右栏同款横向条形（statBarOption 共享构建器） -->
@@ -126,7 +128,10 @@ const props = defineProps({
   filterStatus: String,
   filterMethod: String,
   searchMineId: String,
-  dataLoadError: String
+  searchPending: Boolean,
+  dataLoadError: String,
+  canStartInference: Boolean,
+  inferenceUnavailableReason: String
 });
 
 const emit = defineEmits([

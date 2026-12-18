@@ -27,6 +27,7 @@
 <script setup>
 import { formatActivityAction } from '../../projectWorkspace/projectWorkspaceViewModel.js';
 import { formatDateTime } from '../../utils/formatDate.js';
+import { formatJobStatus } from '../../utils/projectStatusLabels.js';
 
 defineProps({
   items: {
@@ -49,14 +50,11 @@ function activityKey(item) {
   return item.id || [item.action_code, item.target?.type, item.target?.id, item.created_at].join(':');
 }
 
+// 活动记录的结果取值里，"排入队列"说的是已提交、"成功"沿用活动时间线的说法；其余与任务状态一致
+const ACTIVITY_RESULT_LABELS = { success: '成功', succeeded: '成功', queued: '已提交' };
+
 function formatResult(result) {
-  return {
-    success: '成功',
-    succeeded: '成功',
-    failed: '失败',
-    queued: '已提交',
-    cancelled: '已取消',
-  }[result] || result;
+  return ACTIVITY_RESULT_LABELS[result] || formatJobStatus(result);
 }
 
 function formatTimestamp(value) {

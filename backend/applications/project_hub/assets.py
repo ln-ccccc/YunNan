@@ -1,5 +1,7 @@
 import json
 import math
+import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timezone
 from pathlib import Path
 
@@ -15,6 +17,7 @@ from applications.models.project import (
     ProjectExportRecord,
 )
 from applications.models.project_spatial import ProjectSpatialResource
+from applications.project_hub.classification_stats import select_effective_result_refs
 from applications.project_hub.spatial_storage import (
     SUPPORTED_INCOMING_RASTER_FORMATS,
     get_storage_root,
@@ -25,6 +28,7 @@ VALID_ASSET_TYPES = (
     "mine_boundary",
     "basemap",
     "imagery",
+    "index_source",
     "inference_result",
     "vector_revision",
     "report",
@@ -78,6 +82,16 @@ def _public_format(value, fallback="unknown"):
     if not text or "/" in text or "\\" in text:
         return fallback
     return text
+
+
+def _asset_time_label(value):
+    """资产名里的时间（服务器本地时间，与列表里其他时间同一口径）；没有时间就不带。"""
+    if not value:
+        return ""
+    try:
+        return " · " + value.strftime("%Y-%m-%d %H:%M")
+    except (AttributeError, TypeError, ValueError):
+        return ""
 
 
 def _public_name(value, fallback):
@@ -219,20 +233,82 @@ def _asset(
     }
 
 
-def _relative_existing_path(storage_root, value, allow_dir=False):
-    raw_value = str(value or "").strip()
-    if not raw_value:
-        return None
+def _probe_dataset_paths(storage_root, datasets):
+    """并发探测数据集登记路径，返回 {dataset.id: (is_file, is_dir)}。
+
+    存在性 stat 是 ready/registered 的判定依据，不能省；但生产存储
+    /project_storage 是宿主 D 盘经 9p/drvfs 挂载（单次 stat 实测 ~8ms），
+    641 条数据集串行要 5s+，把概览/资产拖过 BFF 15 秒超时线（2026-11-22）。
+    只读探测用线程池并发，判定语义与逐条 is_file()/is_dir() 一致。
+    """
+
+    def probe(dataset):
+        raw_value = str(dataset.file_path or "").strip()
+        if not raw_value:
+            return dataset.id, (False, False)
+        try:
+            candidate = resolve_storage_path(storage_root, raw_value)
+        except ValueError:
+            return dataset.id, (False, False)
+        try:
+            return dataset.id, (candidate.is_file(), candidate.is_dir())
+        except OSError:
+            return dataset.id, (False, False)
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        return dict(pool.map(probe, datasets))
+
+
+def _dataset_config(dataset):
     try:
-        candidate = resolve_storage_path(storage_root, raw_value)
-    except ValueError:
+        payload = json.loads(dataset.slice_config_json or "{}")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+# 指数来源表的指数类型：新登记行在 slice_config_json.index_type 里；
+# 2026-07 旧迁移的登记行没有配置（{}），只能从文件名前缀认
+_INDEX_TYPE_PREFIXES = ("ndvi", "ndbi", "ndwi", "ndsi")
+
+
+def _index_source_type(dataset):
+    config = _dataset_config(dataset)
+    value = str(config.get("index_type") or "").strip().lower()
+    if value:
+        return value
+    stem = Path(str(dataset.file_path or "")).name.lower()
+    return next((prefix for prefix in _INDEX_TYPE_PREFIXES if stem.startswith(prefix)), "")
+
+
+def _index_source_period(config):
+    """统计周期（"2017–2018"、"2025"）折成起止年份，放进资产条目的时间范围。"""
+    years = []
+    for period in config.get("periods") or []:
+        found = re.findall(r"\d{4}", str(period))
+        years.extend(int(text) for text in found)
+    if not years:
         return None
-    if candidate.is_file():
-        return candidate
-    # classification_dir 类成果的 file_path 指向目录而非文件
-    if allow_dir and candidate.is_dir():
-        return candidate
-    return None
+    return _temporal_metadata(min(years), max(years))
+
+
+def _superseded_index_source_ids(datasets):
+    """同一指数类型登记了多份来源表时，只有最新登记的那份是现行来源，其余在资产清单里标为已取代。
+    只影响展示：旧表文件与登记行都不动（追溯要用）。"""
+    latest = {}
+    for dataset in datasets:
+        if str(dataset.dataset_kind or "").strip().lower() != "mine_indices":
+            continue
+        index_type = _index_source_type(dataset)
+        current = latest.get(index_type)
+        if current is None or ((dataset.create_time, dataset.id) > (current.create_time, current.id)):
+            latest[index_type] = dataset
+    return {
+        dataset.id
+        for dataset in datasets
+        if str(dataset.dataset_kind or "").strip().lower() == "mine_indices"
+        and latest.get(_index_source_type(dataset)) is not dataset
+    }
 
 
 def _configured_result_id(dataset):
@@ -258,19 +334,45 @@ def _dataset_matches_result(dataset, result_identities):
     return (dataset.mine_fid, _valid_year(dataset.year_start)) in result_identities
 
 
-def _dataset_asset(dataset, storage_root, result_ids, result_identities):
+def imagery_has_supported_format(kind, source_format, file_path):
+    return (
+        str(kind or "").strip().lower() == "imagery"
+        and Path(str(file_path or "")).suffix.lower().lstrip(".") in SUPPORTED_INCOMING_RASTER_FORMATS
+        and _public_format(source_format) in SUPPORTED_INCOMING_RASTER_FORMATS
+    )
+
+
+def _dataset_asset(dataset, path_probe, result_ids, result_identities, superseded_index_ids=frozenset()):
     dataset_kind = str(dataset.dataset_kind or "").strip().lower()
     source_format = _public_format(dataset.source_format)
-    candidate = _relative_existing_path(storage_root, dataset.file_path)
-    suffix = Path(str(dataset.file_path or "")).suffix.lower().lstrip(".")
+    is_file, is_dir = path_probe
     temporal = _temporal_metadata(dataset.year_start, dataset.year_end)
 
-    if dataset_kind == "imagery":
-        is_ready = (
-            candidate is not None
-            and suffix in SUPPORTED_INCOMING_RASTER_FORMATS
-            and source_format in SUPPORTED_INCOMING_RASTER_FORMATS
+    if dataset_kind == "mine_indices":
+        config = _dataset_config(dataset)
+        index_type = _index_source_type(dataset).upper()
+        file_name = Path(str(dataset.file_path or "")).name
+        if dataset.id in superseded_index_ids:
+            asset_status = "superseded"
+        else:
+            asset_status = "ready" if is_file else "registered"
+        return _asset(
+            asset_id=f"index_source:{dataset.id}",
+            source_type="dataset",
+            source_id=dataset.id,
+            asset_type="index_source",
+            name=_public_name(f"{index_type} 指数来源表 · {file_name}", f"指数来源表 {dataset.id}"),
+            asset_format=source_format,
+            asset_status=asset_status,
+            version=1,
+            created_at=dataset.create_time,
+            updated_at=dataset.update_time,
+            temporal=_index_source_period(config) or temporal,
+            provenance_source="index_source_registration",
         )
+
+    if dataset_kind == "imagery":
+        is_ready = is_file and imagery_has_supported_format(dataset_kind, source_format, dataset.file_path)
         asset_status = "ready" if is_ready else "registered"
         return _asset(
             asset_id=f"imagery:{dataset.id}",
@@ -288,7 +390,7 @@ def _dataset_asset(dataset, storage_root, result_ids, result_identities):
         )
 
     if dataset_kind == "report":
-        asset_status = "ready" if candidate is not None else "registered"
+        asset_status = "ready" if is_file else "registered"
         return _asset(
             asset_id=f"report:{dataset.id}",
             source_type="project_report",
@@ -311,8 +413,8 @@ def _dataset_asset(dataset, storage_root, result_ids, result_identities):
         or _dataset_matches_result(dataset, result_identities)
     ):
         return None
-    candidate = _relative_existing_path(storage_root, dataset.file_path, allow_dir=True)
-    asset_status = "ready" if candidate is not None else "registered"
+    # classification_dir 类成果的 file_path 指向目录而非文件
+    asset_status = "ready" if (is_file or is_dir) else "registered"
     return _asset(
         asset_id=f"inference_dataset:{dataset.id}",
         source_type="dataset_inference_result",
@@ -351,8 +453,13 @@ def _validate_filter(value, valid_values, error_message):
     return normalized
 
 
-def _result_parent_asset_ids(result, datasets):
-    parent_asset_ids = []
+def _imagery_parent_index(datasets):
+    """imagery 数据集按 mine_fid 预建 (年份区间, asset_id) 索引。
+
+    此前每条成果全量遍历数据集找父资产（O(成果×数据集)，项目 10 实测
+    2979×641≈190 万次比较），概览/资产热路径被拖慢（AGENTS §10 重复计算）。
+    """
+    index = {}
     for dataset in datasets:
         if str(dataset.dataset_kind or "").strip().lower() != "imagery":
             continue
@@ -364,8 +471,17 @@ def _result_parent_asset_ids(result, datasets):
             start_year = end_year
         if end_year is None:
             end_year = start_year
-        if dataset.mine_fid == result.mine_fid and start_year <= result.year <= end_year:
-            parent_asset_ids.append(f"imagery:{dataset.id}")
+        index.setdefault(dataset.mine_fid, []).append(
+            (start_year, end_year, f"imagery:{dataset.id}")
+        )
+    return index
+
+
+def _result_parent_asset_ids(result, imagery_parents):
+    parent_asset_ids = []
+    for start_year, end_year, asset_id in imagery_parents.get(result.mine_fid, ()):
+        if start_year <= result.year <= end_year:
+            parent_asset_ids.append(asset_id)
     if result.mine_resource_id is not None:
         parent_asset_ids.append(f"mine_boundary:{result.mine_resource_id}")
     return parent_asset_ids
@@ -409,15 +525,57 @@ def list_project_assets(project, asset_type=None, status=None):
             )
         )
 
-    results = ClassificationResult.query.filter_by(project_id=project_id).all()
+    # 只取资产 DTO 所需轻量列：整行加载会连带拉出 roi_geometry_json 与
+    # auto/current_feature_collection_json 三个 MEDIUMTEXT 大字段（单成果矢量
+    # 64KB+），项目 10 实测 2979 条成果把概览/资产拖到 BFF 15 秒超时 502
+    # （与下方 revisions 的 load_only 同因，2026-11-22）
+    results = (
+        ClassificationResult.query.filter_by(project_id=project_id)
+        .options(
+            load_only(
+                ClassificationResult.id,
+                ClassificationResult.mine_fid,
+                ClassificationResult.year,
+                ClassificationResult.mine_resource_id,
+                ClassificationResult.current_revision_no,
+                ClassificationResult.vector_status,
+                ClassificationResult.vector_error,
+                ClassificationResult.create_time,
+                ClassificationResult.update_time,
+            )
+        )
+        .all()
+    )
     result_identities = {(result.mine_fid, result.year) for result in results}
     result_ids = {result.id for result in results}
     datasets = ProjectDataset.query.filter_by(project_id=project_id).all()
+    path_probes = _probe_dataset_paths(storage_root, datasets)
+    imagery_parents = _imagery_parent_index(datasets)
+    superseded_index_ids = _superseded_index_source_ids(datasets)
     for dataset in datasets:
-        asset = _dataset_asset(dataset, storage_root, result_ids, result_identities)
+        asset = _dataset_asset(
+            dataset, path_probes[dataset.id], result_ids, result_identities, superseded_index_ids
+        )
         if asset is not None:
             assets.append(asset)
 
+    # 同矿山同年只认一条有效成果（规则与统计、矩阵、溯源同一个函数）：被更新成果取代的
+    # 成果不再参与任何统计，资产清单里标成「已替代」；历史修订也不再逐条列出
+    effective_refs = select_effective_result_refs(
+        sorted(
+            (
+                (result.id, result.year, result.vector_status, result.current_revision_no)
+                for result in results
+            ),
+            key=lambda row: row[0],
+            reverse=True,
+        )
+    )
+    effective_result_ids = {result_id for result_id, _revision in effective_refs.values()}
+    current_revisions = {
+        (result_id, int(revision or 0)) for result_id, revision in effective_refs.values()
+    }
+    results_by_id = {result.id: result for result in results}
     for result in results:
         vector_status = str(result.vector_status or "").lower()
         if vector_status in {"ready", "ready_empty"}:
@@ -426,13 +584,15 @@ def list_project_assets(project, asset_type=None, status=None):
             public_status = "failed"
         else:
             public_status = "processing"
+        if public_status == "ready" and result.id not in effective_result_ids:
+            public_status = "superseded"
         assets.append(
             _asset(
                 asset_id=f"inference_result:{result.id}",
                 source_type="classification_result",
                 source_id=result.id,
                 asset_type="inference_result",
-                name=f"地物分类成果 {result.id}",
+                name=f"地物分类成果 · 矿山 {result.mine_fid} · {result.year} 年",
                 asset_format="classification_dir",
                 asset_status=public_status,
                 version=result.current_revision_no or 1,
@@ -440,7 +600,7 @@ def list_project_assets(project, asset_type=None, status=None):
                 updated_at=result.update_time,
                 temporal=_temporal_metadata(result.year, result.year),
                 provenance_source="model_inference",
-                parent_asset_ids=_result_parent_asset_ids(result, datasets),
+                parent_asset_ids=_result_parent_asset_ids(result, imagery_parents),
                 error_code="CLASSIFICATION_RESULT_FAILED",
                 error_message=result.vector_error,
             )
@@ -466,18 +626,24 @@ def list_project_assets(project, asset_type=None, status=None):
         .all()
     )
     for revision in revisions:
+        result = results_by_id.get(revision.result_id)
+        # 每条有效成果只列当前版本的图斑；此前的版本是修订历史，在矿山详情的修订时间线里看
+        if result is None or (revision.result_id, revision.revision_no) not in current_revisions:
+            continue
+        how = "自动生成" if revision.revision_no == 0 else f"人工修订 {revision.revision_no} 次"
         assets.append(
             _asset(
                 asset_id=f"vector_revision:{revision.id}",
                 source_type="classification_revision",
                 source_id=revision.id,
                 asset_type="vector_revision",
-                name=f"分类矢量修订 {revision.revision_no}",
+                name=f"地物分类图斑（{how}）· 矿山 {result.mine_fid} · {result.year} 年",
                 asset_format="geojson",
                 asset_status="ready",
                 version=revision.revision_no,
                 created_at=revision.create_time,
                 updated_at=revision.create_time,
+                temporal=_temporal_metadata(result.year, result.year),
                 provenance_source="classification_revision",
                 parent_asset_ids=[f"inference_result:{revision.result_id}"],
             )
@@ -485,13 +651,14 @@ def list_project_assets(project, asset_type=None, status=None):
 
     for export in ProjectExportRecord.query.filter_by(project_id=project_id).all():
         public_status = _record_status(export.status)
+        export_format = _public_format(export.format).upper()
         assets.append(
             _asset(
                 asset_id=f"export:{export.id}",
                 source_type="project_export",
                 source_id=export.id,
                 asset_type="export",
-                name=f"项目导出 {export.id}",
+                name=f"导出成果（{export_format}）{_asset_time_label(export.create_time)}",
                 asset_format=_public_format(export.format),
                 asset_status=public_status,
                 version=1,
@@ -511,7 +678,7 @@ def list_project_assets(project, asset_type=None, status=None):
                 source_type="project_backup",
                 source_id=backup.id,
                 asset_type="backup_snapshot",
-                name=f"项目配置快照 {backup.id}",
+                name=f"项目配置快照{_asset_time_label(backup.create_time)}",
                 asset_format="json",
                 asset_status=public_status,
                 version=1,

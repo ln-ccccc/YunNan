@@ -32,3 +32,17 @@ export function buildClassificationResultRoute(projectId, resultId) {
 
   return `/classification-results/editor?project_id=${validProjectId}&result_id=${validResultId}`;
 }
+
+export function buildMinerReturnUrl(search, configuredUrl, currentHostname) {
+  const sources = new URLSearchParams(typeof search === 'string' ? search : '').getAll('source');
+  const routes = { editing: '/editing', interpretation: '/interpretation' };
+  if (sources.length !== 1 || !Object.hasOwn(routes, sources[0])) return null;
+  try {
+    const url = new URL(configuredUrl);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null;
+    if (['localhost', '127.0.0.1'].includes(url.hostname) && currentHostname) url.hostname = currentHostname;
+    return `${url.origin}/#${routes[sources[0]]}`;
+  } catch {
+    return null;
+  }
+}

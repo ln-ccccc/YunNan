@@ -8,12 +8,12 @@
         </div>
 
         <div class="toolbar">
-          <select v-model="selectedClassName" class="select">
+          <select v-model="selectedClassName" :disabled="loading" class="select">
             <option v-for="opt in classOptions" :key="opt.key" :value="opt.key">
               {{ opt.label }}
             </option>
           </select>
-          <select v-model="selectedDirection" class="select">
+          <select v-model="selectedDirection" :disabled="loading" class="select">
             <option value="upward">上升</option>
             <option value="downward">下降</option>
             <option value="stable">稳定</option>
@@ -22,11 +22,12 @@
           <button type="button" class="btn" :disabled="loading" @click="emitRefresh">
             {{ loading ? '加载中...' : '刷新统计' }}
           </button>
-          <button type="button" class="btn primary" :disabled="loading || !report" @click="emitExport">
+          <button type="button" class="btn primary" :disabled="loading || !report || filtersChanged || Boolean(error)" @click="emitExport">
             导出 CSV
           </button>
         </div>
 
+        <p v-if="filtersChanged">筛选条件已更改，请刷新统计后导出。</p>
         <div v-if="error" class="error-msg">{{ error }}</div>
 
         <div v-if="report" class="summary-grid">
@@ -39,8 +40,21 @@
             <div class="value">{{ report.coverage?.matrix_ready_count || 0 }}</div>
           </div>
           <div class="summary-item">
-            <div class="label">矩阵缺失数</div>
+            <div class="label">缺少两期分类占比</div>
             <div class="value">{{ report.coverage?.matrix_missing_count || 0 }}</div>
+          </div>
+          <!-- 升降只统计可比矿山：两期解译范围的空间交集（共同有效范围）够大的才算 -->
+          <div class="summary-item" data-testid="comparable-card">
+            <div class="label">可比矿山数</div>
+            <div class="value">{{ report.coverage?.comparable_count || 0 }}</div>
+          </div>
+          <div class="summary-item" data-testid="incomparable-card">
+            <div class="label">不可比矿山数</div>
+            <div class="value warn">{{ report.coverage?.incomparable_count || 0 }}</div>
+          </div>
+          <div class="summary-item" data-testid="unknown-card">
+            <div class="label">可比性未判定</div>
+            <div class="value">{{ report.coverage?.comparability_unknown_count || 0 }}</div>
           </div>
           <div class="summary-item">
             <div class="label">{{ currentClassLabel }}上升数</div>
@@ -57,6 +71,13 @@
         </div>
 
         <div class="table-title">{{ tableTitle }}</div>
+        <p v-if="selectedRows.length" class="area-note">
+          可比性的依据是「两期解译范围的空间交集 ÷ 矿区面积」，即「两期共同有效范围」占矿区的比例；
+          低于提醒值 {{ warnPercent }} 的矿山标为「不可比」：两期占比各自描述的是不同范围的地物，相减没有含义，
+          因此不计入上面的上升 / 下降 / 稳定，只单独计数。变化分析只在共同有效范围内成立，范围见矿山详情「变化矩阵」。
+          解译范围只说明图斑覆盖了矿区多大范围，不代表解译准确率。
+          地类占比以当年的解译范围为分母；未修订年份的地类面积按当期分类占比乘矿山面积估算，已修订年份取图斑面积。
+        </p>
         <div class="table-wrap">
           <table class="data-table">
             <thead>
@@ -65,9 +86,11 @@
                 <th>矿山名称</th>
                 <th>起始年份</th>
                 <th>结束年份</th>
+                <th>解译范围占矿区（起 → 止）</th>
+                <th>两期共同有效范围</th>
                 <th>起始占比(%)</th>
                 <th>结束占比(%)</th>
-                <th>变化量(%)</th>
+                <th>占比变化(百分点)</th>
                 <th>矿山面积(km²)</th>
                 <th>起始面积(km²)</th>
                 <th>结束面积(km²)</th>
@@ -75,21 +98,28 @@
               </tr>
             </thead>
             <tbody>
-              <tr v-for="row in selectedRows" :key="row.fid">
+              <tr v-for="row in selectedRows" :key="row.fid" :data-comparability="comparability(row)">
                 <td>{{ row.fid }}</td>
                 <td>{{ row.mine_name || '-' }}</td>
                 <td>{{ row.start_year }}</td>
                 <td>{{ row.end_year }}</td>
-                <td>{{ formatNum(row.start_percent, 4) }}</td>
-                <td>{{ formatNum(row.end_percent, 4) }}</td>
-                <td :class="deltaClass(row.delta_percent)">{{ formatNum(row.delta_percent, 4) }}</td>
+                <td class="coverage-cell" :class="{ 'coverage-warn': comparability(row) === 'incomparable' }">{{ formatCoverageCell(row) }}</td>
+                <td class="coverage-cell" :class="{ 'coverage-warn': comparability(row) === 'incomparable' }">{{ formatCommonValidCell(row) }}</td>
+                <!-- 不可比的矿山：各年占比只描述当年的解译范围，两期不能相减，不给升降 -->
+                <td :class="{ 'muted-cell': comparability(row) !== 'comparable' }" :title="comparability(row) === 'comparable' ? null : '只描述当年的解译范围'">{{ formatNum(row.start_percent, 2) }}</td>
+                <td :class="{ 'muted-cell': comparability(row) !== 'comparable' }" :title="comparability(row) === 'comparable' ? null : '只描述当年的解译范围'">{{ formatNum(row.end_percent, 2) }}</td>
+                <td :class="comparability(row) === 'comparable' ? deltaClass(row.delta_percent) : 'muted-cell'">
+                  {{ formatDeltaCell(row) }}
+                  <span v-if="comparability(row) === 'incomparable'" class="tag-incomparable" data-testid="incomparable-tag">共同有效范围不足</span>
+                  <span v-else-if="comparability(row) === 'unknown'" class="tag-unknown" data-testid="unknown-tag">可比性未判定</span>
+                </td>
                 <td>{{ formatAreaKm2(deriveMineAreaKm2(row)) }}</td>
                 <td>{{ formatAreaKm2(getStartAreaKm2(row)) }}</td>
                 <td>{{ formatAreaKm2(getEndAreaKm2(row)) }}</td>
-                <td :class="deltaClass(getDeltaAreaKm2(row))">{{ formatAreaKm2(getDeltaAreaKm2(row)) }}</td>
+                <td :class="comparability(row) === 'comparable' ? deltaClass(getDeltaAreaKm2(row)) : 'muted-cell'">{{ formatAreaKm2(getDeltaAreaKm2(row)) }}</td>
               </tr>
               <tr v-if="!selectedRows.length">
-                <td colspan="11" class="empty">{{ emptyText }}</td>
+                <td colspan="13" class="empty">{{ emptyText }}</td>
               </tr>
             </tbody>
           </table>
@@ -101,6 +131,9 @@
 
 <script setup>
 import { computed, ref, watch } from 'vue';
+import { formatRatioClass } from './mineDetailPresentation.js';
+import { comparability, formatCommonValidCell, formatCoverageCell, formatDeltaCell, warnPercentText } from './trendCoverage.js';
+import { toFiniteOrNull } from '../utils/displayHelpers.js';
 
 const props = defineProps({
   visible: Boolean,
@@ -112,19 +145,13 @@ const props = defineProps({
 const emit = defineEmits(['close', 'refresh', 'export']);
 
 const selectedClassName = ref('bareground');
-const selectedDirection = ref('downward');
+const selectedDirection = ref('all');
 
 const classOptions = computed(() => {
   const fromApi = props.report?.available_classes;
-  if (Array.isArray(fromApi) && fromApi.length) return fromApi;
-  return [
-    { key: 'grassland', label: '草地' },
-    { key: 'forest', label: '林地' },
-    { key: 'building', label: '建筑' },
-    { key: 'road', label: '道路' },
-    { key: 'bareground', label: '裸土' },
-    { key: 'water', label: '水体' }
-  ];
+  const classes = Array.isArray(fromApi) && fromApi.length
+    ? fromApi : ['grassland', 'forest', 'building', 'road', 'bareground', 'water'];
+  return classes.map(item => typeof item === 'string' ? { key: item, label: formatRatioClass(item) } : item);
 });
 
 watch(
@@ -137,22 +164,30 @@ watch(
   { deep: true, immediate: true }
 );
 
+const filtersChanged = computed(() => {
+  const filters = props.report?.filters;
+  return Boolean(filters && (filters.class_name !== selectedClassName.value || filters.direction !== selectedDirection.value));
+});
+
 const currentClassLabel = computed(() => {
-  const key = selectedClassName.value;
+  const key = props.report?.filters?.class_name || selectedClassName.value;
   const hit = classOptions.value.find(i => i.key === key);
   return hit?.label || key;
 });
 
 const selectedRows = computed(() => props.report?.tables?.selected_class_rows || []);
+// 共同有效范围低于提醒值（后端按配置下发）的矿山不可比；没配提醒值时后端不判可比性
+const warnPercent = computed(() => warnPercentText(props.report?.coverage_warn_ratio));
 
 const directionLabel = computed(() => {
-  if (selectedDirection.value === 'upward') return '上升';
-  if (selectedDirection.value === 'downward') return '下降';
-  if (selectedDirection.value === 'stable') return '稳定';
+  const direction = props.report?.filters?.direction || selectedDirection.value;
+  if (direction === 'upward') return '上升';
+  if (direction === 'downward') return '下降';
+  if (direction === 'stable') return '稳定';
   return '全部';
 });
 
-const tableTitle = computed(() => `${currentClassLabel.value}占比${directionLabel.value} FID 明细`);
+const tableTitle = computed(() => `${currentClassLabel.value}占比${directionLabel.value}的矿山明细`);
 
 const emptyText = computed(() => {
   if (!props.report) return '暂无统计结果';
@@ -175,20 +210,18 @@ const emitExport = () => {
   });
 };
 
-const formatNum = (v, digits = 2) => {
-  const n = Number(v);
-  return Number.isFinite(n) ? n.toFixed(digits) : '-';
-};
+// null/undefined/'' 表示缺失，Number(null) 会变成 0，须先排除
+const toFinite = toFiniteOrNull;
 
 const deltaClass = (v) => {
-  const n = Number(v);
-  if (!Number.isFinite(n)) return '';
+  const n = toFinite(v);
+  if (n === null) return '';
   return n > 0 ? 'upward' : (n < 0 ? 'downward' : '');
 };
 
-const toFinite = (v) => {
-  const n = Number(v);
-  return Number.isFinite(n) ? n : null;
+const formatNum = (v, digits = 2) => {
+  const n = toFinite(v);
+  return n !== null ? n.toFixed(digits) : '-';
 };
 
 const deriveMineAreaKm2 = (row) => {
@@ -227,8 +260,8 @@ const getDeltaAreaKm2 = (row) => {
 };
 
 const formatAreaKm2 = (v) => {
-  const n = Number(v);
-  return Number.isFinite(n) ? n.toFixed(4) : '无数据';
+  const n = toFinite(v);
+  return n !== null ? n.toFixed(4) : '无数据';
 };
 </script>
 
@@ -335,6 +368,10 @@ const formatAreaKm2 = (v) => {
   font-size: 16px;
 }
 
+.summary-item .value.warn {
+  color: #e5a24a;
+}
+
 .label {
   color: #8da3b6;
   font-size: 12px;
@@ -345,6 +382,12 @@ const formatAreaKm2 = (v) => {
   font-size: 18px;
   color: #4ecdc4;
   font-weight: 600;
+}
+
+.area-note {
+  margin: 4px 0 8px;
+  font-size: 13px;
+  line-height: 1.5;
 }
 
 .table-title {
@@ -362,7 +405,39 @@ const formatAreaKm2 = (v) => {
 .data-table {
   width: 100%;
   border-collapse: collapse;
-  min-width: 1120px;
+  min-width: 1400px;
+}
+
+/* 某一期影像只盖住矿区一部分：这一行的升降不可比 */
+.data-table .coverage-cell {
+  white-space: nowrap;
+}
+
+/* 不可比 / 未判定的矿山：占比只描述当年的解译范围，弱化显示，不给升降 */
+.data-table .muted-cell {
+  opacity: 0.5;
+}
+
+.data-table .coverage-warn,
+.tag-incomparable {
+  color: #e5a24a;
+  font-weight: 600;
+}
+
+.tag-unknown,
+.tag-incomparable {
+  margin-left: 6px;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border: 1px solid rgba(229, 162, 74, 0.6);
+  border-radius: 4px;
+  font-size: 11px;
+}
+
+.tag-unknown {
+  color: #8da3b6;
+  font-weight: 500;
+  border-color: rgba(141, 163, 182, 0.6);
 }
 
 .data-table th,

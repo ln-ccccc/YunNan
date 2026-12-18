@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import uuid
+from itertools import islice
 from pathlib import Path
 
 from osgeo import gdal, ogr, osr
@@ -71,11 +72,48 @@ def _content_bytes(content):
     return raw
 
 
-def _suggest_fields(field_names):
+def _plain_field_text(value):
+    if value is None or isinstance(value, (dict, list)):
+        return ""
+    return str(value).strip()
+
+
+def resolve_mine_name(properties, preferred=None):
+    """矿山名称：优先用给定的值（登记时的字段映射或名称快照），其次按候选字段顺序
+    取第一个非空值；都没有返回 None。
+
+    云南矿山数据的 Name 列常为空，真正的名称在 GGKSMC / SBKSMC / ZLKSMC。只按
+    「字段在不在」取会取到空的 Name——2026-12-01 真实数据：项目 85 的矿山在所有
+    页面上都叫「矿山 424」，按名称也搜不到。
+    """
+    grouped = {}
+    for key, value in (properties or {}).items():
+        grouped.setdefault(str(key).casefold(), []).append(value)
+    candidates = [preferred]
+    for field in FIELD_CANDIDATES["name"]:
+        candidates.extend(grouped.get(field.casefold(), ()))
+    for value in candidates:
+        text = _plain_field_text(value)
+        if text:
+            return text
+    return None
+
+
+def _suggest_fields(field_names, features=()):
     lookup = {name.casefold(): name for name in field_names}
+    filled = set()
+    for feature in features:
+        for name, value in (feature.get("properties") or {}).items():
+            if _plain_field_text(value):
+                filled.add(str(name).casefold())
     result = {}
     for target, candidates in FIELD_CANDIDATES.items():
-        result[target] = next((lookup[item.casefold()] for item in candidates if item.casefold() in lookup), None)
+        present = [lookup[item.casefold()] for item in candidates if item.casefold() in lookup]
+        # 同一组候选里先取有值的：Name 列常为空，真正的名称在 GGKSMC
+        result[target] = next(
+            (name for name in present if name.casefold() in filled),
+            present[0] if present else None,
+        )
     return result
 
 
@@ -123,10 +161,15 @@ def _extract_vector(filename, content):
             geometry_type = ogr.GT_Flatten(geometry.GetGeometryType())
             if geometry_type not in (ogr.wkbPolygon, ogr.wkbMultiPolygon):
                 raise ValueError("矿山要素必须是 Polygon 或 MultiPolygon")
-            if transform is not None:
-                geometry.Transform(transform)
+            if transform is not None and geometry.Transform(transform) != 0:
+                raise ValueError("矿山边界坐标转换失败，请检查文件声明的坐标系")
             envelope = geometry.GetEnvelope()
             item_bounds = [envelope[0], envelope[2], envelope[1], envelope[3]]
+            if not (-180 <= envelope[0] <= envelope[1] <= 180 and -90 <= envelope[2] <= envelope[3] <= 90):
+                raise ValueError(
+                    "矿山边界坐标超出经纬度范围，请导出为 WGS84 经纬度（EPSG:4326），"
+                    "或在文件中正确声明坐标系后重新导入"
+                )
             if bounds is None:
                 bounds = item_bounds
             else:
@@ -139,11 +182,14 @@ def _extract_vector(filename, content):
             properties = sanitize_public_geojson_properties(
                 {name: source_feature.GetField(name) for name in raw_field_names}
             )
+            geometry_json = geometry.ExportToJson()
+            if not geometry_json:
+                raise ValueError("矿山边界包含无法转换为 GeoJSON 的坐标，请检查非有限数值")
             features.append(
                 {
                     "type": "Feature",
                     "properties": properties,
-                    "geometry": json.loads(geometry.ExportToJson()),
+                    "geometry": json.loads(geometry_json),
                 }
             )
         if not features:
@@ -199,7 +245,7 @@ def _suggested_fid_validation(features, fid_field):
 
 def preview_mine_vector(filename, content):
     extracted = _extract_vector(filename, content)
-    suggested_mapping = _suggest_fields(extracted["field_names"])
+    suggested_mapping = _suggest_fields(extracted["field_names"], extracted["features"])
     return {
         "filename": Path(filename).name,
         "source_format": "kml" if extracted["extension"] == ".kml" else "geojson",
@@ -273,7 +319,7 @@ def _binding_rows(features, mapping):
         rows.append(
             ProjectMineBinding(
                 mine_fid=fid,
-                mine_name_snapshot=str(_mapped_value(properties, mapping, "name") or "").strip() or None,
+                mine_name_snapshot=resolve_mine_name(properties, _mapped_value(properties, mapping, "name")),
                 city_snapshot=str(_mapped_value(properties, mapping, "region") or "").strip() or None,
                 area_snapshot=area,
                 status_snapshot=str(_mapped_value(properties, mapping, "status") or "").strip() or None,
@@ -328,7 +374,7 @@ def import_mine_vector(project_id, filename, content, field_mapping=None, actor=
     project = _editable_project(project_id)
 
     extracted = _extract_vector(filename, content)
-    suggested = _suggest_fields(extracted["field_names"])
+    suggested = _suggest_fields(extracted["field_names"], extracted["features"])
     mapping = {**suggested, **(field_mapping or {})}
     valid_fields = set(extracted["field_names"])
     for target, field_name in mapping.items():
@@ -478,9 +524,57 @@ def _raster_metadata(path):
             "bounds": [min(xs), min(ys), max(xs), max(ys)],
             "width": dataset.RasterXSize,
             "height": dataset.RasterYSize,
+            # 原生像素尺寸与坐标系类型：换算地面分辨率、决定切片层级用
+            "pixel_size": abs(float(geotransform[1])) or None,
+            "geographic": bool(source_crs.IsGeographic()),
         }
     finally:
         dataset = None
+
+
+# XYZ 瓦片 0 级在赤道的地面分辨率（米/像素）
+_WEB_MERCATOR_TILE_SIZE_M = 156543.03392
+# 赤道上 1 度经度对应的地面距离（米）
+_METRES_PER_DEGREE = 111320.0
+# 底图默认切片的最高层级：再高只增加瓦片数量，不再增加影像信息
+_DEFAULT_MAX_TILE_ZOOM = 18
+# 识别不出影像分辨率时的保守取值（与 2026-12 之前写死的默认一致）
+_FALLBACK_MAX_TILE_ZOOM = 15
+
+
+def ground_resolution_m(metadata):
+    """栅格的地面分辨率（米/像素）；识别不出时返回 None。
+
+    bounds 已统一成经纬度，按中心纬度把“度”或 Web 墨卡托米换算成地面真米；
+    其余投影坐标系（UTM 等）单位本身就是米。
+    """
+    pixel = metadata.get("pixel_size")
+    bounds = metadata.get("bounds")
+    if not pixel or pixel <= 0 or not bounds or len(bounds) != 4:
+        return None
+    scale = math.cos(math.radians((bounds[1] + bounds[3]) / 2.0))
+    if metadata.get("geographic"):
+        return pixel * _METRES_PER_DEGREE * scale
+    if _is_web_mercator(metadata.get("crs")):
+        return pixel * scale
+    return pixel
+
+
+def _is_web_mercator(crs):
+    text = str(crs or "")
+    return "3857" in text or "900913" in text or "mercator" in text.lower()
+
+
+def native_tile_zoom(metadata):
+    """影像原生分辨率对应的瓦片层级（再高一级只是放大，没有新信息）；识别不出分辨率时返回 None。"""
+    resolution = ground_resolution_m(metadata)
+    if not resolution or resolution <= 0:
+        return None
+    west, south, east, north = metadata["bounds"]
+    scale = math.cos(math.radians((south + north) / 2.0))
+    ratio = _WEB_MERCATOR_TILE_SIZE_M * scale / resolution
+    # 略去浮点误差：Level 15 影像恰为 4.777 米，log2 得 15.017，不应进位到 16
+    return max(0, int(math.ceil(math.log2(ratio) - 0.02)))
 
 
 def _bounds_intersect(first, second):
@@ -555,8 +649,52 @@ def _sidecar_paths(path):
     return sorted({item.name for item in names if item.is_file()})
 
 
+def _has_png_tile(directory):
+    """目录（含子目录）里是否至少有一张 PNG 瓦片——找到第一张即返回，不全量遍历。
+
+    生产存储是宿主盘的 9p 挂载，单次元数据访问约 8ms；全量瓦片（3 万张）逐个 stat
+    要几分钟，这里只做"这一层有没有瓦片"的存在性判断。"""
+    try:
+        return any(islice(Path(directory).rglob("*.png"), 1))
+    except OSError:
+        return False
+
+
+def basemap_reactivation_blocker(project_id, target, tile_dir):
+    """这张 retained 底图现在能不能重新激活；不能时返回给用户看的原因，能则返回 None。
+
+    两道检查对应两种"看着像历史底图、其实不能用"的情形（2026-11-24 审计 C1）：
+    - 切片是否真正完成：只有"切换下来的完整底图"才是 retained。切片被取消/失败的资源
+      此前也被标成 retained（worker 侧已改为 failed），这里对存量数据再核一次它最近
+      一次切片任务的结果；
+    - 瓦片是否可用：声明的每一个缩放级别都要有瓦片。只看"目录非空"时，只切出一张
+      z8 瓦片的半成品也能通过，重激活后会替换掉原本可用的底图，并对外宣称可放大到
+      最高级别，而地图在那一级是空白。
+    """
+    latest_job = (
+        ProjectSpatialJob.query.filter_by(project_id=project_id, resource_id=target.id)
+        .order_by(ProjectSpatialJob.create_time.desc(), ProjectSpatialJob.id.desc())
+        .first()
+    )
+    if latest_job is not None and latest_job.status != "succeeded":
+        return f"切片任务未成功结束（{latest_job.status}），瓦片不完整"
+    if target.min_zoom is not None and target.max_zoom is not None:
+        levels = range(int(target.min_zoom), int(target.max_zoom) + 1)
+        missing = [level for level in levels if not _has_png_tile(tile_dir / str(level))]
+        if missing:
+            span = f"{missing[0]}–{missing[-1]}" if len(missing) > 1 else str(missing[0])
+            return f"缩放级别 {span} 缺少瓦片（共 {len(missing)} 级），瓦片不完整"
+        return None
+    if not _has_png_tile(tile_dir):
+        return "该底图的瓦片数据已被清理，无法重新激活"
+    return None
+
+
 def list_retained_basemaps(project_id):
-    """列出 retained 历史底图（保留最近 2 个的策略产物），供重新激活。"""
+    """列出 retained 历史底图（保留最近 2 个的策略产物），供重新激活。
+
+    每条附 reactivable / reactivate_blocked_reason：界面据此置灰按钮并说明原因，
+    不让用户点了才知道不行。"""
     if Project.query.filter_by(id=project_id, deleted_at=None).first() is None:
         raise ValueError(f"项目不存在: {project_id}")
     rows = (
@@ -568,17 +706,32 @@ def list_retained_basemaps(project_id):
         .order_by(ProjectSpatialResource.version.desc())
         .all()
     )
-    return [_serialize_resource(row) for row in rows]
+    storage_root = ensure_storage_layout()
+    items = []
+    for row in rows:
+        item = _serialize_resource(row)
+        tile_dir = resolve_storage_path(
+            storage_root, Path("projects") / str(project_id) / "tiles" / str(row.id)
+        )
+        blocker = basemap_reactivation_blocker(project_id, row, tile_dir)
+        item["reactivable"] = blocker is None
+        item["reactivate_blocked_reason"] = blocker
+        items.append(item)
+    return items
 
 
 def reactivate_basemap(project_id, resource_id, actor="system"):
     """重新激活 retained 历史底图：互斥激活（旧 active 置 retained）。
 
-    前提是瓦片目录与 .active 标记仍在其自身 resource 目录中（激活期只改
-    状态与标记，不复制数据——性能计划遗留项的收敛实现）。
+    只接受"切换下来的完整底图"：状态必须是 retained，最近一次切片任务成功，声明的
+    各缩放级别都有瓦片（见 basemap_reactivation_blocker）。不要求 .active 标记存在——
+    激活状态机 commit 后会删除旧标记，真实流程产生的 retained 底图本就没有它。
+
+    互斥与回滚顺序和切片 worker 的 _activate_basemap 一致：写新标记 → commit（失败则
+    删掉新标记，旧标记不动）→ commit 成功后才删除旧标记。此前顺序相反（先删旧标记
+    再 commit）：commit 一失败，库里旧底图仍是激活态，它的标记却已经没了。
     """
-    if Project.query.filter_by(id=project_id, deleted_at=None).first() is None:
-        raise ValueError(f"项目不存在: {project_id}")
+    _editable_project(project_id)
     target = ProjectSpatialResource.query.filter_by(
         id=resource_id,
         project_id=project_id,
@@ -588,14 +741,17 @@ def reactivate_basemap(project_id, resource_id, actor="system"):
         raise ValueError("历史底图不存在")
     if target.status == "active":
         raise ValueError("该底图已是激活状态")
+    if target.status != "retained":
+        raise ValueError(f"该底图不是可重新激活的历史底图（当前状态：{target.status}）")
 
     storage_root = ensure_storage_layout()
     target_tile_dir = resolve_storage_path(
         storage_root,
         Path("projects") / str(project_id) / "tiles" / str(target.id),
     )
-    if not (target_tile_dir / ".active").is_file():
-        raise ValueError("该底图的瓦片数据已被清理，无法重新激活")
+    blocker = basemap_reactivation_blocker(project_id, target, target_tile_dir)
+    if blocker is not None:
+        raise ValueError(f"无法重新激活：{blocker}")
 
     current_active = (
         ProjectSpatialResource.query.filter_by(
@@ -607,17 +763,9 @@ def reactivate_basemap(project_id, resource_id, actor="system"):
         .first()
     )
     if current_active is not None:
-        current_tile_dir = resolve_storage_path(
-            storage_root,
-            Path("projects") / str(project_id) / "tiles" / str(current_active.id),
-        )
-        active_marker = current_tile_dir / ".active"
-        if active_marker.exists():
-            active_marker.unlink()
         current_active.status = "retained"
-
-    (target_tile_dir / ".active").write_text("1", encoding="utf-8")
     target.status = "active"
+    target.error_message = None
     _activity(
         project_id,
         "basemap_reactivated",
@@ -626,7 +774,21 @@ def reactivate_basemap(project_id, resource_id, actor="system"):
         actor=actor,
         target={"type": "spatial_resource", "id": str(target.id)},
     )
-    db.session.commit()
+    active_marker = target_tile_dir / ".active"
+    active_marker.write_text(str(target.id), encoding="utf-8")
+    try:
+        db.session.commit()
+    except Exception:
+        active_marker.unlink(missing_ok=True)
+        raise
+    # commit 成功后才删除旧底图的标记：数据库失败路径上新标记已回滚、旧标记未动，
+    # 文件状态与回滚后的库状态保持一致
+    if current_active is not None:
+        current_tile_dir = resolve_storage_path(
+            storage_root,
+            Path("projects") / str(project_id) / "tiles" / str(current_active.id),
+        )
+        (current_tile_dir / ".active").unlink(missing_ok=True)
     return _serialize_resource(target)
 
 
@@ -691,6 +853,8 @@ def list_basemap_candidates(project_id):
                 "size_bytes": path.stat().st_size,
                 "sidecars": _sidecar_paths(path),
                 **metadata,
+                "ground_resolution_m": _round_resolution(ground_resolution_m(metadata)),
+                "native_zoom": native_tile_zoom(metadata),
                 "intersects_mines": _bounds_intersect(metadata["bounds"], mine_bounds),
             }
         )
@@ -698,7 +862,11 @@ def list_basemap_candidates(project_id):
     return items
 
 
-def register_basemap(project_id, candidate, min_zoom=8, max_zoom=15, actor="system"):
+def _round_resolution(value):
+    return round(value, 2) if value else None
+
+
+def register_basemap(project_id, candidate, min_zoom=8, max_zoom=None, actor="system"):
     project = _editable_project(project_id)
     candidate_relative = _candidate_relative_path(candidate)
     storage_root = ensure_storage_layout()
@@ -709,9 +877,17 @@ def register_basemap(project_id, candidate, min_zoom=8, max_zoom=15, actor="syst
         raise ValueError("底图必须来自 project_storage/incoming 目录") from exc
     if not source.is_file():
         raise ValueError("底图候选文件不存在")
-    if not (0 <= int(min_zoom) <= int(max_zoom) <= 22):
-        raise ValueError("瓦片层级必须满足 0 <= min_zoom <= max_zoom <= 22")
+    if not (0 <= int(min_zoom) <= 22):
+        raise ValueError("瓦片层级必须满足 0 <= min_zoom <= 22")
     metadata = _raster_metadata(source)
+    if max_zoom is None:
+        # 2026-12-01 使用人视角审视：原先默认只切到 15 级（约 4.8 米/像素），高清底图
+        #（如 0.5 米正射）的清晰度被直接丢掉。按影像原生分辨率切到够用为止，最高 18 级。
+        native = native_tile_zoom(metadata)
+        max_zoom = min(native, _DEFAULT_MAX_TILE_ZOOM) if native is not None else _FALLBACK_MAX_TILE_ZOOM
+        max_zoom = max(int(min_zoom), int(max_zoom))
+    if not (int(min_zoom) <= int(max_zoom) <= 22):
+        raise ValueError("瓦片层级必须满足 min_zoom <= max_zoom <= 22")
     mine_bounds = _active_mine_bounds(project_id)
     if mine_bounds is None:
         raise ValueError("请先导入并激活项目矿山")
@@ -830,8 +1006,13 @@ def cancel_spatial_job(project_id, job_id, actor="system"):
         job.status = "cancelled"
         job.stage = "cancelled"
         resource = ProjectSpatialResource.query.filter_by(id=job.resource_id, project_id=project_id).first()
-        if resource is not None:
-            resource.status = "retained"
+        if resource is not None and resource.status != "active":
+            # 与 worker 侧取消一致（后端审查 BR-04）：未切完的资源落 failed。原先标 retained，
+            # 空壳会占掉"保留最近 2 份历史底图"的名额，下次激活时把真正可回切的历史底图删掉
+            from applications.project_hub.spatial_worker import CANCELLED_TILING_MESSAGE
+
+            resource.status = "failed"
+            resource.error_message = CANCELLED_TILING_MESSAGE
     else:
         job.cancel_requested = True
     _activity(

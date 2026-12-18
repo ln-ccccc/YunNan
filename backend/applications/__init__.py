@@ -21,6 +21,12 @@ def _build_allowed_origins(app):
         int(app.config.get('FRONTEND_PORT', 3000) or 3000),
         int(app.config.get('MINER_FRONTEND_PORT', 4000) or 4000),
     }
+    if not app.config.get('TESTING') and not app.config.get('DEBUG'):
+        # 部署后从其他电脑按 IP/域名访问时，GeoView 的跨源请求会被拦截（前端审查 FR-12）
+        logging.getLogger(__name__).warning(
+            "CORS_ALLOWED_ORIGINS 未配置：仅放行 localhost/127.0.0.1。"
+            "用户若通过 IP 或域名访问，请在 .env 中填写实际访问地址（逗号分隔，含端口）"
+        )
     return [f'http://{host}:{port}' for host in hosts for port in sorted(ports)]
 
 

@@ -1,0 +1,6 @@
+{
+  "success": {"expected_http": 200, "outcome": "changed", "minimum_parts": 2},
+  "empty": {"expected_http": 200, "outcome": "unchanged", "parts": 0},
+  "invalid": {"expected_http": 422, "field": "line"},
+  "failure": {"expected_http": 422, "field": "geometry"}
+}

@@ -2,7 +2,7 @@
   <div class="workspace-page">
     <header class="workspace-header">
       <div>
-        <p class="workspace-kicker">矿山项目化监测平台</p>
+        <p class="workspace-kicker">废弃矿山生态自然恢复过程管理系统V1.0</p>
         <h1>项目工作台</h1>
         <p class="workspace-subtitle">项目建档、空间资源、成果审阅和配置快照均在受控项目上下文中完成。</p>
       </div>
@@ -32,6 +32,7 @@
         @create="startCreateProject"
         @batch-archive="batchArchiveProjects"
         @batch-delete="batchDeleteProjectsWithConfirm"
+        @open-trash="openTrash"
       />
 
       <main class="project-main">
@@ -102,7 +103,19 @@
             :mine-options="mineOptions"
             :busy="savingDataset"
             :error="datasetError"
+            :incoming-files="incomingFiles"
+            :registered-keys="registeredDatasetKeys"
+            :success-notice="datasetNotice"
+            :upload-imagery="uploadImagery"
             @register-dataset="registerDataset"
+            @load-candidates="loadIncomingFiles"
+          />
+
+          <ProjectIndexImportPanel
+            id="index-import"
+            :key="`indices-${currentProjectId}`"
+            :project-id="currentProjectId"
+            @imported="refreshCurrent(INVALIDATION.dataset)"
           />
 
           <ProjectAssetsPanel
@@ -147,7 +160,8 @@
             :activities="activityItems"
             :loading="slices.assets.loading || slices.snapshots.loading || slices.activity.loading"
             :error="slices.assets.error || slices.snapshots.error || slices.activity.error"
-            @imported="refreshCurrent(INVALIDATION.restoreSnapshot)"
+            :busy="projectOperationBusy"
+            @import-snapshot="importSnapshot"
           />
 
           <ParcelPanel
@@ -167,6 +181,18 @@
         </section>
       </main>
     </section>
+
+    <ProjectTrashPanel
+      v-model:open="trashUi.open"
+      :items="trashUi.items"
+      :count="trashUi.count"
+      :loading="trashUi.loading"
+      :error="trashUi.error"
+      :busy="trashUi.busyId !== null"
+      @refresh="loadTrash"
+      @restore="restoreFromTrash"
+      @purge="purgeFromTrash"
+    />
   </div>
 </template>
 
@@ -179,14 +205,20 @@ import ProjectActivityPanel from './projectWorkspace/ProjectActivityPanel.vue';
 import ProjectAssetsPanel from './projectWorkspace/ProjectAssetsPanel.vue';
 import ProjectDatasetRegistrationPanel from './projectWorkspace/ProjectDatasetRegistrationPanel.vue';
 import ProjectExportSnapshotPanel from './projectWorkspace/ProjectExportSnapshotPanel.vue';
+import ProjectIndexImportPanel from './projectWorkspace/ProjectIndexImportPanel.vue';
 import ProjectArchivePanel from './projectWorkspace/ProjectArchivePanel.vue';
 import ParcelPanel from './projectWorkspace/ParcelPanel.vue';
 import ProjectForm from './projectWorkspace/ProjectForm.vue';
 import ProjectOverviewPanel from './projectWorkspace/ProjectOverviewPanel.vue';
 import ProjectSelector from './projectWorkspace/ProjectSelector.vue';
 import ProjectSpatialResources from './projectWorkspace/ProjectSpatialResources.vue';
+import ProjectTrashPanel from './projectWorkspace/ProjectTrashPanel.vue';
 import { createProjectWorkspaceApi } from '../projectWorkspace/projectWorkspaceApi.js';
+import { exportOutcomePendingMessage, isExportOutcomeUncertain } from '../projectWorkspace/exportRequestFeedback.js';
+import { workspaceErrorMessage } from '../projectWorkspace/requestErrorMessage.js';
+import { basemapUploadFailureMessage } from '../projectWorkspace/spatialUploadFeedback.js';
 import { shouldUseChunkedUpload } from '../utils/basemapChunking.js';
+import { saveBlobAsFile } from '../utils/blobDownload.js';
 import { actionTarget, createSelectionGate, createSlice, INVALIDATION } from '../projectWorkspace/projectWorkspaceViewModel.js';
 import { setSelectedProjectId } from '../services/projectSelectionStore.js';
 
@@ -236,6 +268,13 @@ const datasetFormResetKey = ref(0);
 const projectOperationBusy = ref(false);
 const formError = ref('');
 const datasetError = ref('');
+// 影像登记成功后的反馈（2026-12-01：此前登记成功后表单直接清空，用户不知道成没成）
+const datasetNotice = ref('');
+// 服务器导入目录里的文件清单（登记表单的“从导入目录选择”与上传后的影像说明用）
+const incomingFiles = ref([]);
+const incomingFilesGate = createSelectionGate();
+// 回收站面板状态（项目删除后进回收站，可恢复或彻底删除；2026-12-03）
+const trashUi = reactive({ open: false, loading: false, error: '', busyId: null, items: [], count: 0 });
 const projectForm = ref(defaultProjectForm());
 let spatialPollTimer = null;
 
@@ -245,6 +284,8 @@ const assetItems = computed(() => slices.assets.data?.items || []);
 const activityItems = computed(() => slices.activity.data?.items || []);
 const exportItems = computed(() => slices.exports.data?.items || []);
 const snapshotItems = computed(() => slices.snapshots.data?.items || []);
+// 已登记影像的存储路径：这些文件不再出现在“从导入目录选择”的下拉里（随导入目录清单一并更新）
+const registeredDatasetKeys = ref([]);
 const mineOptions = computed(() => (slices.mineOptions.data?.features || []).map((feature) => {
   const properties = feature?.properties || {};
   return {
@@ -262,8 +303,10 @@ function defaultProjectForm() {
   };
 }
 
+// 后端 msg → 请求层错误的中文原因 → 本地抛出的说明 → 回退文案（见 requestErrorMessage.js）。
+// 2026-12-01 验收：原先把 axios 的 error.message 排在回退文案前，断网时用户看到英文 “Network Error”。
 function messageFrom(error, fallback) {
-  return error?.response?.data?.msg || error?.message || fallback;
+  return workspaceErrorMessage(error, fallback);
 }
 
 function resetSelectedSlices() {
@@ -299,6 +342,10 @@ function resetDatasetUiForProjectChange() {
   datasetMutationGate.next();
   savingDataset.value = false;
   datasetError.value = '';
+  datasetNotice.value = '';
+  incomingFilesGate.next();
+  incomingFiles.value = [];
+  registeredDatasetKeys.value = [];
 }
 
 function resetProjectOperationForProjectChange() {
@@ -388,10 +435,11 @@ async function loadSelectedProject(projectId, revision, requestedSlices = Object
   }
 }
 
-async function loadProjects(preferredProjectId = null) {
+async function loadProjects(preferredProjectId = null, { refreshStats = true } = {}) {
   const revision = listGate.next();
-  // 看板与项目列表同刷：新建/归档后统计即时跟随
-  statsPanelRef.value?.fetchOverview?.();
+  // 看板与项目列表同刷：新建/归档后统计即时跟随。首屏除外——看板组件自己会拉，
+  // 这里再调一次就是同一时刻两个相同的请求（refreshStats 只在首屏传 false）
+  if (refreshStats) statsPanelRef.value?.fetchOverview?.();
   if (!await loadProjectList(revision) || listSlice.error) return;
   const items = listSlice.data?.items || [];
   const preferred = preferredProjectId || currentProjectId.value || items[0]?.id;
@@ -417,6 +465,7 @@ const DETAIL_ANCHORS = [
   { id: 'project-overview', label: '概览' },
   { id: 'spatial-resources', label: '空间资源' },
   { id: 'dataset-registration', label: '影像登记' },
+  { id: 'index-import', label: '指数数据' },
   { id: 'project-assets', label: '资产' },
   { id: 'project-activity', label: '活动' },
   { id: 'project-export', label: '导出快照' },
@@ -590,14 +639,14 @@ async function batchDeleteProjectsWithConfirm(projectIds) {
   const message = [
     `确认删除选中的 ${projectIds.length} 个项目？`,
     '',
-    '· 仅已归档项目会被删除；活动项目将逐项报告"须先归档"',
-    '· 存储目录移入回收区（trash），可人工恢复',
+    '· 活动/归档项目都会移入回收站；有进行中任务（推理/切片）的项目会逐项说明原因',
+    '· 存储目录一并移入回收站，可在「回收站」恢复或彻底删除',
   ].join('\n');
   if (!window.confirm(message)) return;
   try {
     const result = await api.batchDeleteProjects(projectIds);
     const lines = (result?.results || [])
-      .map((r) => (r.ok ? `✓ ${r.project_id} 已删除` : `✗ ${r.project_id}：${r.msg}`));
+      .map((r) => (r.ok ? `✓ ${r.project_id} 已移入回收站` : `✗ ${r.project_id}：${r.msg}`));
     window.alert([`批量删除：成功 ${result?.succeeded ?? 0}，失败 ${result?.failed ?? 0}`, ...lines].join('\n'));
     checkedProjectIds.value = [];
     await loadProjects(null);
@@ -613,9 +662,9 @@ async function deleteProjectWithConfirm() {
   const message = [
     `确认删除项目「${summary.name || currentProjectId.value}」？`,
     '',
-    '· 项目将从列表移除（数据库保留审计记录）',
-    '· 项目存储目录将移入回收区（trash），可由管理员人工恢复',
-    '· 该操作仅对已归档项目可用',
+    '· 项目将从列表移除并进入回收站（活动项目不必先归档）',
+    '· 存储目录一并移入回收站，可在项目工作台「回收站」恢复或彻底删除',
+    '· 有进行中的推理/切片任务时不能删除',
   ].join('\n');
   if (!window.confirm(message)) return;
   const operation = startProjectOperation();
@@ -628,11 +677,78 @@ async function deleteProjectWithConfirm() {
     beginProjectRequest({ reset: true });
     await loadProjects(null);
   } catch (error) {
+    // 被拒（如有进行中任务）时用提示框说明原因：写进 overview.error 会让整个详情面板被一行
+    // 错误顶替，连「刷新详情」按钮都没了（r02 真实浏览器实测）
     if (isCurrentProjectOperation(operation)) {
-      slices.overview.error = messageFrom(error, '项目删除失败');
+      window.alert(messageFrom(error, '项目删除失败'));
     }
   } finally {
     if (projectOperationGate.isCurrent(operation.revision)) projectOperationBusy.value = false;
+  }
+}
+
+// ===== 回收站（2026-12-03：此前删除只能靠管理员进 trash 目录人工恢复，界面没有入口）=====
+function openTrash() {
+  trashUi.open = true;
+  return loadTrash();
+}
+
+async function loadTrash() {
+  trashUi.loading = true;
+  trashUi.error = '';
+  try {
+    const result = await api.listTrashProjects();
+    trashUi.items = Array.isArray(result?.items) ? result.items : [];
+    trashUi.count = Number.isFinite(Number(result?.count)) ? Number(result.count) : trashUi.items.length;
+  } catch (error) {
+    trashUi.error = messageFrom(error, '回收站加载失败');
+  } finally {
+    trashUi.loading = false;
+  }
+}
+
+function forgetTrashItem(projectId) {
+  trashUi.items = trashUi.items.filter((entry) => entry.id !== projectId);
+  trashUi.count = Math.max(0, trashUi.count - 1);
+}
+
+async function restoreFromTrash(item) {
+  if (!item?.id || trashUi.busyId !== null) return;
+  if (!window.confirm(`确认恢复项目「${item.name || item.id}」？恢复后回到删除前的状态。`)) return;
+  trashUi.busyId = item.id;
+  trashUi.error = '';
+  try {
+    await api.undeleteProject(item.id);
+    forgetTrashItem(item.id);
+    // 当前选中不变；列表与看板同步（恢复的项目重新出现在列表里）
+    await loadProjects(null);
+  } catch (error) {
+    trashUi.error = messageFrom(error, '项目恢复失败');
+  } finally {
+    trashUi.busyId = null;
+  }
+}
+
+async function purgeFromTrash(item) {
+  if (!item?.id || trashUi.busyId !== null) return;
+  const message = [
+    `确认彻底删除项目「${item.name || item.id}」？`,
+    '',
+    '· 项目的解译成果、影像登记、空间资源、导出与快照记录都会被清除',
+    '· 回收站里的存储目录一并删除',
+    '· 此操作不可恢复',
+  ].join('\n');
+  if (!window.confirm(message)) return;
+  trashUi.busyId = item.id;
+  trashUi.error = '';
+  try {
+    await api.purgeProject(item.id);
+    forgetTrashItem(item.id);
+    statsPanelRef.value?.fetchOverview?.();
+  } catch (error) {
+    trashUi.error = messageFrom(error, '项目彻底删除失败');
+  } finally {
+    trashUi.busyId = null;
   }
 }
 
@@ -658,11 +774,14 @@ async function registerDataset(payload) {
   const revision = datasetMutationGate.next();
   savingDataset.value = true;
   datasetError.value = '';
+  datasetNotice.value = '';
   try {
     await api.registerDataset(projectId, payload);
     if (currentProjectId.value !== projectId || !datasetMutationGate.isCurrent(revision)) return;
+    datasetNotice.value = `已登记「${payload.display_name}」。影像准备完成后即可在“智能解译”中使用`;
     datasetFormResetKey.value += 1;
     await refreshCurrent(INVALIDATION.dataset);
+    await loadIncomingFiles();
   } catch (error) {
     if (currentProjectId.value === projectId && datasetMutationGate.isCurrent(revision)) {
       datasetError.value = messageFrom(error, '影像登记失败');
@@ -722,9 +841,17 @@ async function createExport(format) {
     if (!isCurrentProjectOperation(operation)) return;
     await refreshCurrent(INVALIDATION.export);
   } catch (error) {
-    if (isCurrentProjectOperation(operation)) {
+    if (!isCurrentProjectOperation(operation)) return;
+    if (!isExportOutcomeUncertain(error)) {
       slices.exports.error = messageFrom(error, '导出创建失败');
+      return;
     }
+    // 导出由后端同步生成：502/超时/网络错误时后端可能已建档（2026-11-23 D1）。先刷新
+    // 列表让已生成的记录现身，再给不诱导重复提交的提示。loadSlice 开始时会清空
+    // exports.error，所以提示必须在刷新完成之后写入；刷新期间切了项目同样不写入。
+    await refreshCurrent(INVALIDATION.export);
+    if (!isCurrentProjectOperation(operation)) return;
+    slices.exports.error = exportOutcomePendingMessage(!slices.exports.error);
   } finally {
     if (projectOperationGate.isCurrent(operation.revision)) projectOperationBusy.value = false;
   }
@@ -752,14 +879,7 @@ async function downloadFile(path, filename, sliceName) {
   slices[sliceName].error = '';
   try {
     const response = await axios.get(`${minerApiBase}${path}`, { responseType: 'blob' });
-    const objectUrl = URL.createObjectURL(response.data);
-    const anchor = document.createElement('a');
-    anchor.href = objectUrl;
-    anchor.download = filename;
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    URL.revokeObjectURL(objectUrl);
+    saveBlobAsFile(response.data, filename);
   } catch (error) {
     if (isCurrentProjectOperation(operation)) {
       slices[sliceName].error = messageFrom(error, '下载失败，请稍后重试');
@@ -773,7 +893,8 @@ function downloadExport(item) {
   if (!currentProjectId.value || !item?.id) return;
   return downloadFile(
     `/api/projects/${currentProjectId.value}/exports/${item.id}/artifact`,
-    item.artifact_name || `export-${item.id}`,
+    // download_name = 项目名_成果格式_时间.扩展名；落盘名 artifact.* 只在系统内部使用
+    item.download_name || item.artifact_name || `export-${item.id}`,
     'exports',
   );
 }
@@ -798,6 +919,28 @@ async function restoreSnapshot(snapshotId) {
   } catch (error) {
     if (isCurrentProjectOperation(operation)) {
       slices.snapshots.error = messageFrom(error, '项目配置快照恢复失败');
+    }
+  } finally {
+    if (projectOperationGate.isCurrent(operation.revision)) projectOperationBusy.value = false;
+  }
+}
+
+async function importSnapshot({ projectId, manifest } = {}) {
+  // 载荷携带子组件操作开始时锁定的项目 ID；与当前项目不一致说明期间已切换，必须丢弃
+  if (!projectId || !manifest || projectId !== currentProjectId.value) return;
+  const operation = startProjectOperation();
+  if (!operation) {
+    slices.snapshots.error = '有其他项目操作进行中，快照导入未执行，请稍后重试';
+    return;
+  }
+  try {
+    await api.importBackupManifest(operation.projectId, manifest);
+    if (!isCurrentProjectOperation(operation)) return;
+    window.alert('快照导入成功：项目基础信息与矿山/数据集清单已应用');
+    await refreshCurrent(INVALIDATION.restoreSnapshot);
+  } catch (error) {
+    if (isCurrentProjectOperation(operation)) {
+      slices.snapshots.error = messageFrom(error, '快照导入失败，请检查文件格式');
     }
   } finally {
     if (projectOperationGate.isCurrent(operation.revision)) projectOperationBusy.value = false;
@@ -853,8 +996,8 @@ async function importMineVector(payload) {
   }
 }
 
-async function loadBasemapCandidates() {
-  const mutation = startSpatialMutation();
+async function loadBasemapCandidates(existingMutation = null) {
+  const mutation = existingMutation || startSpatialMutation();
   if (!mutation) return;
   spatialUi.busy = true;
   spatialUi.error = '';
@@ -881,22 +1024,9 @@ async function uploadBasemap({ file, onProgress, onDone }) {
   spatialUi.busy = true;
   spatialUi.error = '';
   try {
-    let uploaded;
-    if (shouldUseChunkedUpload(file.size)) {
-      // onProgress 回调统一透传 0-100 纯数字——% 由展示层（子组件）统一拼接，
-      // 此前这里拼"分片 x%"后子组件再拼 % 出现"45%%"（2026-11-01 审查项）
-      uploaded = await api.uploadBasemapResumable(mutation.projectId, file, {
-        onProgress: (percent) => {
-          if (isCurrentSpatialMutation(mutation)) onProgress(percent);
-        },
-      });
-    } else {
-      uploaded = await api.uploadBasemap(mutation.projectId, file, (percent) => {
-        if (isCurrentSpatialMutation(mutation)) onProgress(percent);
-      });
-    }
+    const uploaded = await uploadToIncoming(mutation.projectId, file, onProgress);
     if (!isCurrentSpatialMutation(mutation)) return;
-    await loadBasemapCandidates();
+    await loadBasemapCandidates(mutation);
     if (isCurrentSpatialMutation(mutation)) {
       spatialUi.selectedBasemapCandidate = uploaded?.candidate
         || spatialUi.basemapCandidates.find((item) => item.filename === uploaded?.filename)?.candidate
@@ -904,11 +1034,61 @@ async function uploadBasemap({ file, onProgress, onDone }) {
     }
   } catch (error) {
     if (isCurrentSpatialMutation(mutation)) {
-      spatialUi.error = messageFrom(error, '底图上传失败');
+      spatialUi.error = basemapUploadFailureMessage(error, file.size);
     }
   } finally {
     if (typeof onDone === 'function') onDone();
     if (isCurrentSpatialMutation(mutation)) spatialUi.busy = false;
+  }
+}
+
+// 把文件传到服务器导入目录：>64MB 自动走分片通道（断点续传），否则单发流式直传。
+// onProgress 统一透传 0-100 纯数字——% 由展示层拼接（2026-11-01 审查项：此前拼出 45%%）
+async function uploadToIncoming(projectId, file, onProgress) {
+  if (shouldUseChunkedUpload(file.size)) {
+    return api.uploadBasemapResumable(projectId, file, { onProgress });
+  }
+  return api.uploadBasemap(projectId, file, onProgress);
+}
+
+// 推理影像网页上传（2026-12-01 使用人视角审视）：登记影像原先只能手填服务器目录路径。
+// 与底图共用落盘 incoming/ 的上传通道，登记表单拿到返回的文件名后自动填表。
+async function uploadImagery(file, onProgress) {
+  const mutation = startSpatialMutation();
+  if (!mutation) throw new Error('有其他空间资源操作正在进行，请稍后再上传');
+  spatialUi.busy = true;
+  spatialUi.error = '';
+  try {
+    const uploaded = await uploadToIncoming(mutation.projectId, file, onProgress);
+    if (!isCurrentSpatialMutation(mutation)) throw new Error('项目已切换，请在当前项目重新上传');
+    await loadIncomingFiles();
+    return uploaded;
+  } catch (error) {
+    throw new Error(basemapUploadFailureMessage(error, file.size));
+  } finally {
+    if (isCurrentSpatialMutation(mutation)) spatialUi.busy = false;
+  }
+}
+
+// 导入目录文件清单：登记表单的“从导入目录选择”与上传后的影像说明（分辨率、是否盖住矿山）用。
+// 与底图候选同一接口，但不动空间资源面板的忙碌/选中状态。
+async function loadIncomingFiles() {
+  const projectId = currentProjectId.value;
+  if (!projectId) return;
+  const revision = incomingFilesGate.next();
+  try {
+    const [candidates, detail] = await Promise.all([
+      api.listBasemapCandidates(projectId),
+      api.loadProjectDetail(projectId).catch(() => null),
+    ]);
+    if (currentProjectId.value !== projectId || !incomingFilesGate.isCurrent(revision)) return;
+    incomingFiles.value = candidates?.items || [];
+    registeredDatasetKeys.value = ((detail && detail.datasets) || [])
+      .filter((item) => item?.dataset_kind === 'imagery')
+      .map((item) => item.file_path);
+  } catch (error) {
+    // 清单读不到不影响上传与登记：表单会提示“暂未读取到影像信息”
+    if (currentProjectId.value === projectId && incomingFilesGate.isCurrent(revision)) incomingFiles.value = [];
   }
 }
 
@@ -993,7 +1173,7 @@ function scheduleSpatialPoll() {
   }, 2000);
 }
 
-onMounted(() => loadProjects());
+onMounted(() => loadProjects(null, { refreshStats: false }));
 onUnmounted(() => {
   if (spatialPollTimer) window.clearTimeout(spatialPollTimer);
 });

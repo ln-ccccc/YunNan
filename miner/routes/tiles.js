@@ -6,8 +6,12 @@ import path from 'path';
 // 消除整屏 404 控制台噪音（业界惯例，MapLibre#1845/OSM 同做法）。
 // 仅当该 zoom 目录存在（=资源确实切到此级）时兜底；zoom 目录或 .active
 // 缺失仍 404——资源级异常不被透明瓦片掩盖（R3 瓦片巡检语义不变）。
-const TRANSPARENT_TILE_PNG = Buffer.from(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+// 2026-12-02 生产走查：此前用的是网上广泛复制的那段"透明 PNG"，实际解码出来是
+// 半透明蓝色像元（B=255、A=127），浏览器把 1×1 拉伸成整格——真实底图四个角的
+// 无影像区在项目地图上显示成大块蓝紫色。下面这段按 PNG 规范现生成，解码后 RGBA 全 0
+// （tileRoutes.test.js 会解回去核对）。后端 project_map_tile_api 用的是同一张图。
+export const TRANSPARENT_TILE_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=',
   'base64'
 );
 

@@ -1,3 +1,16 @@
+function comparableSnapshot(json) {
+  try {
+    const collection = JSON.parse(json);
+    if (collection?.type !== 'FeatureCollection' || !Array.isArray(collection.features)) return json;
+    const features = collection.features.map(({ id, properties, geometry }) =>
+      JSON.stringify([properties?.feature_id ?? id, properties?.class_code, geometry?.type, geometry?.coordinates]),
+    );
+    return JSON.stringify(features.sort());
+  } catch {
+    return json;
+  }
+}
+
 /**
  * 矢量编辑撤销/重做历史（纯逻辑，供 ClassificationResultEditor 使用）。
  *
@@ -10,6 +23,7 @@
  */
 export function createEditorHistory({ limit = 50, coalesceWindowMs = 500 } = {}) {
   let baselineJson = '';
+  let baselineComparison;
   let lastJson = '';
   let lastMutateAt = 0;
   let undoStack = [];
@@ -18,6 +32,7 @@ export function createEditorHistory({ limit = 50, coalesceWindowMs = 500 } = {})
   return {
     reset(baseline) {
       baselineJson = baseline;
+      baselineComparison = undefined;
       lastJson = baseline;
       lastMutateAt = 0;
       undoStack = [];
@@ -30,7 +45,10 @@ export function createEditorHistory({ limit = 50, coalesceWindowMs = 500 } = {})
       return redoStack.length > 0;
     },
     isDirty(current) {
-      return current !== baselineJson;
+      if (current === baselineJson) return false;
+      // Draw 会把复原的面附加在集合末尾。脏状态只比较画布内容。
+      baselineComparison ??= comparableSnapshot(baselineJson);
+      return comparableSnapshot(current) !== baselineComparison;
     },
     record(kind, json, now) {
       if (json === lastJson) return false;
@@ -61,6 +79,7 @@ export function createEditorHistory({ limit = 50, coalesceWindowMs = 500 } = {})
       undoStack = savedIndex === -1 ? [] : undoStack.slice(savedIndex);
       redoStack = [];
       baselineJson = savedJson;
+      baselineComparison = undefined;
       lastMutateAt = 0;
       return savedIndex !== -1;
     },
@@ -91,6 +110,7 @@ export function createEditorHistory({ limit = 50, coalesceWindowMs = 500 } = {})
       redoStack = redoStack.map(rewrite);
       lastJson = rewrite(lastJson);
       baselineJson = rewrite(baselineJson);
+      baselineComparison = undefined;
     },
     undo(current) {
       if (!undoStack.length) return null;

@@ -17,9 +17,9 @@ let authenticated = true;
 const thumb = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="75"><rect width="100" height="75" fill="#d9e7df"/><path d="M0 60 35 15l30 45 20-25 15 30v10H0Z" fill="#8bb69c"/></svg>');
 // 侧栏 2026-10-26 收敛后：.nav-list 只放 3 个主入口（项目工作台/矿山地图/
 // 解译平台），6 个工具入口收进"更多工具"折叠组（.nav-tools-list）。
-// measureNavigation 只循环工具入口（6×6=36 次）：矿山地图依赖有效项目哈希、
-// 解译平台是跳转 GeoView 的外链，不参与盲点循环。
-const toolLabels = ['影像管理', '智能解译', '图斑编辑', '数据管理', '查询搜索', '系统设置'];
+// measureNavigation 只循环工具入口（5×6=30 次）：矿山地图依赖有效项目哈希，不参与盲点循环；
+// 智能解译 2026-12-01 起是主导航第三项（本系统的成果页，不再是 GeoView 外链），在主入口循环里覆盖。
+const toolLabels = ['影像管理', '图斑编辑', '数据管理', '查询搜索', '系统设置'];
 
 async function measureNavigation(page) {
   const profiler = await page.context().newCDPSession(page);
@@ -64,6 +64,11 @@ async function main() {
   const context = await browser.newContext({ reducedMotion: process.env.GUI_REDUCED_MOTION === '1' ? 'reduce' : 'no-preference', viewport: { width: 1440, height: 1000 }, ...(capture ? { recordVideo: { dir: out, size: { width: 1440, height: 1000 } } } : {}) });
   if (capture) await context.tracing.start({ screenshots: true, snapshots: true });
   await context.route('**/visual-audit/tiles/**', route => route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" fill="#e0ebe1"/><path d="M0 0 256 256M256 0 0 256" stroke="#c4d9ca"/><text x="32" y="32" fill="#668774" font-size="12">合成测试底图</text></svg>' }));
+  // 请求白名单（2026-12-05）：除页面自身来源（以及交接验收时的 GeoView 预览来源）外一律中止，
+  // 页面向其它地址发的请求不会碰到真实服务，并会被下面的失败清单记下来
+  const pageOrigin = new URL(baseUrl).origin;
+  const handoffOrigin = process.env.GUI_PLATFORM_HANDOFF === '1' ? new URL(process.env.GEOVIEW_UI_URL || 'http://127.0.0.1:4502').origin : null;
+  await context.route(url => { const origin = new URL(url).origin; return origin !== pageOrigin && origin !== handoffOrigin; }, route => route.abort('blockedbyclient'));
   await context.route('**/api/**', async route => {
     const request = route.request();
     const url = new URL(request.url());
@@ -108,6 +113,9 @@ async function main() {
     else if (endpoint.endsWith('/mines/original-imagery')) data = { fid: 1, items: [] };
     else if (endpoint.endsWith('/traceability')) data = { fid: 1, years: [] };
     else if (endpoint.endsWith('/mines/trend-report')) data = { mine_total: 1, coverage: { matrix_ready_count: 1, matrix_missing_count: 0 }, class_trends: { selected_class: { upward_count: 0, downward_count: 1, stable_count: 0 } }, tables: { selected_class_rows: [{ fid: 1, mine_name: '合成测试矿山', start_year: 2022, end_year: 2024, start_percent: 60, end_percent: 33, delta_percent: -27, mine_area_m2: 245000 }] } };
+    // 2026-12-05：成果页进入时读项目详情与指数现状（“指数数据”面板）
+    else if (/^\/api\/projects\/\d+$/.test(endpoint)) data = { ...overview.data.summary, id: Number(endpoint.split('/')[3]) };
+    else if (/^\/api\/projects\/\d+\/indices$/.test(endpoint)) data = { mine_total: 1, definitions: [], indices: {}, sources: [] };
     else if (/\/(timeline|parcel-summary|basemap-candidates|retained|candidates)$/.test(endpoint)) data = { items: [], total: 0 };
     else { missing.push(endpoint); await route.fulfill({ status: 404, json: { success: false, msg: `未提供测试 fixture: ${endpoint}` } }); return; }
     await route.fulfill({ json: { success: true, code: 0, data } });
@@ -149,9 +157,9 @@ async function main() {
     assert.equal(buttons.length, 3, '主入口应收敛为 3 项（项目工作台/矿山地图/解译平台）');
     assert.ok(buttons.every(button => button.label && button.icon && button.height >= 40), '折叠导航必须保留可辨认图标、名称与点击区域');
     const toolButtons = await toolNav().locator('button').evaluateAll(nodes => nodes.map(node => ({ label: node.getAttribute('aria-label'), icon: !!node.querySelector('svg'), height: node.getBoundingClientRect().height })));
-    assert.equal(toolButtons.length, 6, '更多工具折叠组应有 6 个工具入口');
+    assert.equal(toolButtons.length, 5, '更多工具折叠组应有 5 个工具入口');
     assert.ok(toolButtons.every(button => button.label && button.icon && button.height >= 40), '折叠态工具入口同样保留图标、名称与点击区域');
-    checks.push('1024px 折叠导航：3 主入口 + 6 工具入口的图标、名称和点击区域');
+    checks.push('1024px 折叠导航：3 主入口 + 5 工具入口的图标、名称和点击区域');
     assert.equal(await page.getByRole('button', { name: '退出登录', exact: true }).locator('svg').count(), 1, '退出图标不依赖系统缺失的符号字形');
     await screenshot('miner-after-1024.png');
     await page.setViewportSize({ width: 1440, height: 1000 });
@@ -210,7 +218,7 @@ async function main() {
     await page.locator('.data-manager-view .export-snapshot-panel').waitFor();
     await screenshot('miner-data-manager.png');
 
-    await toolNav().getByRole('button', { name: '智能解译', exact: true }).click();
+    await nav().getByRole('button', { name: '智能解译', exact: true }).click();
     await page.locator('.interpretation-view .record-row').waitFor();
     await page.getByRole('button', { name: '下一页', exact: true }).click();
     await page.locator('.interpretation-view select').selectOption('43');
@@ -234,6 +242,8 @@ async function main() {
     assert.equal(await page.locator('.left-sidebar').evaluate(node => getComputedStyle(node).backgroundColor), 'rgb(248, 251, 250)');
     await page.locator('.search-box input').fill('1');
     await page.locator('.search-box button').click();
+    // 2026-12-01 起矿山详情默认停在“地物分类”，NDVI 趋势图要点到 NDVI 页签才出现
+    await page.locator('.dashboard .modal-content').getByRole('button', { name: 'NDVI', exact: true }).click();
     await page.locator('.modal-content .chart-container canvas').waitFor();
     await screenshot('miner-mine-detail.png');
     assert.match(await page.locator('.info-grid').innerText(), /0\.245 km²/);

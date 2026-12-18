@@ -14,7 +14,8 @@ const out = process.env.GUI_AUDIT_OUTPUT || path.join(os.tmpdir(), 'yunnan-image
 const RED_PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 const BOUNDS = { west: 100.0, south: 25.68, east: 100.48, north: 26.0 };
 // 外壳组件的旁路请求（统计看板、项目空间/资产/活动/导出/快照/矿山汇总/底图候选）
-const KNOWN_BACKGROUND = /^\/api\/(stats\/overview|projects\/\d+\/(overview|assets|spatial|timeline|exports|backups|mines\/parcel-summary|spatial\/basemaps\/retained))$/;
+// 2026-12-05：影像管理页进入时还会读项目详情与指数现状，详情给出夹具、指数并入旁路清单
+const KNOWN_BACKGROUND = /^\/api\/(stats\/overview|projects\/\d+\/(overview|assets|spatial|timeline|exports|backups|indices|mines\/parcel-summary|spatial\/basemaps\/retained))$/;
 
 const checks = [];
 const errors = [];
@@ -30,6 +31,10 @@ async function main() {
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') consoleErrors.push({ text: message.text(), location: message.location() }); });
 
+  // 请求白名单（2026-12-05）：除页面自身来源外一律中止——夹具只认页面来源下的 /api/，
+  // 页面若向别的地址发请求（例如构建里残留的其它端口），既不会碰到真实服务，也会在这里暴露
+  const pageOrigin = new URL(baseUrl).origin;
+  await context.route(url => new URL(url).origin !== pageOrigin, route => route.abort('blockedbyclient'));
   await context.route('**/api/**', async route => {
     const endpoint = new URL(route.request().url()).pathname;
     const headers = { 'Access-Control-Allow-Origin': baseUrl, 'Access-Control-Allow-Credentials': 'true' };
@@ -38,6 +43,10 @@ async function main() {
       data = { authenticated: true, username: '视觉测试管理员' };
     } else if (endpoint === '/api/projects') {
       data = { items: [{ id: 43, name: '影像上手绘测试项目', status: 'active' }] };
+    } else if (endpoint === '/api/projects/43') {
+      data = { id: 43, name: '影像上手绘测试项目', status: 'active', datasets: [], mines: [], summary: { id: 43, name: '影像上手绘测试项目', status: 'active', mine_count: 1, map_ready: false } };
+    } else if (endpoint.endsWith('/spatial/basemap-candidates')) {
+      data = { items: [], count: 0 };
     } else if (endpoint.endsWith('/imagery/candidates')) {
       data = { items: [{ dataset_id: null, display_name: '合成影像.tif', storage_key: 'projects/43/inputs/imagery/a.tif', year: null, width: 960, height: 640, count: 3, crs: 'EPSG:4326', size_bytes: 1234567 }], count: 1 };
     } else if (endpoint.endsWith('/imagery/preview')) {

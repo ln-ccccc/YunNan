@@ -1,0 +1,6 @@
+{
+  "success": {"expected_http": 200, "expected_change": "class_changed"},
+  "empty": {"expected_http": 200, "change_count": 0},
+  "invalid": {"expected_http": 422, "field": "from_revision"},
+  "failure": {"expected_http": 422, "code": "INVALID_REVISION_SNAPSHOT"}
+}

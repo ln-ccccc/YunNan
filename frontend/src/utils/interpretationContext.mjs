@@ -27,7 +27,8 @@ export function groupUploadSourcesByTiff(uploadItems = []) {
   return groups;
 }
 
-function backendAssetUrl(backendBaseUrl, value) {
+/** 站内相对地址 → 后端绝对地址（去掉开头的 / 再拼，base 结尾保证有 /）。 */
+export function backendAssetUrl(backendBaseUrl, value) {
   if (!value) return null;
   const base = String(backendBaseUrl || '').endsWith('/')
     ? String(backendBaseUrl)

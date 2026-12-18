@@ -28,6 +28,8 @@ export function createProjectWorkspaceApi({ http = axios, baseUrl = '' } = {}) {
   return {
     loadProjects: () => data(http.get(url('/api/projects'))),
     loadOverview: (projectId) => data(http.get(url(`/api/projects/${projectId}/overview`))),
+    // 项目详情里有已登记影像清单（存储路径），登记表单据此把已登记的文件从下拉里剔除
+    loadProjectDetail: (projectId) => data(http.get(url(`/api/projects/${projectId}`))),
     loadAssets: (projectId, params = {}) => data(http.get(
       url(`/api/projects/${projectId}/assets`),
       { params },
@@ -149,6 +151,12 @@ export function createProjectWorkspaceApi({ http = axios, baseUrl = '' } = {}) {
     deleteProject: (projectId) => data(http.delete(url(`/api/projects/${projectId}`))),
     batchArchiveProjects: (projectIds) => data(http.post(url('/api/projects/batch/archive'), { project_ids: projectIds })),
     batchDeleteProjects: (projectIds) => data(http.post(url('/api/projects/batch/delete'), { project_ids: projectIds })),
+    // 回收站（2026-12-03）：项目删除后进回收站，可恢复或彻底删除
+    listTrashProjects: () => data(http.get(url('/api/projects/trash'))),
+    undeleteProject: (projectId) => data(http.post(url(`/api/projects/${projectId}/undelete`), {})),
+    purgeProject: (projectId) => data(http.delete(url(`/api/projects/${projectId}/purge`))),
+    // 影像登记删除（裁剪/切片产物登记同时删文件，由后端判定）
+    deleteDataset: (projectId, datasetId) => data(http.delete(url(`/api/projects/${projectId}/datasets/${datasetId}`))),
     importBackupManifest: (projectId, manifest) => data(http.post(url(`/api/projects/${projectId}/backups/import`), { manifest })),
     restoreSnapshot: (projectId, snapshotId) => data(http.post(
       url(`/api/projects/${projectId}/backups/${snapshotId}/restore`),

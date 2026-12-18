@@ -42,7 +42,8 @@
 
     <div class="panel-title-row">
       <h2>项目列表</h2>
-      <span>{{ loading ? '加载中…' : `${visibleItems.length} 个项目` }}</span>
+      <span class="list-count">{{ loading ? '加载中…' : `${visibleItems.length} 个项目` }}</span>
+      <button class="ghost-btn trash-btn" type="button" @click="$emit('open-trash')">回收站</button>
     </div>
     <p v-if="error" class="error-text">{{ error }}</p>
 
@@ -91,21 +92,11 @@ import { computed } from 'vue';
 
 import { filterProjects } from '../../projectWorkspace/projectWorkspaceHelpers.js';
 import { formatDate } from '../../utils/formatDate.js';
-import { formatLifecycleStatus } from '../../utils/projectStatusLabels.js';
-
-const INFERENCE_STATUS_TEXT = {
-  queued: '排队中',
-  running: '解译中',
-  succeeded: '已完成',
-  succeeded_with_fallback: '已完成（CPU 回退）',
-  partial_failed: '部分失败',
-  failed: '失败',
-  cancelled: '已取消',
-};
+import { formatJobStatus, formatLifecycleStatus } from '../../utils/projectStatusLabels.js';
 
 const formatInference = (latest) => {
   if (!latest || !latest.status) return '暂无解译';
-  const text = INFERENCE_STATUS_TEXT[latest.status] || latest.status;
+  const text = formatJobStatus(latest.status, '解译中');
   if (!latest.create_time) return text;
   const date = new Date(latest.create_time);
   const time = Number.isNaN(date.getTime())
@@ -146,7 +137,7 @@ const props = defineProps({
   },
 });
 
-const emit = defineEmits(['select', 'update:filters', 'reset', 'refresh', 'create', 'toggle-check', 'batch-archive', 'batch-delete']);
+const emit = defineEmits(['select', 'update:filters', 'reset', 'refresh', 'create', 'toggle-check', 'batch-archive', 'batch-delete', 'open-trash']);
 
 const lifecycleStatuses = ['draft', 'active', 'completed', 'archived'];
 const visibleItems = computed(() => filterProjects(props.items, props.filters));
@@ -224,6 +215,12 @@ select {
   margin: 0;
 }
 
+.list-count {
+  margin-right: auto;
+  font-size: 13px;
+  color: #5d6f6d;
+}
+
 .project-card {
   border: 1px solid rgba(35, 86, 78, 0.15);
   border-radius: 12px;
@@ -294,6 +291,8 @@ select {
   font-size: 13px;
 }
 .danger-btn:hover { background: #c0392b; color: #fff; }
+.ghost-btn { border: none; background: transparent; color: #1f5c4d; cursor: pointer; border-radius: 10px; padding: 8px 12px; }
+.ghost-btn:hover { background: #eaf6f1; }
 .project-card-inference {
   font-size: 12px;
   color: #5a7d75;

@@ -73,22 +73,50 @@ class TestInterpretationAPI(unittest.TestCase):
     def _json(response):
         return json.loads(response.data.decode("utf-8"))
 
-    def test_without_project_returns_standalone_without_creating_job(self):
+    def test_without_project_creates_standalone_job(self):
+        """没匹配到矿山：整幅影像做独立分类，同样建任务交给推理 Worker（旧版返回 job=None，
+        前端转而调同步接口，那条路在后端镜像里跑不通）。"""
         response = self.client.post(
             "/api/analysis/kml_roi_inference",
             json={
                 "old_tif_path": str(self.tif_path),
                 "new_tif_path": str(self.tif_path),
                 "year": "2022",
+                "prehandle": 4,
+                "denoise": 0,
+                "display_names": ["大理试验区-2024.tif"],
             },
         )
 
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, 201)
         payload = self._json(response)["data"]
         self.assertEqual(payload["mode"], "standalone")
-        self.assertIsNone(payload["job"])
         # 响应白名单：standalone 分支同样不外泄 vector_path 物理路径
         self.assertNotIn("vector_path", payload)
+        job = payload["job"]
+        self.assertIsNotNone(job)
+        self.assertIsNone(job["project_id"])
+        self.assertEqual(job["request"]["job_kind"], "standalone_segmentation")
+        self.assertEqual(job["request"]["image_count"], 1)
+        self.assertEqual(job["request"]["display_names"], ["大理试验区-2024.tif"])
+        self.assertEqual(job["request"]["prehandle"], 4)
+        self.assertEqual(job["request"]["denoise"], 0)
+        # 影像在服务器上的物理路径不外泄
+        self.assertNotIn("image_paths", job["request"])
+        self.assertNotIn(str(self.upload_root), json.dumps(job, ensure_ascii=False))
+        self.assertEqual(InferenceJob.query.count(), 1)
+        stored = json.loads(InferenceJob.query.one().request_payload_json)
+        self.assertEqual(stored["image_paths"], [str(self.tif_path.resolve())])
+        self.assertEqual(stored["job_kind"], "standalone_segmentation")
+
+    def test_standalone_rejects_invalid_preprocessing_options(self):
+        response = self.client.post(
+            "/api/analysis/kml_roi_inference",
+            json={"new_tif_path": str(self.tif_path), "year": "2022", "prehandle": 3},
+        )
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("增强/降噪", self._json(response)["msg"])
         self.assertEqual(InferenceJob.query.count(), 0)
 
     def test_matched_project_creates_scoped_job_and_copies_input(self):

@@ -1,4 +1,5 @@
 import {request} from "@/api/request.js"
+import { waitForInferenceJob } from "@/api/inference.js";
 import {
     DEFAULT_CHUNK_SIZE_BYTES,
     planChunks,
@@ -32,10 +33,32 @@ export function imgUpload(data,funUrl){
         method:'POST',
         url:`/api/analysis/${funUrl}`,
         data,
-        // analysis 系列是同步长端点（semantic_segmentation 服务端 subprocess 推理，
-        // gunicorn 1800s 兜底）：不设客户端超时，UI 锁定由 loading 15s 逃生口解除
+        // analysis 系列是同步长端点（gunicorn 1800s 兜底）：不设客户端超时，UI 锁定由 loading 15s 逃生口解除
         timeout: 0,
     })
+}
+
+/**
+ * 地物分类（裁剪框裁出的图片等普通图片）：后端只创建任务，由推理 Worker 执行；
+ * 这里接着轮询到终态，失败/取消时抛出带原因的错误（silent=false：由调用方弹提示）。
+ */
+export async function runSegmentationJob(data){
+    const response = await request({
+        method:'POST',
+        url:'/api/analysis/semantic_segmentation',
+        data
+    })
+    const job = response?.data?.data?.job
+    if (!job?.id) {
+        throw Object.assign(new Error('分类任务创建后未返回任务编号'), { silent: false })
+    }
+    const finished = await waitForInferenceJob(job.id)
+    if (finished.status === 'failed' || finished.status === 'cancelled') {
+        const message = finished?.error?.message
+            || (finished.status === 'cancelled' ? '任务已取消' : '分类失败')
+        throw Object.assign(new Error(message), { silent: false })
+    }
+    return finished
 }
 
 export function prePhotoHandle(data){
@@ -53,6 +76,18 @@ export function kmlRoiInfer(data){
         method:'POST',
         url:'/api/analysis/kml_roi_inference',
         data
+    })
+}
+
+// 框选解译区域用的影像概览（2026-12-03）：四角经纬度 + 图片地址。path 是上传后的服务器路径（同 new_tif_path）。
+// 静默请求：失败原因由框选对话框自己展示；大影像渲染概览可能要几十秒
+export function getStandaloneOverview(tifPath){
+    return request({
+        method:'GET',
+        url:'/api/analysis/standalone_overview',
+        params: { path: tifPath },
+        silent: true,
+        timeout: 180000,
     })
 }
 

@@ -8,9 +8,9 @@
   />
   <div v-else class="app-shell" :class="{ 'with-sidebar': showSidebar }">
     <aside v-if="showSidebar" class="side-nav" :class="{ collapsed: navCollapsed }">
-      <div class="brand" title="矿山监测主控台">
+      <div class="brand" title="废弃矿山生态自然恢复过程管理系统V1.0">
         <svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true"><path d="M5 29 16 10l8 14 5-8 7 13M10 29h21M13 16l3 4 3-4" /></svg>
-        <div v-if="!navCollapsed" class="brand-copy">矿山监测<span>生态修复 · 项目工作台</span></div>
+        <div v-if="!navCollapsed" class="brand-copy">废弃矿山生态自然恢复<span>过程管理系统V1.0</span></div>
       </div>
       <nav class="nav-list" aria-label="主导航">
         <button type="button"
@@ -24,7 +24,6 @@
         >
           <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path :d="navIconPaths[item.key]" /></svg>
           <span v-if="!navCollapsed" class="nav-label">{{ item.label }}</span>
-          <svg v-if="!navCollapsed && item.key === 'geoview'" class="nav-icon external-hint" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5h10v10 M19 5 7 17" /></svg>
         </button>
       </nav>
       <div class="nav-tools">
@@ -82,7 +81,7 @@
         />
       </div>
       <EditingView v-if="currentView === 'editing'" @go-projects="navigateToView(navItems[0])" />
-      <ImageryView v-else-if="currentView === 'imagery'" @go-map="openMapView" />
+      <ImageryView v-else-if="currentView === 'imagery'" @go-map="openMapView" @go-interpretation="openInterpretationView" />
       <SearchView v-else-if="currentView === 'search'" @open-map="openMapView" />
       <SmartInterpretationView v-else-if="currentView === 'interpretation'" @go-map="openMapView" />
       <DataManagerView v-else-if="currentView === 'data'" />
@@ -114,7 +113,6 @@ import DataManagerView from './components/DataManagerView.vue';
 import ModulePlaceholder from './components/ModulePlaceholder.vue';
 import ProjectWorkspace from './components/ProjectWorkspace.vue';
 import { NAV_ITEMS, PRIMARY_NAV_ITEMS, TOOL_NAV_ITEMS, VIEW_HASH, buildMapHash, parseProjectIdFromHash, resolveViewFromHash } from './navigation/viewNavigation.js';
-import { buildGeoViewUrl } from './navigation/geoviewNavigation.js';
 
 // 占位机制备用：M5.4 起七大模块全部转正，此表清空；后续新增模块可复用
 const PLACEHOLDER_MILESTONES = {};
@@ -136,7 +134,6 @@ const lastProjectId = ref(null);
 const navIconPaths = {
   projects: 'M3 7h7l2-3h9v16H3z M3 9h18',
   map: 'M9 3 3 5v16l6-2 6 2 6-2V3l-6 2-6-2 M9 3v16 M15 5v16',
-  geoview: 'M12 3v3 M12 18v3 M3 12h3 M18 12h3 M8 8h8v8H8z',
   imagery: 'M4 4h16v16H4z M4 16l5-5 4 4 3-3 4 4 M8 8h.01',
   interpretation: 'M12 3v3 M12 18v3 M3 12h3 M18 12h3 M8 8h8v8H8z',
   editing: 'M14 5l5 5 M4 20l5-1L20 8l-4-4L5 15z',
@@ -150,9 +147,9 @@ const isPrimaryActive = (key) => {
   return currentView.value === key;
 };
 
-const openGeoView = () => {
-  const configuredUrl = import.meta.env.VITE_GEOVIEW_URL || 'http://localhost:3000/segmentation';
-  window.location.href = buildGeoViewUrl(configuredUrl, window.location, lastProjectId.value);
+// 影像管理页裁剪/切片后的「去解译」：进本系统的智能解译页（原来链到 GeoView 的旧上传流程）
+const openInterpretationView = () => {
+  navigateToView(navItems.find((item) => item.key === 'interpretation'));
 };
 
 const handlePrimaryNav = (item) => {
@@ -167,10 +164,6 @@ const handlePrimaryNav = (item) => {
       currentView.value = 'projects';
       syncHash('projects');
     }
-    return;
-  }
-  if (item.key === 'geoview') {
-    openGeoView();
     return;
   }
   navigateToView(item);
@@ -363,11 +356,18 @@ onUnmounted(() => {
 }
 
 .brand {
-  font-size: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 14px;
   font-weight: 700;
-  line-height: 1.4;
-  padding: 4px 8px 12px;
+  line-height: 1.45;
+  padding: 4px 4px 12px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.brand-copy {
+  word-break: break-all;
 }
 
 .nav-list { display: flex; flex-direction: column; gap: 4px; }
@@ -394,8 +394,6 @@ onUnmounted(() => {
 .nav-tools-toggle .nav-icon.rotated { transform: rotate(90deg); }
 
 .nav-tools-list { display: flex; flex-direction: column; gap: 2px; }
-
-.external-hint { width: 12px; height: 12px; opacity: 0.55; }
 
 .nav-list button,
 .nav-tools-list button {

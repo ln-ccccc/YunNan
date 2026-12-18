@@ -21,18 +21,18 @@ export const NAV_ITEMS = [
   { key: 'settings', label: '系统设置', hash: VIEW_HASH.settings, implemented: true },
 ];
 
-// 侧栏布局（2026-10-26 收敛）：主入口只保留三项，其余六模块收进"更多工具"折叠组。
-// 矿山地图与解译平台无静态 hash：前者动态 #/map/:id（无最近项目时回落项目工作台），
-// 后者是 GeoView 外链；两者由 App.vue 专属处理，不走 navigateToView。
+// 侧栏布局（2026-10-26 收敛）：主入口只保留三项，其余模块收进"更多工具"折叠组。
+// 矿山地图无静态 hash：动态 #/map/:id（无最近项目时回落项目工作台），由 App.vue 专属处理。
+// 2026-12-01：第三项由 GeoView 外链「解译平台」改为本系统的「智能解译」页——外链指向的是
+// GeoView 的旧上传流程（脱离项目上下文、满页技术术语），与项目工作台里的登记/解译是两套入口。
 export const PRIMARY_NAV_ITEMS = [
-  { key: 'projects', label: '项目工作台', implemented: true },
+  NAV_ITEMS.find((item) => item.key === 'projects'),
   { key: 'map', label: '矿山地图', implemented: true },
-  { key: 'geoview', label: '解译平台', implemented: true },
+  NAV_ITEMS.find((item) => item.key === 'interpretation'),
 ];
 
 export const TOOL_NAV_ITEMS = [
   'imagery',
-  'interpretation',
   'editing',
   'data',
   'search',

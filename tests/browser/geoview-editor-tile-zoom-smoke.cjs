@@ -60,6 +60,9 @@ async function main() {
           max_zoom: MAX_DECLARED_ZOOM,
         },
       };
+    } else if (request.method() === 'GET' && endpoint.endsWith('/classification-results/142/source-imagery')) {
+      // 默认定位会等当年原始影像的分辨率（2026-12-03）：夹具没有影像，按“不可用”应答，定位退回底图级别
+      data = { available: false, reason: '测试夹具无当年影像' };
     } else if (request.method() === 'GET' && endpoint.endsWith('/classification-results/142/revisions')) {
       data = { revisions: [{ revision_no: 0, source: 'auto', feature_count: 1, created_at: '2026-10-09T10:00:00Z' }] };
     } else { missing.push(endpoint); await route.fulfill({ status: 404, headers, json: { success: false, code: 1, msg: '未提供测试 fixture' } }); return; }

@@ -24,6 +24,7 @@
 
     <p v-if="error" class="error-text">{{ error }}</p>
 
+    <!-- 下载在项目操作进行中会被工作台直接忽略（不排队的保护），按钮同步置灰，避免点了没反应（2026-12-01 验收） -->
     <section class="sub-panel">
       <div class="section-title-row">
         <h3>导出记录</h3>
@@ -33,12 +34,13 @@
         <article v-for="item in exports" :key="item.id" class="table-row">
           <strong>{{ String(item.format || '').toUpperCase() || '导出成果' }}</strong>
           <span>{{ formatRecordStatus(item.status) }}</span>
-          <span>{{ item.artifact_name || '制品处理中' }}</span>
+          <span>{{ item.download_name || item.artifact_name || '制品处理中' }}</span>
           <small>{{ formatTimestamp(item.create_time) }}</small>
           <button
             v-if="item.status === 'completed'"
             class="link-btn"
             type="button"
+            :disabled="busy"
             @click="$emit('download-export', item)"
           >下载</button>
         </article>
@@ -60,6 +62,7 @@
             <button
               class="link-btn"
               type="button"
+              :disabled="busy"
               @click="$emit('download-snapshot', item)"
             >下载清单</button>
             <button
@@ -69,6 +72,8 @@
               @click="$emit('restore-snapshot', item.id)"
             >恢复配置</button>
           </span>
+          <!-- 这份快照里有什么：指数数据带没带，在这里就看得见（2026-12-02） -->
+          <p class="snapshot-content">{{ formatSnapshotContent(item.content) }}</p>
         </article>
         <p v-if="!snapshots.length" class="empty-block">暂无项目配置快照</p>
       </div>
@@ -78,6 +83,7 @@
 
 <script setup>
 import { formatDateTime } from '../../utils/formatDate.js';
+import { snapshotContentText } from '../../projectWorkspace/snapshotContent.js';
 defineProps({
   exports: {
     type: Array,
@@ -106,6 +112,8 @@ defineProps({
 });
 
 defineEmits(['create-export', 'create-snapshot', 'restore-snapshot', 'download-export', 'download-snapshot']);
+
+const formatSnapshotContent = snapshotContentText;
 
 const exportFormats = ['geojson', 'csv', 'shp', 'xlsx', 'dxf'];
 
@@ -179,6 +187,13 @@ function formatTimestamp(value) {
 
 .snapshot-row {
   grid-template-columns: minmax(140px, 1fr) auto minmax(150px, 1fr) auto;
+}
+
+.snapshot-content {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 button {

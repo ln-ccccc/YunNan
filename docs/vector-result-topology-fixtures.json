@@ -1,0 +1,39 @@
+{
+  "success": {
+    "description": "基准和候选几何有效，异类新增重叠有稳定编号",
+    "expected_http": 200,
+    "expected_complete": true,
+    "expected_overlap_status": "new",
+    "expected_new_feature_ids": ["client-new"],
+    "expected_inside_historical_overlap": false
+  },
+  "relabelled": {
+    "description": "拆分后历史重叠以新编号重新出现：状态仍是 new、保存前仍需确认，但落在已有重叠范围内，没有新增重叠范围",
+    "expected_http": 200,
+    "expected_complete": true,
+    "expected_new_rows": 2,
+    "expected_inside_historical_overlap": true,
+    "expected_overlap_gained_area_m2": 0
+  },
+  "empty": {
+    "description": "基准及候选均为空，覆盖增减为零",
+    "expected_http": 200,
+    "expected_complete": true,
+    "expected_overlap_count": 0
+  },
+  "invalid": {
+    "description": "基准修订号为负数，参数被拒绝",
+    "expected_http": 422,
+    "expected_field": "base_revision_no"
+  },
+  "failure": {
+    "description": "几何检查超出预算，不能作为无异常结果或进行受检保存",
+    "expected_http": 422,
+    "expected_code": "TOPOLOGY_CHECK_INCOMPLETE"
+  },
+  "stale_confirmation": {
+    "description": "提交内容与已确认的快照摘要不一致",
+    "expected_http": 422,
+    "expected_code": "TOPOLOGY_CONFIRMATION_STALE"
+  }
+}

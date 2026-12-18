@@ -5,7 +5,9 @@
 """
 
 import json
+import re
 from pathlib import Path
+from urllib.parse import unquote
 
 from applications.models.project import ProjectBackupRecord, ProjectExportRecord
 from applications.extensions import db
@@ -48,10 +50,20 @@ class TestProjectDataDownloads(TestProjectAPI):
         )
         self.assertEqual(response.status_code, 200)
         self.assertTrue(len(response.data) > 0)
-        artifact_name = Path(record.file_path).name
-        self.assertIn(
-            f"attachment; filename={artifact_name}",
-            response.headers.get("Content-Disposition", ""),
+        # 下载名 = 项目名_成果格式_时间.扩展名；落盘文件名（artifact.xlsx）只留在存储里
+        disposition = response.headers.get("Content-Disposition", "")
+        encoded = re.search(r"filename\*=UTF-8''([^;]+)", disposition)
+        download_name = unquote(encoded.group(1)) if encoded else re.search(r'filename="?([^";]+)', disposition).group(1)
+        self.assertRegex(
+            download_name, r"^导出下载回环项目_台账_\d{8}-\d{4}\.xlsx$", disposition
+        )
+        self.assertNotIn("artifact", download_name)
+        # 导出记录列表给前端同一个下载名（工作台按它保存文件，不再用落盘名 artifact.xlsx）
+        listed = self._json(self.client.get(f"/api/projects/{project_id}/exports"))["data"]["items"]
+        self.assertEqual(next(item for item in listed if item["id"] == record.id)["download_name"], download_name)
+        detail = self._json(self.client.get(f"/api/projects/{project_id}"))["data"]
+        self.assertEqual(
+            next(item for item in detail["exports"] if item["id"] == record.id)["download_name"], download_name
         )
 
     def test_export_artifact_download_rejects_unknown_record(self):

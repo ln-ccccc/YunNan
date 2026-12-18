@@ -15,11 +15,11 @@
                 {{ mineData.status_raw || '未知' }}
               </span>
             </div>
-            <div class="info-item"><span class="label">坐标:</span> <span class="val">{{ (mineData.center_lat||0).toFixed(4) }}, {{ (mineData.center_lng||0).toFixed(4) }}</span></div>
+            <div class="info-item"><span class="label">坐标:</span> <span class="val">{{ formatFixedOrDash(mineData.center_lat, 4) }}, {{ formatFixedOrDash(mineData.center_lng, 4) }}</span></div>
           </div>
 
           <div class="source-badge" v-if="selectedTab === 'Change Matrix' || selectedTab === 'Classification'">
-            Source: {{ getMatrixSourceText() }}
+            数据来源：{{ getMatrixSourceText() }}
           </div>
 
           <div class="tabs">
@@ -31,7 +31,19 @@
             </button>
           </div>
 
-          <template v-if="selectedTab === 'Change Matrix'">
+          <div v-if="loading" class="no-data">数据加载中…</div>
+
+          <template v-else-if="selectedTab === 'Change Matrix'">
+            <p v-if="matrixState.note" class="matrix-state-note" :data-state="matrixState.state">{{ matrixState.note }}</p>
+            <div v-if="matrixCoverage" class="matrix-coverage" :data-warn="matrixCoverage.warn ? 'true' : 'false'">
+              <p class="matrix-coverage-note">{{ matrixCoverage.note }}</p>
+              <dl v-if="matrixCoverage.lines.length" class="matrix-coverage-grid">
+                <template v-for="line in matrixCoverage.lines" :key="line.label">
+                  <dt>{{ line.label }}</dt>
+                  <dd>{{ line.value }}</dd>
+                </template>
+              </dl>
+            </div>
             <div v-if="changeMatrixData && changeMatrixData.has_change_matrix" class="matrix-container">
               <table class="confusion-matrix">
                 <thead>
@@ -44,12 +56,17 @@
                   </tr>
                 </thead>
                 <tbody>
-                  <tr v-for="row in changeMatrixData.matrix" :key="row.label">
+                  <tr v-for="(row, rowIndex) in changeMatrixData.matrix" :key="row.label">
                     <td class="row-label">{{ formatLabel(row.label) }}</td>
-                    <td v-for="(val, idx) in row.values" :key="idx"
-                        :style="{ backgroundColor: getHeatmapColor(val) }"
-                        class="matrix-cell">
-                      {{ val.toFixed(1) }}%
+                    <template v-if="matrixRowHasSamples(changeMatrixData, rowIndex)">
+                      <td v-for="(val, idx) in row.values" :key="idx"
+                          :style="{ backgroundColor: getHeatmapColor(val) }"
+                          class="matrix-cell">
+                        {{ formatFixedOrDash(val, 1) }}{{ isMissingNumber(val) ? '' : '%' }}
+                      </td>
+                    </template>
+                    <td v-else :colspan="row.values.length" class="matrix-cell matrix-no-sample">
+                      共同有效区内无该类样本
                     </td>
                   </tr>
                 </tbody>
@@ -69,21 +86,36 @@
                 <div v-for="row in traceabilityYears" :key="row.key" class="trace-year-card">
                   <div class="trace-year-head">
                     <strong>{{ row.year ?? '未知年份' }}</strong>
-                    <span class="trace-meta">图斑 {{ row.featureCount }} 个 · {{ row.vectorStatus === 'ready' ? '矢量就绪' : (row.vectorStatus || '状态未知') }} · 修订 {{ row.revisionCount }} 次</span>
+                    <span class="trace-meta">图斑 {{ row.featureCount }} 个 · {{ row.vectorStatusText }}<template v-if="row.revisionCount"> · 修订 {{ row.revisionCount }} 次</template></span>
                   </div>
+                  <div v-if="row.coverage" class="trace-coverage" :data-warn="row.coverage.warn ? 'true' : 'false'" title="这一年图斑覆盖的矿区范围占比；只说明解译范围，不代表解译准确率">{{ row.coverage.text }}</div>
                   <div class="trace-images">
                     <div class="trace-img-box">
-                      <img v-if="row.resultImage" :src="row.resultImage" class="trace-img" :alt="`${row.year} 成果`" />
+                      <img
+                        v-if="row.resultImage && !imageFailed(row.resultImage)"
+                        :src="row.resultImage"
+                        class="trace-img"
+                        :alt="`${row.year} 成果`"
+                        @error="markImageFailed(row.resultImage)"
+                      >
+                      <span v-else-if="row.resultImage" class="img-missing">成果图片缺失</span>
                       <span class="trace-img-label">解译成果</span>
                     </div>
                     <div class="trace-img-box">
-                      <img v-if="row.sourceImage" :src="row.sourceImage" class="trace-img" :alt="`${row.year} 原图`" />
+                      <img
+                        v-if="row.sourceImage && !imageFailed(row.sourceImage)"
+                        :src="row.sourceImage"
+                        class="trace-img"
+                        :alt="`${row.year} 原图`"
+                        @error="markImageFailed(row.sourceImage)"
+                      >
+                      <span v-else-if="row.sourceImage" class="img-missing">原始影像缺失</span>
                       <span class="trace-img-label">原始影像</span>
                     </div>
                   </div>
                   <div v-if="row.classRatio" class="trace-ratio">
                     <span v-for="(val, name) in row.classRatio" :key="name" class="trace-ratio-chip" :class="{ zero: val < 0.5 }">
-                      {{ formatRatioClass(name) }} {{ val.toFixed(1) }}%
+                      {{ formatRatioClass(name) }} {{ formatFixedOrDash(val, 1) }}{{ isMissingNumber(val) ? '' : '%' }}
                     </span>
                   </div>
                   <div v-if="row.revisions.length" class="trace-revisions">
@@ -94,7 +126,7 @@
                 </div>
               </div>
               <div v-if="ratioSeriesRows.length" class="ratio-series">
-                <div class="ratio-series-title">历年地类占比（%）</div>
+                <div class="ratio-series-title">历年地类占比（占当年解译范围，%）</div>
                 <table class="ratio-table">
                   <thead>
                     <tr>
@@ -103,9 +135,13 @@
                     </tr>
                   </thead>
                   <tbody>
+                    <tr v-if="ratioCoverageRow" class="ratio-coverage-row">
+                      <td class="row-label" title="这一年图斑覆盖的矿区范围占比；只说明解译范围，不代表解译准确率">{{ ratioCoverageRow.label }}</td>
+                      <td v-for="(cell, i) in ratioCoverageRow.cells" :key="i" class="coverage-cell" :data-warn="ratioCoverageRow.warns[i] ? 'true' : 'false'">{{ cell }}</td>
+                    </tr>
                     <tr v-for="row in ratioSeriesRows" :key="row.name">
                       <td class="row-label">{{ row.label }}</td>
-                      <td v-for="(val, i) in row.values" :key="i">{{ val.toFixed(1) }}</td>
+                      <td v-for="(val, i) in row.values" :key="i">{{ formatFixedOrDash(val, 1) }}</td>
                     </tr>
                   </tbody>
                 </table>
@@ -115,7 +151,14 @@
               <div v-for="item in classificationItems" :key="item.key" class="class-image-box">
                 <div class="class-title">{{ item.title }}（{{ item.year ?? '未知年份' }}）</div>
                 <div class="class-image-wrapper">
-                  <img :src="item.url" :alt="`${item.key} classification`" class="class-image" />
+                  <img
+                    v-if="item.url && !imageFailed(item.url)"
+                    :src="item.url"
+                    :alt="`${item.key} classification`"
+                    class="class-image"
+                    @error="markImageFailed(item.url)"
+                  >
+                  <span v-else class="img-missing">成果图片缺失</span>
                   <div class="class-year-label">{{ item.year ?? '未知' }}</div>
                 </div>
               </div>
@@ -169,13 +212,20 @@
           </template>
 
           <template v-else>
-            <div v-if="currentIndexData && currentIndexData.available === false" class="no-data">
-              {{ currentIndexData.message || `${selectedTab} 指数源文件缺失` }}
+            <!-- 指数页签（2026-12-02）：说清有没有真实数据、数据从哪来、统计周期是什么；
+                 历史导入（多为一期两年的均值）与系统计算（单年）分两条线画，不混成一条 -->
+            <div v-if="currentIndexData && currentIndexData.available === false" class="no-data index-no-data">
+              <p>{{ indexNoDataText(currentIndexData, selectedTab) }}</p>
+              <p class="index-definition">{{ describeIndexDefinition(currentIndexData, selectedTab) }}</p>
             </div>
-            <div v-else-if="!currentIndexData || !(currentIndexData.data || []).length" class="no-data">
-              暂无 {{ selectedTab }} 历史指标数据
+            <div v-else-if="!currentIndexData" class="no-data index-no-data">
+              <p>{{ indexNoDataText(null, selectedTab) }}</p>
             </div>
             <template v-else>
+              <div class="source-badge index-source">
+                数据来源：<b>{{ indexOriginLabel(currentIndexData) }}</b>
+                <span v-if="indexSourceText"> · {{ indexSourceText }}</span>
+              </div>
               <div class="trend-stats">
                 <div class="stat-box">
                   <span class="label">均值</span>
@@ -188,12 +238,16 @@
                   </span>
                 </div>
                 <div class="stat-box">
-                  <span class="label">MK检验</span>
-                  <span class="val">{{ currentIndexData?.mk_trend }}</span>
+                  <span class="label">趋势方向</span>
+                  <span class="val">{{ trendDirectionLabel(currentIndexData?.mk_trend) }}</span>
                 </div>
               </div>
 
               <div class="chart-container" ref="trendChartRef"></div>
+              <p class="index-definition">{{ describeIndexDefinition(currentIndexData, selectedTab) }}</p>
+              <p v-if="indexSharedPeriods" class="index-definition">
+                同一周期既有历史导入值又有系统计算值：图上两条线都画，均值与趋势采用系统计算值。
+              </p>
             </template>
           </template>
         </div>
@@ -206,14 +260,28 @@
 import { computed, defineProps, defineEmits, ref, watch, nextTick, onUnmounted } from 'vue';
 import * as echarts from 'echarts';
 import { formatAreaKm2 } from '../utils/areaDisplay.js';
+import { formatFixedOrDash, toFiniteOrNull } from '../utils/displayHelpers.js';
+import {
+  buildIndexChart,
+  describeIndexDefinition,
+  hasSharedPeriods,
+  indexNoDataText,
+  indexOriginLabel,
+  indexSourceDetail,
+} from './indexDisplay.js';
 import {
   buildClassificationItems,
+  buildMatrixCoverage,
   buildMatrixYearLabels,
+  buildRatioCoverageRow,
+  matrixRowHasSamples,
   buildOriginalImageryItems,
   buildRatioSeriesRows,
   buildTraceabilityYears,
+  changeMatrixStateNote,
   formatRatioClass,
 } from './mineDetailPresentation.js';
+import { formatMatrixClassLabel } from '../utils/landClassLabels.js';
 
 // 切换项目重建组件时释放 echarts 实例（与 RightSidebar 的清理模式对齐）
 onUnmounted(() => {
@@ -223,6 +291,7 @@ onUnmounted(() => {
 
 const props = defineProps({
   visible: Boolean,
+  loading: Boolean,
   mineData: Object,
   indicesData: Object,
   changeMatrixData: Object,
@@ -242,13 +311,22 @@ const hdPreviewLoading = ref(false);
 // 时在途旧响应回来会把上一矿山的影像写进当前弹层——请求序号使旧响应失效
 let hdPreviewRequestId = 0;
 
-// 矿山切换/弹层关闭：清空预览并作废在途请求
+// 成果图片取不回来（历史数据的汇总文件还在、图片已被清理）时不显示浏览器的破图图标，改为文字说明
+const failedImages = ref(new Set());
+const markImageFailed = (url) => {
+  if (!url) return;
+  failedImages.value = new Set(failedImages.value).add(url);
+};
+const imageFailed = (url) => failedImages.value.has(url);
+
+// 矿山切换/弹层关闭：清空预览、忘掉上次加载失败的图片（下次打开重新试），并作废在途请求
 watch(
   () => [props.visible, props.mineData],
   () => {
     hdPreviewRequestId += 1;
     previewSrc.value = null;
     hdPreviewLoading.value = false;
+    failedImages.value = new Set();
   },
 );
 
@@ -279,25 +357,33 @@ async function openHdPreview(item) {
 const trendChartRef = ref(null);
 let trendChartInst = null;
 const currentIndexData = computed(() => props.indicesData?.[props.selectedTab?.toLowerCase()] || null);
+// 后端 mk_trend 为线性斜率符号（并非 Mann-Kendall 显著性检验），按方向显示中文
+const TREND_DIRECTION_LABELS = {
+  upward: '上升',
+  downward: '下降',
+  stable: '平稳',
+  insufficient_data: '样本不足（仅一期）',
+  no_data: '暂无数据',
+};
+const trendDirectionLabel = (value) => TREND_DIRECTION_LABELS[value] || value || '暂无数据';
+// 指数条目的来源说明（历史导入 / 系统计算 / 两者）与"同周期两种来源都有"的提示，逻辑在 indexDisplay.js
+const indexSourceText = computed(() => indexSourceDetail(currentIndexData.value));
+const indexSharedPeriods = computed(() => hasSharedPeriods(currentIndexData.value));
 const classificationItems = computed(() => buildClassificationItems(props.changeMatrixData));
 const matrixYearLabels = computed(() => buildMatrixYearLabels(props.changeMatrixData));
 const originalImageryItems = computed(() => buildOriginalImageryItems(props.originalImageryData));
-const traceabilityYears = computed(() => buildTraceabilityYears(props.traceabilityData));
+// 提醒阈值随变化矩阵数据一起下发（同一份配置）；各年的解译范围按它标出盖不住矿区的年份
+const coverageWarnRatio = computed(() => props.changeMatrixData?.coverage_warn_ratio);
+const traceabilityYears = computed(() => buildTraceabilityYears(props.traceabilityData, coverageWarnRatio.value));
 const ratioSeriesRows = computed(() => buildRatioSeriesRows(props.traceabilityData));
+const ratioCoverageRow = computed(() => buildRatioCoverageRow(props.traceabilityData, coverageWarnRatio.value));
+// 变化矩阵相对当前有效成果的状态（2026-11-24）：重算中 / 有一期为空 / 无法计算时给出说明，
+// 不再"文件里是什么就显示什么"
+const matrixState = computed(() => changeMatrixStateNote(props.traceabilityData, props.changeMatrixData));
+const matrixCoverage = computed(() => buildMatrixCoverage(props.changeMatrixData));
 
-const formatLabel = (label) => {
-  if (!label) return '';
-  const nameMap = {
-    grassland: '草地',
-    forest: '林地',
-    building: '建筑',
-    road: '道路',
-    bareground: '裸地',
-    water: '水体'
-  };
-  const key = label.replace(/^T[12]_/, '').toLowerCase();
-  return nameMap[key] || key;
-};
+// 变化矩阵表头 T1_grassland / T2_forest → 草地 / 林地
+const formatLabel = (label) => formatMatrixClassLabel(label);
 
 const getMatrixSourceText = () => {
   const data = props.changeMatrixData || {};
@@ -310,8 +396,10 @@ const getMatrixSourceText = () => {
   return '无数据';
 };
 
+const isMissingNumber = (val) => toFiniteOrNull(val) === null;
+
 const getHeatmapColor = (val) => {
-  const opacity = Math.min(val / 100, 1);
+  const opacity = Math.min((toFiniteOrNull(val) ?? 0) / 100, 1);
   return `rgba(78, 205, 196, ${opacity * 0.8})`;
 };
 
@@ -328,37 +416,45 @@ const renderTrendChart = () => {
   trendChartInst = echarts.init(trendChartRef.value);
 
   const key = props.selectedTab.toLowerCase();
-  const data = dataset?.data || [];
-
-  const years = data.map(d => d.year);
-  const values = data.map(d => d.value);
-
-  const colorMap = { ndvi: '#246c59', ndbi: '#96611b', ndwi: '#286b9a', ndsi: '#a34e3e' };
-  const color = colorMap[key] || '#246c59';
+  const chart = buildIndexChart(dataset, key);
+  const single = chart.series.length === 1;
 
   trendChartInst.setOption({
     backgroundColor: 'transparent',
     animation: !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
     animationDuration: 240,
     animationDurationUpdate: 180,
-    tooltip: { trigger: 'axis', confine: true, backgroundColor: '#fcfdfd', borderColor: '#dbe5e2', textStyle: { color: '#16383c' } },
-    grid: { top: 30, bottom: 20, left: 40, right: 20 },
-    xAxis: { type: 'category', data: years, axisLabel: { color: '#61767b' }, axisLine: { lineStyle: { color: '#cadbd5' } } },
-    yAxis: { type: 'value', axisLabel: { color: '#61767b' }, splitLine: { lineStyle: { color: '#e3ece7' } }, axisLine: { lineStyle: { color: '#cadbd5' } } },
-    series: [{
-      data: values,
-      type: 'line',
-      smooth: true,
-      lineStyle: { color: color, width: 3 },
-      itemStyle: { color: color },
-      areaStyle: {
-        color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [{ offset: 0, color: color + '80' }, { offset: 1, color: color + '00' }])
-      }
-    }]
+    legend: single ? { show: false } : { bottom: 0, itemWidth: 18, textStyle: { color: '#425c5f', fontSize: 12 } },
+    tooltip: {
+      trigger: 'axis', confine: true, backgroundColor: '#fcfdfd', borderColor: '#dbe5e2', textStyle: { color: '#16383c' },
+      // 横轴是统计周期（"2017–2018" 这样的两年均值，或单个年份）
+      formatter: (params) => {
+        const lines = [params?.[0]?.axisValue || ''];
+        for (const item of params || []) {
+          if (item.value === null || item.value === undefined || Number.isNaN(item.value)) continue;
+          lines.push(`${item.marker}${item.seriesName}：${Number(item.value).toFixed(3)}`);
+        }
+        return lines.join('<br>');
+      },
+    },
+    grid: { top: 30, bottom: chart.series.length > 1 ? 44 : 20, left: 40, right: 20 },
+    xAxis: {
+      type: 'category', data: chart.labels, boundaryGap: true,
+      axisLabel: { color: '#61767b' }, axisLine: { lineStyle: { color: '#cadbd5' } },
+    },
+    yAxis: { type: 'value', scale: true, axisLabel: { color: '#61767b' }, splitLine: { lineStyle: { color: '#e3ece9' } }, axisLine: { lineStyle: { color: '#cadbd5' } } },
+    series: chart.series.map((item) => ({
+      ...item,
+      connectNulls: false,
+      symbolSize: 8,
+      areaStyle: single ? {
+        color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [{ offset: 0, color: item.lineStyle.color + '60' }, { offset: 1, color: item.lineStyle.color + '00' }])
+      } : undefined,
+    })),
   });
 };
 
-watch(() => [props.visible, props.selectedTab, props.indicesData], () => {
+watch(() => [props.visible, props.loading, props.selectedTab, props.indicesData], () => {
   if (props.visible) {
     nextTick(() => renderTrendChart());
   }
@@ -405,6 +501,42 @@ watch(() => [props.visible, props.selectedTab, props.indicesData], () => {
   font-size: 12px;
 }
 
+.matrix-state-note {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border: 1px solid rgba(229, 162, 74, 0.4);
+  border-radius: 8px;
+  background: rgba(229, 162, 74, 0.12);
+  color: #e5a24a;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.matrix-coverage {
+  margin: 0 0 10px;
+  padding: 8px 12px;
+  border: 1px solid rgba(120, 170, 230, 0.35);
+  border-radius: 8px;
+  background: rgba(120, 170, 230, 0.08);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.matrix-coverage[data-warn="true"] {
+  border-color: rgba(229, 162, 74, 0.5);
+  background: rgba(229, 162, 74, 0.12);
+}
+.matrix-coverage-note { margin: 0 0 6px; }
+.matrix-coverage[data-warn="true"] .matrix-coverage-note { color: #e5a24a; }
+.matrix-coverage-grid {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 12px;
+  margin: 0;
+}
+.matrix-coverage-grid dt { opacity: 0.75; }
+.matrix-coverage-grid dd { margin: 0; overflow-wrap: anywhere; }
+.matrix-no-sample { opacity: 0.6; font-style: italic; text-align: center; }
+
 .tabs { display: flex; gap: 10px; margin-bottom: 15px; }
 .tabs button {
   flex: 1;
@@ -416,6 +548,11 @@ watch(() => [props.visible, props.selectedTab, props.indicesData], () => {
 }
 .tabs button.active { background: #4ecdc4; color: #000; border-color: #4ecdc4; }
 
+.index-no-data p { margin: 0 0 8px; }
+.index-no-data p:first-child { color: #425c5f; }
+.index-definition { margin: 8px 0 0; font-size: 12px; line-height: 1.6; color: #7ba39a; }
+.index-source { display: block; line-height: 1.6; }
+.index-source b { color: #264b45; }
 .trend-stats { display: flex; justify-content: space-around; margin-bottom: 15px; background: rgba(0,0,0,0.2); padding: 10px; border-radius: 6px; }
 .stat-box { display: flex; flex-direction: column; align-items: center; }
 .stat-box .val { font-size: 16px; margin-top: 5px; }
@@ -560,6 +697,18 @@ watch(() => [props.visible, props.selectedTab, props.indicesData], () => {
   object-fit: cover;
 }
 
+.img-missing {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 96px;
+  border-radius: 6px;
+  background: #eef3f1;
+  color: #7d968f;
+  font-size: 12px;
+}
+
 .class-year-label {
   position: absolute;
   left: 10px;
@@ -590,6 +739,17 @@ watch(() => [props.visible, props.selectedTab, props.indicesData], () => {
 .trace-year-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px; }
 .trace-meta { font-size: 12px; color: #8da3b6; }
 
+/* 这一年图斑盖住矿区的比例；盖不住时提醒——地类占比只描述盖住的那一部分 */
+.trace-coverage {
+  margin: -2px 0 8px;
+  font-size: 12px;
+  color: #8da3b6;
+}
+.trace-coverage[data-warn="true"] {
+  color: #e5a24a;
+  font-weight: 600;
+}
+
 .trace-images { display: flex; gap: 10px; }
 .trace-img-box { flex: 1; min-width: 0; position: relative; }
 .trace-img { width: 100%; border-radius: 6px; display: block; }
@@ -613,7 +773,9 @@ watch(() => [props.visible, props.selectedTab, props.indicesData], () => {
 .ratio-series-title { font-size: 13px; color: #4ecdc4; margin-bottom: 6px; }
 .ratio-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .ratio-table th, .ratio-table td { border: 1px solid rgba(255, 255, 255, 0.06); padding: 4px 8px; text-align: center; color: #cfe3de; }
-.ratio-table .row-label { color: #8da3b6; text-align: left; }
+.ratio-table .row-label { color: #8da3b6; text-align: left; white-space: nowrap; }
+.ratio-table .ratio-coverage-row td { background: rgba(255, 255, 255, 0.04); }
+.ratio-table .coverage-cell[data-warn="true"] { color: #e5a24a; font-weight: 600; }
 
 .original-imagery-container {
   margin-top: 10px;

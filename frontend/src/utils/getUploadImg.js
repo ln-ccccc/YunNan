@@ -16,6 +16,8 @@ import {
   buildInterpretationHistoryCards,
   groupUploadSourcesByTiff
 } from "@/utils/interpretationContext.mjs";
+import { buildStandaloneResultCards, standaloneOutcomeMessage, summarizeStandaloneJobs } from "@/utils/standaloneInference.mjs";
+import { DEFAULT_TILE_OVERLAP } from "@/utils/roiGeometry.mjs";
 import { checkUploadLimits, isDisconnectError } from "@/utils/uploadGuards.mjs";
 
 function getUploadImg(type) {
@@ -200,8 +202,20 @@ function upload(type, funUrl) {
       }
       (async () => {
         const jobs = [];
+        const standaloneJobs = [];
         const standaloneSources = [];
         const total = rawTiffPaths.length;
+        // 框选解译区域（页面勾选了"只解译框选的区域"，且只有一张影像）：上传完成后弹出地图，用户拖出范围再建任务。
+        // 页面方法 pickRoi 的返回：false = 取消（不建任务）；null = 影像预览不出来，退回整幅；数组 = 所框的经纬度范围
+        let roiBbox = null;
+        if (this.roiMode && rawTiffPaths.length === 1 && typeof this.pickRoi === 'function') {
+          const picked = await this.pickRoi(rawTiffPaths[0]);
+          if (picked === false) {
+            this.$message.info('已取消框选，未创建解译任务');
+            return;
+          }
+          roiBbox = Array.isArray(picked) ? picked : null;
+        }
         // 推理进度通知：常驻展示第几张/任务号；取消走后端 cancel 端点
         // （置 cancel_requested 标记，worker 在切片间检查并终止落 cancelled 终态），
         // 轮询观察到 cancelled 即收尾，不再提交后续影像
@@ -231,7 +245,7 @@ function upload(type, funUrl) {
           },
         };
         const inferNotification = persistentNotification({
-          title: 'KML ROI 推理中',
+          title: '地物分类推理中',
           message: h(inferBody),
           duration: 0,
           showClose: false,
@@ -240,15 +254,25 @@ function upload(type, funUrl) {
           for (let index = 0; index < rawTiffPaths.length; index++) {
             const tifPath = rawTiffPaths[index];
             inferProgress.value = `第 ${index + 1}/${total} 张推理中`;
+            const uploaded = uploadItems.find((item) => item.raw_tiff_path === tifPath);
             const response = await kmlRoiInfer({
               old_tif_path: tifPath,
               new_tif_path: tifPath,
               year: roiYear,
               device: 'auto',
-              ...(this.projectId ? { project_id: this.projectId } : {})
+              // 没匹配到矿山时做独立分类：沿用页面上勾选的增强/降噪，原始文件名带进历史记录
+              prehandle: Number(this.uploadSrc.prehandle) || 0,
+              denoise: Number(this.uploadSrc.denoise) || 0,
+              display_names: [uploaded?.filename || ''],
+              ...(this.projectId ? { project_id: this.projectId } : {}),
+              // 独立分类：切片重叠率（默认 50%，与后端一致）与框选的自定义区域；匹配到矿山时后端忽略区域并给出提示
+              tile_overlap: this.tileOverlap ?? DEFAULT_TILE_OVERLAP,
+              ...(roiBbox ? { roi_bbox: roiBbox } : {})
             });
             const routed = response?.data?.data || {};
-            if (routed.mode === 'standalone') {
+            const isStandalone = routed.mode === 'standalone';
+            if (isStandalone && !routed.job?.id) {
+              // 只有很旧的后端才在独立模式下不建任务，那时才退回同步接口；当前后端一律返回任务
               standaloneSources.push(...(sourcesByTiff.get(tifPath) || []));
               continue;
             }
@@ -260,7 +284,7 @@ function upload(type, funUrl) {
             cancelRequested = false;
             inferProgress.value = `第 ${index + 1}/${total} 张推理中（任务 ${createdJob.id}）`;
             const job = await waitForInferenceJob(createdJob.id);
-            jobs.push(job);
+            (isStandalone ? standaloneJobs : jobs).push(job);
             // 用户取消或后端判死后不再提交后续影像，已完成部分照常展示
             if (job.status === 'cancelled') break;
           }
@@ -311,29 +335,43 @@ function upload(type, funUrl) {
         flashCards.forEach((item, idx) => {
           item.id = cardsTotal - idx;
         });
-        const wasCancelled = jobs.some((job) => job.status === 'cancelled');
-        if (flashCards.length > 0) {
-          this.imgArr = flashCards;
-          if (failedCount > 0) {
-            this.$message.warning(`Flash 部分成功：${flashCards.length} 条结果，${failedCount} 个切片失败`);
-          } else if (fallbackReasons.size > 0) {
-            this.$message.warning(`Flash 推理完成，GPU 不可用时已回退 CPU：${Array.from(fallbackReasons).join(', ')}`);
-          } else {
-            this.$message.success(`已同步到当前项目 ${syncedFids.size} 个矿山`);
+        // 独立分类（没匹配到矿山的影像）：结果来自任务返回，与项目推理结果一起排在最前面
+        const standaloneSummary = summarizeStandaloneJobs(standaloneJobs);
+        const standaloneCards = standaloneJobs.flatMap((job) => buildStandaloneResultCards(job, global.BASEURL));
+        const standaloneMessage = standaloneOutcomeMessage(standaloneSummary);
+        const standaloneHasProblem = standaloneSummary.partial > 0
+          || standaloneSummary.failed > 0 || standaloneSummary.cancelled > 0;
+        const wasCancelled = jobs.some((job) => job.status === 'cancelled')
+          || standaloneJobs.some((job) => job.status === 'cancelled');
+        const allCards = [...standaloneCards, ...flashCards];
+        if (allCards.length > 0) {
+          this.imgArr = allCards;
+          if (flashCards.length > 0) {
+            if (failedCount > 0) {
+              this.$message.warning(`项目推理部分成功：${flashCards.length} 条结果，${failedCount} 个切片失败`);
+            } else if (fallbackReasons.size > 0) {
+              this.$message.warning(`项目推理完成，GPU 不可用时已回退 CPU：${Array.from(fallbackReasons).join(', ')}`);
+            } else {
+              this.$message.success(`项目推理完成，已同步到当前项目 ${syncedFids.size} 个矿山`);
+            }
           }
-          if (wasCancelled) {
+          if (standaloneMessage) {
+            this.$message[standaloneHasProblem ? 'warning' : 'success'](standaloneMessage);
+          }
+          if (wasCancelled && flashCards.length === 0 && !standaloneMessage) {
             this.$message.info('已取消推理，已完成部分保留在历史记录');
           }
-        } else if (wasCancelled) {
-          // standalone 影像走的是同步通道，取消只作用于后续 job 任务，已算完的结果不因取消而作废
+        } else if (wasCancelled && !(standaloneJobs.length > 0 && standaloneSummary.failed > 0)) {
           this.$message.info(standaloneHandled
             ? '已取消推理，未匹配项目的影像结果已保留在历史记录'
             : '已取消推理，未生成结果');
         } else if (standaloneHandled) {
           this.$message.success("未匹配当前项目矿山，结果仅在解译平台展示");
+        } else if (standaloneJobs.length > 0 && jobs.length === 0) {
+          this.$message.error(standaloneMessage);
         } else {
           const detail = errorMessages[0] ? `：${errorMessages[0].slice(0, 120)}` : "";
-          this.$message.error(`Flash 推理失败，未生成任何结果${detail}`);
+          this.$message.error(`项目推理失败，未生成任何结果${detail}`);
         }
         this.fileList = [];
         this.getMore();
@@ -345,7 +383,7 @@ function upload(type, funUrl) {
         }
         // 非 silent 请求（kmlRoiInfer/imgUpload）拦截器已弹 toast，这里不重复
         if (err?.silent !== false) {
-          const msg = err?.response?.data?.msg || err?.message || "Flash 推理失败";
+          const msg = err?.response?.data?.msg || err?.message || "推理失败";
           this.$message.error(msg);
         }
       });

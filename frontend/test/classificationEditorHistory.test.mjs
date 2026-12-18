@@ -81,6 +81,34 @@ test('undo/redo are symmetric and restore both directions', () => {
   assert.equal(history.isDirty('A'), false);
 });
 
+test('undoing simplify is clean when Draw restores the same features in a different order', () => {
+  const feature = (label, classCode = 1, dx = 0) => ({
+    id: label,
+    type: 'Feature',
+    properties: { feature_id: label, class_code: classCode },
+    geometry: {
+      type: 'Polygon',
+      coordinates: [[[dx, 0], [1, 0], [1, 1], [dx, 0]]],
+    },
+  });
+  const collection = (...features) => JSON.stringify({ type: 'FeatureCollection', features });
+  const history = createEditorHistory();
+  const a = feature('auto-a');
+  const b = feature('auto-b');
+  const c = feature('auto-c');
+  const baseline = collection(a, b, c);
+  const simplified = collection(b, c, feature('auto-a', 1, 0.1));
+  history.reset(baseline);
+  history.record('simplify', simplified, 1000);
+
+  assert.equal(history.isDirty(simplified), true);
+  assert.equal(history.undo(simplified), baseline);
+  assert.equal(history.isDirty(collection(b, c, a)), false);
+  assert.equal(history.isDirty(collection(b, c, feature('auto-a', 2))), true);
+  assert.equal(history.isDirty(collection(b, c, feature('auto-x'))), true);
+  assert.equal(history.redo(collection(b, c, a)), simplified);
+});
+
 test('undo/redo on empty stacks return null', () => {
   const history = createEditorHistory();
   history.reset('A');

@@ -1,5 +1,6 @@
 """持久化推理任务 Worker。"""
 
+import errno
 import gc
 import json
 import logging
@@ -18,6 +19,20 @@ logger = logging.getLogger(__name__)
 # worker 启动时按目录 mtime 清扫超龄残留。24h 阈值保证不影响活跃任务
 # （长任务超时上限 1h + 余量）。
 STALE_WORKDIR_MAX_AGE_SECONDS = 24 * 3600
+
+
+# 发布目录权限类失败的 errno 集合（2026-11-18 验收 D-02）
+_PUBLISH_PERM_ERRNOS = frozenset({errno.EACCES, errno.EPERM, errno.EROFS})
+
+
+def _classify_publish_error(error):
+    """发布阶段权限类失败单列错误码（2026-11-18 验收 D-02）：此前权限失败落入
+    GPU_INFERENCE_FAILED，误导为模型/GPU 故障。返回 None 交回原分类。"""
+    if isinstance(error, PermissionError):
+        return "PUBLISH_DIR_NOT_WRITABLE"
+    if isinstance(error, OSError) and getattr(error, "errno", None) in _PUBLISH_PERM_ERRNOS:
+        return "PUBLISH_DIR_NOT_WRITABLE"
+    return None
 
 
 def sweep_stale_workdirs(runtime_root, max_age_seconds=STALE_WORKDIR_MAX_AGE_SECONDS):
@@ -98,6 +113,31 @@ def _default_inference_fn(
     )
 
 
+def _default_standalone_runner(*, payload, work_dir, tile_runner, logits_runner=None):
+    from applications.inference.standalone import DEFAULT_TILE_OVERLAP, run_standalone_segmentation
+
+    return run_standalone_segmentation(
+        image_paths=payload["image_paths"],
+        prehandle=payload.get("prehandle", 0),
+        denoise=payload.get("denoise", 0),
+        device=payload.get("device") or "auto",
+        work_dir=work_dir,
+        tile_runner=tile_runner,
+        tile_overlap=float(payload["tile_overlap"]) if payload.get("tile_overlap") is not None else DEFAULT_TILE_OVERLAP,
+        logits_runner=logits_runner,
+        roi_bbox=payload.get("roi_bbox"),
+    )
+
+
+def _is_standalone_job(payload):
+    # 本模块按约定不顶层导入 applications 包（既有测试把它当独立脚本加载）
+    if not payload or payload.get("job_kind") is None:
+        return False
+    from applications.inference.jobs import STANDALONE_JOB_KIND
+
+    return payload.get("job_kind") == STANDALONE_JOB_KIND
+
+
 def run_loaded_mmseg_tiles(
     *,
     model,
@@ -166,6 +206,8 @@ class InferenceWorker:
         worker_id=None,
         inference_batch_size=1,
         cpu_model_memory_guard=None,
+        standalone_runner=None,
+        standalone_result_publisher=None,
     ):
         if job_store is None:
             from applications.inference import jobs as job_store
@@ -173,6 +215,9 @@ class InferenceWorker:
             from applications.kml_roi.pipeline import run_kml_roi_pipeline as pipeline_runner
 
         self.device_resolver = device_resolver
+        # 独立地物分类（解译平台）：与项目推理共用同一个常驻模型和 tile_runner
+        self.standalone_runner = standalone_runner or _default_standalone_runner
+        self.standalone_result_publisher = standalone_result_publisher
         # CPU 加载前宿主内存预检（可注入便于测试；真实实现见 device 模块）
         self.cpu_model_memory_guard = cpu_model_memory_guard or _real_cpu_memory_guard
         self.model_loader = model_loader or _default_model_loader
@@ -269,6 +314,38 @@ class InferenceWorker:
             **kwargs,
         )
 
+    def _logits_runner(self, *, model_dir, names, progress_offset=0, progress_total=None):
+        """独立地物分类的重叠切片融合用：逐片给出 logits（同一个常驻模型、同一套加载与前向）。
+        进度按整幅影像计：每条行带调用一次，progress_offset 是此前已完成的片数。"""
+        from applications.interface.mmseg_segmentation import run_logits_with_model
+
+        total = progress_total if progress_total is not None else len(names)
+        if hasattr(self.job_store, "publish_worker_capability"):
+            self.job_store.publish_worker_capability(self.worker_id, self.resolution)
+        if hasattr(self.job_store, "update_job_progress"):
+            self.job_store.update_job_progress(self.active_job, progress_offset, total)
+
+        def progress_callback(current, _band_total):
+            if hasattr(self.job_store, "update_job_progress"):
+                self.job_store.update_job_progress(self.active_job, progress_offset + current, total)
+            if hasattr(self.job_store, "publish_worker_capability"):
+                self.job_store.publish_worker_capability(self.worker_id, self.resolution)
+
+        def should_cancel():
+            if self.job_deadline is not None and time.monotonic() >= self.job_deadline:
+                raise RuntimeError("INFERENCE_TIMEOUT")
+            if hasattr(self.job_store, "refresh_job"):
+                self.job_store.refresh_job(self.active_job)
+            return bool(self.active_job.cancel_requested)
+
+        return run_logits_with_model(
+            model=self.model,
+            input_dir=str(model_dir),
+            file_names=list(names),
+            should_cancel=should_cancel,
+            progress_callback=progress_callback,
+        )
+
     def _cancel_requested_now(self, job):
         """跨进程读最新取消标志：刷新 ORM 对象后读取（与 should_cancel 同模式）。"""
         if hasattr(self.job_store, "refresh_job"):
@@ -340,6 +417,9 @@ class InferenceWorker:
             )
 
     def _run_pipeline(self, payload, work_dir):
+        if _is_standalone_job(payload):
+            return self.standalone_runner(
+                payload=payload, work_dir=work_dir, tile_runner=self._tile_runner, logits_runner=self._logits_runner)
         is_project_job = payload.get("project_id") not in (None, "")
         return self.pipeline_runner(
             old_tif=Path(payload["old_tif_path"]),
@@ -433,6 +513,7 @@ class InferenceWorker:
         self._effective_job_timeout_seconds = effective_job_timeout
         try:
             is_project_job = payload.get("project_id") not in (None, "")
+            is_standalone_job = _is_standalone_job(payload)
             if payload.get("requested_device") == "cpu" and self.resolution.effective != "cpu":
                 restore_process_device = True
                 self.resolution = SimpleNamespace(
@@ -486,9 +567,22 @@ class InferenceWorker:
                 }
                 summary["display_results"] = publication["display_results"]
                 summary["classification_results"] = publication["classification_results"]
-            if is_project_job:
-                # 项目任务的暂存目录（瓦片 TIFF、mmseg 输出，GB 级）在发布完成后
-                # 使命结束——发布方已把成果复制进项目存储；不清理会导致
+            if is_standalone_job and summary.get("status") in {"completed", "partial_failed"}:
+                if self._cancel_requested_now(job):
+                    return self.job_store.finish_job(job, status="cancelled")
+                publisher = self.standalone_result_publisher
+                if publisher is None:
+                    from applications.interface.standalone_results import publish_standalone_results
+
+                    publisher = publish_standalone_results
+                publication = publisher(
+                    str(job.id), payload, summary, effective_device=self.resolution.effective
+                )
+                summary["display_results"] = publication["display_results"]
+                summary["records"] = publication["records"]
+            if is_project_job or is_standalone_job:
+                # 项目任务/独立分类任务的暂存目录（瓦片 TIFF、mmseg 输出，GB 级）在发布完成后
+                # 使命结束——发布方已把成果复制到最终位置；不清理会导致
                 # runtime/inference_jobs 无界增长。失败路径仍受 keep_failed_workdir 控制
                 shutil.rmtree(work_dir, ignore_errors=True)
                 shutil.rmtree(self.runtime_root / f"{job.id}-cpu-fallback", ignore_errors=True)
@@ -534,11 +628,15 @@ class InferenceWorker:
                 elif host_code:
                     error_code = host_code
                 else:
-                    error_code = (
-                        "GPU_INFERENCE_FAILED"
-                        if self.resolution.effective.startswith("cuda")
-                        else "INFERENCE_FAILED"
-                    )
+                    publish_code = _classify_publish_error(error)
+                    if publish_code:
+                        error_code = publish_code
+                    else:
+                        error_code = (
+                            "GPU_INFERENCE_FAILED"
+                            if self.resolution.effective.startswith("cuda")
+                            else "INFERENCE_FAILED"
+                        )
             error_message = (
                 f"推理任务超过 {self._effective_job_timeout_seconds} 秒时限"
                 if str(error) == "INFERENCE_TIMEOUT"
