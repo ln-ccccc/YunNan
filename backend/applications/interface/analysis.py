@@ -219,6 +219,9 @@ def spectral_index_calculation(
 
             first_band = src.read(first_band_idx).astype(np.float32)
             second_band = src.read(second_band_idx).astype(np.float32)
+            # 显式数据集掩膜可能优先于 NoData，两种无效标记都必须排除。
+            valid_mask = src.read_masks(first_band_idx) != 0
+            valid_mask &= src.read_masks(second_band_idx) != 0
             nodata = src.nodata
 
             if img_name.lower().endswith((".tif", ".tiff")):
@@ -257,11 +260,12 @@ def spectral_index_calculation(
         denominator = np.where(np.abs(raw_denominator) < 1e-6, 1e-6, raw_denominator)
         index_data = (first_band - second_band) / denominator
         index_data = np.clip(index_data, -1.0, 1.0)
-        normalized = ((index_data + 1.0) / 2.0 * 255.0).astype(np.uint8)
-        valid_mask = np.isfinite(index_data) & (np.abs(raw_denominator) >= 1e-6)
+        valid_mask &= np.isfinite(index_data) & (np.abs(raw_denominator) >= 1e-6)
         if nodata is not None:
             valid_mask &= (first_band != nodata) & (second_band != nodata)
 
+        index_data[~valid_mask] = 0
+        normalized = ((index_data + 1.0) / 2.0 * 255.0).astype(np.uint8)
         image_values = index_data[valid_mask]
         with rasterio.open(input_path) as src:
             boundary_values, boundary_status, boundary_count, fid_stats = _mine_boundary_stats(
@@ -285,6 +289,7 @@ def spectral_index_calculation(
             color_map = cv2.COLORMAP_JET
 
         color_mapped = cv2.applyColorMap(normalized, color_map)
+        color_mapped[~valid_mask] = 0
         output_name = f"spectral_{index_type.lower()}_{uuid.uuid4().hex[:12]}.png"
         output_path = os.path.join(out_dir, output_name)
         cv2.imwrite(output_path, color_mapped)
@@ -305,8 +310,8 @@ def spectral_index_calculation(
                 "index_type": index_type,
                 "year": str(year or ""),
                 "band_map": {first_band_name: first_band_idx, second_band_name: second_band_idx},
-                "min": float(np.min(index_data)),
-                "max": float(np.max(index_data)),
+                "min": float(np.min(image_values)) if image_values.size else None,
+                "max": float(np.max(image_values)) if image_values.size else None,
                 "mean": _safe_mean(result_values),
                 "mean_scope": "mine_boundary" if use_boundary else "image",
                 "image_mean": _safe_mean(image_values),

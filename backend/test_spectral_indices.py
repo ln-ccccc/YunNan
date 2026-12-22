@@ -370,6 +370,52 @@ class TestSpectralIndicesAPI(unittest.TestCase):
         self.assertAlmostEqual(meta["mean"], 0.5)
         self.assertEqual(meta["fid_stats"][0]["pixel_count"], 16)
 
+    def test_ndvi_distinguishes_mines_years_and_excludes_invalid_pixels(self):
+        kml_path = Path(self.upload_tmp) / "two.kml"
+        polygons = []
+        for fid, x in ((901, 100), (902, 102)):
+            polygons.append(
+                f"<Placemark><name>{fid}</name><Polygon><outerBoundaryIs><LinearRing><coordinates>"
+                f"{x},17 {x+2},17 {x+2},21 {x},21 {x},17"
+                "</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark>"
+            )
+        kml_path.write_text(
+            '<kml xmlns="http://www.opengis.net/kml/2.2"><Document>'
+            + "".join(polygons) + "</Document></kml>", encoding="utf-8",
+        )
+        for year, nir, expected in (("2023", 3, 0.5), ("2024", 1, 0.0)):
+            tif = self._make_constant_geo_tif()
+            with rasterio.open(os.path.join(self.up_dir, tif), "r+") as dst:
+                dst.nodata = -9999
+                red = np.ones((4, 4), dtype=np.float32)
+                red[:, 2:] = 3
+                infrared = np.ones_like(red)
+                infrared[:, :2] = nir
+                infrared[:, 0] = [-9999, -1, 10, np.nan]
+                valid = np.full((4, 4), 255, dtype=np.uint8)
+                valid[2, 0] = 0
+                dst.write(infrared, 4)
+                dst.write(red, 3)
+                dst.write_mask(valid)
+
+            with patch("applications.api.analysis.spectral_vector_root", Path(self.upload_tmp)):
+                status, body = self._post_spectral({
+                    "list": [up_url + tif], "year": year, "index_type": "NDVI",
+                    "band_map": {"NIR": 4, "RED": 3}, "kml_path": kml_path.name,
+                })
+            self.assertEqual(status, 200)
+            stats = [
+                {"fid": 901, "pixel_count": 4, "mean": expected},
+                {"fid": 902, "pixel_count": 8, "mean": -0.5},
+            ]
+            self.assertEqual(body["data"]["records"][0]["fid_stats"], stats)
+            latest = Analysis.query.filter_by(type=8).order_by(Analysis.id.desc()).first()
+            meta = json.loads(latest.data)
+            self.assertEqual(meta["year"], year)
+            self.assertEqual(meta["fid_stats"], stats)
+            self.assertEqual((meta["min"], meta["max"]), (-0.5, expected))
+            self.assertAlmostEqual(meta["mean"], (4 * expected - 4) / 12)
+
     def test_project_index_uses_only_active_project_vector_and_writes_matching_fid(self):
         tif = self._make_constant_geo_tif("project_ndvi")
         project = create_project({"name": "Dali", "region": "Dali"})
