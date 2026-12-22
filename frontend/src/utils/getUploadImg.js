@@ -17,6 +17,7 @@ import {
   groupUploadSourcesByTiff
 } from "@/utils/interpretationContext.mjs";
 import { buildStandaloneResultCards, standaloneOutcomeMessage, summarizeStandaloneJobs } from "@/utils/standaloneInference.mjs";
+import { buildSpectralHistoryCards, spectralHistoryErrorText } from "@/utils/spectralHistory.mjs";
 import { DEFAULT_TILE_OVERLAP } from "@/utils/roiGeometry.mjs";
 import { checkUploadLimits, isDisconnectError } from "@/utils/uploadGuards.mjs";
 
@@ -35,15 +36,15 @@ function getUploadImg(type) {
     }).catch(() => { });
     return;
   }
-  historyGetPage(1, 20, type).then((res) => {
-    this.imgArr = (res.data.data || []).map((item, idx) => ({
-      ...item,
-      display_index: idx + 1,
-      before_img: global.BASEURL + item.before_img,
-      after_img: global.BASEURL + item.after_img
-    }));
+  const requestId = ++this.historyRequest;
+  this.historyError = "";
+  historyGetPage(1, 20, type, this.projectId).then((res) => {
+    if (requestId !== this.historyRequest) return;
+    this.imgArr = buildSpectralHistoryCards(res.data.data || [], global.BASEURL);
     this.isUpload = this.imgArr.length !== 0;
-  }).catch(() => { })
+  }).catch((err) => {
+    if (requestId === this.historyRequest) this.historyError = spectralHistoryErrorText(err);
+  })
 }
 
 function goCompress(type, num) {
