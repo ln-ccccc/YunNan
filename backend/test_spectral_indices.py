@@ -439,6 +439,27 @@ class TestSpectralIndicesAPI(unittest.TestCase):
             result, status, count, stats = _mine_boundary_stats(src, path, values, valid, path)
             self.assertEqual((result.size, status, count, stats), (0, "no_valid_pixels", 2, []))
 
+    def test_spectral_history_filters_before_pagination_and_preserves_legacy(self):
+        a = create_project({"name": "A", "region": "A"})["id"]
+        b = create_project({"name": "B", "region": "B"})["id"]
+        empty = create_project({"name": "C", "region": "C"})["id"]
+        for meta in ({"project_id": a}, {}, {"project_id": b}):
+            db.session.add(Analysis(type=8, data=json.dumps(meta)))
+        db.session.commit()
+
+        def history(**params):
+            return self.client.get("/api/history/list", query_string={
+                "type": "光谱指数计算", "page": 1, "limit": 1, **params,
+            })
+
+        self.assertEqual(history().get_json()["count"], 3)
+        result = history(project_id=a).get_json()
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["data"][0]["data"]["project_id"], a)
+        self.assertEqual(history(project_id=empty).get_json()["data"], [])
+        self.assertEqual(history(project_id="bad").status_code, 400)
+        self.assertEqual(history(project_id=999999).status_code, 404)
+
     def test_project_index_uses_only_active_project_vector_and_writes_matching_fid(self):
         tif = self._make_constant_geo_tif("project_ndvi")
         project = create_project({"name": "Dali", "region": "Dali"})
@@ -508,6 +529,8 @@ class TestSpectralIndicesAPI(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(body["code"], 0)
         self.assertEqual(body["data"]["routing"]["synced_fids"], [9002])
+        latest = Analysis.query.filter_by(type=8).order_by(Analysis.id.desc()).first()
+        self.assertEqual(json.loads(latest.data)["project_id"], project["id"])
         output = storage_root / f"projects/{project['id']}/outputs/indices/9002.json"
         payload = json.loads(output.read_text(encoding="utf-8"))
         # 系统计算的点带来源与周期（2026-12-02 指数序列口径，见 index_series）

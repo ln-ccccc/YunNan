@@ -353,3 +353,7 @@ PROJECT_STORAGE_ROOT/projects/{project_id}/
 ### 矿山矢量压缩包输入
 
 `POST /api/projects/{id}/spatial/mines/preview` 和 `POST /api/projects/{id}/spatial/mines` 共用 JSON 输入。KML、GeoJSON 保留文本 `content`。仅当 `filename` 后缀为 `.kmz` 时，`content` 为标准 Base64 字符串（无 Data URL 前缀），原包不超过 44 MiB，内含一个非加密、单图层且解压不超过 50 MiB 的 KML。仅在内存读取该 KML，不解压附件到磁盘。成功返回 `source_format=kmz`，保留受控原包和规范化 GeoJSON。空包、损坏、歧义或超限返回 400，不改变当前矿界。导入仍需有效的唯一数字 FID 映射。
+
+### 光谱历史的项目范围
+
+新光谱记录在 Analysis.data 保存正整数 project_id，独立计算为 null。它标识发起计算的项目，统计范围仍取 mean_scope，项目发布状态以实际同步回执为准。GET /api/history/list 在 type=光谱指数计算 时可传 project_id，服务端分页前只选该未删除项目的记录，无数据返回空列表，非法参数返回 400，项目不存在返回 404，未登录仍拒绝。省略 project_id 保留原历史查询语义，旧记录不推测归属。此筛选不改变已有访问权限。

@@ -1,7 +1,7 @@
 import json
 
 from flask import Blueprint, request
-from sqlalchemy import desc
+from sqlalchemy import case, desc, func
 
 from applications.auth.guard import ensure_logged_in
 from applications.common.curd import model_to_dicts
@@ -11,6 +11,7 @@ from applications.common.utils.type_utils import items_handle
 from applications.extensions import db
 from applications.interface.standalone_results import purge_orphaned_standalone_outputs, standalone_job_ids_in
 from applications.models.analysis import Analysis
+from applications.models.project import Project
 from applications.schemas import AnalysisSchema
 
 history_api = Blueprint('history_api', __name__, url_prefix='/api/history')
@@ -26,36 +27,25 @@ def require_history_auth():
 
 @history_api.get('/list')
 def history_list():
-    # orm查询
-    # 使用分页获取data需要.items
-    _type = request.args.get('type', type=str)
-    if _type is None or _type == '""' or _type == "":
-        log = Analysis.query.order_by(desc(
-            Analysis.create_time)).layui_paginate()
-        count = log.total
-        items = log.items
-        analysis_handle(items)
-        dicts = model_to_dicts(schema=AnalysisSchema, data=items)
-        items_handle(dicts)
-        return table_api(data=dicts, count=count)
-    else:
-        to_type = type_utils.str_to_type(_type)
-        log = Analysis.query.filter_by(
-            type=to_type).order_by(desc(Analysis.create_time)).layui_paginate()
-        count = log.total
-        items = log.items
-        analysis_handle(items)
-        dicts = model_to_dicts(schema=AnalysisSchema, data=items)
-        items_handle(dicts)
-        return table_api(data=dicts, count=count)
-
-
-def analysis_handle(items):
-    for t in items:
-        if t.data == "" or t.data is None:
-            continue
-        t.data = json.loads(t.data)
-    pass
+    name = request.args.get("type")
+    query = Analysis.query
+    if name not in (None, '""', ""):
+        query = query.filter_by(type=type_utils.str_to_type(name))
+    if name == "光谱指数计算" and "project_id" in request.args:
+        project_id = request.args.get("project_id", type=int)
+        if not project_id or not 0 < project_id <= 2**63 - 1:
+            return fail_api("project_id 必须是正整数"), 400
+        if not Project.query.filter_by(id=project_id, deleted_at=None).first():
+            return fail_api("项目不存在"), 404
+        # 旧记录可能为空或无项目归属。必须在分页前筛选，不能先取全局最近一页。
+        metadata = case((func.json_valid(Analysis.data), Analysis.data), else_="{}")
+        query = query.filter(func.json_extract(metadata, "$.project_id") == project_id)
+    log = query.order_by(desc(Analysis.create_time), desc(Analysis.id)).layui_paginate()
+    # 只在序列化副本解析 JSON，避免把 dict 写回 ORM 的字符串字段。
+    items = [dict(vars(row), data=json.loads(row.data) if row.data else None) for row in log.items]
+    records = model_to_dicts(schema=AnalysisSchema, data=items)
+    items_handle(records)
+    return table_api(data=records, count=log.total)
 
 
 """

@@ -155,6 +155,7 @@ def spectral_index_calculation(
     vector_path=None,
     allowed_fids=None,
     sync_global=False,
+    project_id=None,
 ):
     print("光谱指数计算 -> start")
     index_type = index_type.upper()
@@ -302,6 +303,7 @@ def spectral_index_calculation(
         data = json.dumps(
             {
                 "index_type": index_type,
+                "project_id": project_id,
                 "year": str(year or ""),
                 "band_map": {first_band_name: first_band_idx, second_band_name: second_band_idx},
                 "min": float(np.min(image_values)) if image_values.size else None,

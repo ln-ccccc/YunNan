@@ -375,6 +375,7 @@ def spectral_indices_api():
             vector_path=vector_path,
             allowed_fids=allowed_fids,
             sync_global=False,
+            project_id=routing["project_id"],
         )
         if routing["mode"] == "project":
             fid_stats = [
