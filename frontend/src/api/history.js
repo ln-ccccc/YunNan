@@ -4,6 +4,7 @@ export function historyGetPage(page,limit,type,projectId){
     return request({
         method:'GET',
         url:'/api/history/list',
+        silent: type === '光谱指数计算',
         params:{
             page:page,
             limit:limit,

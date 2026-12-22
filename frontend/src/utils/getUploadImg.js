@@ -38,12 +38,15 @@ function getUploadImg(type) {
   }
   const requestId = ++this.historyRequest;
   this.historyError = "";
-  historyGetPage(1, 20, type, this.projectId).then((res) => {
+  this.historyLoading = true;
+  historyGetPage(1, 20, type, this.historyProjectId).then((res) => {
     if (requestId !== this.historyRequest) return;
     this.imgArr = buildSpectralHistoryCards(res.data.data || [], global.BASEURL);
     this.isUpload = this.imgArr.length !== 0;
   }).catch((err) => {
     if (requestId === this.historyRequest) this.historyError = spectralHistoryErrorText(err);
+  }).finally(() => {
+    if (requestId === this.historyRequest) this.historyLoading = false;
   })
 }
 

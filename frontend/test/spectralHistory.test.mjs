@@ -65,3 +65,15 @@ test('标题区分本项目与全部，失败提示在没有服务端信息时�
   assert.equal(spectralHistoryErrorText({ response: { data: fixture('spectral-history-missing-project') } }), '项目不存在');
   assert.equal(spectralHistoryErrorText({}), '历史记录读取失败，请刷新重试');
 });
+
+test('异常逐矿行不会阻断整张表，合法零值和字符串矿山编号保持不变', () => {
+  const rows = spectralDetailRows({ fid_stats: [
+    null, false, 'bad', [], {}, { fid: '   ' }, { fid: {} },
+    { fid: 0, mean: 0, pixel_count: 0 },
+    { fid: '001', mean: [0], pixel_count: -2 },
+  ] });
+  assert.deepEqual(rows, [
+    { fid: 0, mean: 0, pixel_count: 0 },
+    { fid: '001', mean: null, pixel_count: null },
+  ]);
+});

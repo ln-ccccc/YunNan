@@ -1,18 +1,19 @@
 <template>
   <el-card style="margin-bottom: 10px">
     <el-empty
-      v-if="childImgArr.length === 0"
+      v-if="imgArr.length === 0"
       :image-size="200"
     />
     <div class="img-display-box">
       <div
-        v-for="(item,index) in childImgArr"
+        v-for="(item,index) in imgArr"
         :key="item.data?.index_type ? 'spectral-' + (item.id ?? index) : index"
         class="img-display-item"
       >
         <el-divider class="img-divider">
           第<span class="index-number">{{ item.display_index || (index + 1) }}</span>组
           <span
+            v-if="allowDelete"
             class="delete-item"
             @click="$emit('delete-item', item)"
           >删除该组</span>
@@ -100,7 +101,7 @@
                     v-if="hasSpectralDetail(item.data)"
                     :record-id="item.id"
                     :count="item.data.fid_count"
-                    :rows="item.data.fid_stats"
+                    :rows="Array.isArray(item.data.fid_stats) ? item.data.fid_stats : undefined"
                   />
                   <div v-if="item.data.boundary_status && item.data.boundary_status !== 'ok'">
                     边界状态：{{ boundaryStatusText(item.data.boundary_status) }}
@@ -164,6 +165,7 @@ export default {
   components: { MineStatistics },
   emits: ["delete-item"],
   props: {
+    allowDelete: { type: Boolean, default: true },
     imgArr:{
       type:Array,
       default(){
@@ -173,15 +175,8 @@ export default {
   },
   data() {
     return {
-      fit: "fill",
-      childImgArr:[]
+      fit: "fill"
     };
-  },
-  mounted() {
-    this.childImgArr = this.imgArr
-  },
-  updated() {
-    this.childImgArr = this.imgArr
   },
   methods: {
     formatBbox,

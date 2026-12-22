@@ -55,45 +55,28 @@
       </el-col>
     </el-row>
 
-    <div id="wf-results">
-    <Tabinfor>
-      <template #left>
-        <div id="sub-title">
-          {{ spectralHistoryTitle(projectId) }}
+    <section id="wf-results" :aria-busy="historyLoading" aria-labelledby="history-title">
+      <header class="history-toolbar">
+        <h2 id="history-title">{{ spectralHistoryTitle(historyProjectId) }}</h2>
+        <span v-if="projectId" class="compute-project">计算项目 {{ projectId }}</span>
+        <div class="history-actions">
+          <el-button v-if="projectId" @click="toggleHistoryScope">
+            {{ allHistory ? '返回本项目历史' : '查看全部光谱历史' }}
+          </el-button>
+          <el-button :loading="historyLoading" @click="getMore">刷新历史</el-button>
         </div>
-      </template>
-      <template #right>
-        <span class="go-bold">
-          <i class="iconfont icon-shuaxin" style="padding-right:55px" @click="getMore"><span class="hidden-sm-and-down">点击刷新</span></i>
-        </span>
-        <span
-          v-if="projectId"
-          class="scope-link"
-          role="button"
-          tabindex="0"
-          @click="showAllHistory"
-          @keyup.enter="showAllHistory"
-        >查看全部光谱历史</span>
-      </template>
-    </Tabinfor>
-    <el-divider />
-    <p
-      v-if="historyError"
-      class="history-error"
-      role="alert"
-    >
-      {{ historyError }}
-      <span
-        v-if="projectId"
-        class="scope-link"
-        role="button"
-        tabindex="0"
-        @click="showAllHistory"
-        @keyup.enter="showAllHistory"
-      >查看全部光谱历史</span>
-    </p>
-    <ImgShow :img-arr="imgArr" @delete-item="deleteHistoryItem" />
-    </div>
+      </header>
+      <p v-if="historyError" class="history-error" role="alert">
+        {{ historyError }}{{ imgArr.length ? '。下方仍为上次加载的记录，请刷新后再操作。' : '' }}
+      </p>
+      <p v-if="historyLoading" role="status">正在读取历史记录…</p>
+      <ImgShow
+        v-if="imgArr.length || (!historyError && !historyLoading)"
+        :img-arr="imgArr"
+        :allow-delete="!historyError && !historyLoading"
+        @delete-item="deleteHistoryItem"
+      />
+    </section>
   </div>
 </template>
 
@@ -132,6 +115,8 @@ export default {
       ],
       fileList: [],
       imgArr: [],
+      allHistory: false,
+      historyLoading: false,
       historyRequest: 0,
       historyError: "",
       projectId: readProjectId(window.location.search),
@@ -145,6 +130,11 @@ export default {
       }
     };
   },
+  computed: {
+    historyProjectId() {
+      return this.allHistory ? null : this.projectId;
+    },
+  },
   created() {
     this.getUploadImg("光谱指数计算");
   },
@@ -157,9 +147,10 @@ export default {
     getMore() {
       this.getUploadImg("光谱指数计算");
     },
-    // 离开项目范围回到全局历史：去掉 project_id，页面随之重建、不残留上一个项目的记录
-    showAllHistory() {
-      this.$router.push({ name: "SpectralIndices" });
+    toggleHistoryScope() {
+      this.allHistory = !this.allHistory;
+      this.imgArr = [];
+      this.getMore();
     },
     deleteHistoryItem(item) {
       const rid = item?.id;
@@ -258,24 +249,22 @@ export default {
   margin-top: 25px;
 }
 
-.scope-link {
-  color: var(--primary-color);
-  font-size: 14px;
-  cursor: pointer;
-  white-space: nowrap;
+.history-toolbar, .history-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
 }
-
-.scope-link:focus-visible {
-  outline: 2px solid var(--primary-color);
-  outline-offset: 2px;
-}
-
+.history-toolbar { margin: 24px 0 12px; }
+.history-toolbar h2 { margin: 0; font-size: 19px; }
+.compute-project { color: var(--text-secondary); font-size: 13px; }
+.history-actions { margin-left: auto; }
+.history-actions .el-button { margin: 0; }
 .history-error {
-  margin: 0 0 10px;
-  color: var(--error-color);
-}
-
-.history-error .scope-link {
-  margin-left: 12px;
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  color: var(--text-primary);
+  background: var(--bg-card);
+  border-left: 3px solid var(--el-color-danger);
 }
 </style>

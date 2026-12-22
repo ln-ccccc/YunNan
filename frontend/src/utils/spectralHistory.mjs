@@ -25,7 +25,14 @@ export function hasSpectralDetail(data) {
 
 /** 明细接口响应（或旧记录内联明细）→ 表格行；缺失或损坏按空处理。 */
 export function spectralDetailRows(detail) {
-  return Array.isArray(detail?.fid_stats) ? detail.fid_stats : [];
+  if (!Array.isArray(detail?.fid_stats)) return [];
+  return detail.fid_stats
+    .filter(row => row && (Number.isSafeInteger(row.fid) || (typeof row.fid === 'string' && row.fid.trim())))
+    .map(({ fid, pixel_count, mean }) => ({
+      fid,
+      pixel_count: Number.isSafeInteger(pixel_count) && pixel_count >= 0 ? pixel_count : null,
+      mean: typeof mean === 'number' || typeof mean === 'string' ? mean : null,
+    }));
 }
 
 /** 历史读取失败的原因：优先服务端原话（如“项目不存在”），其余给通用提示。 */

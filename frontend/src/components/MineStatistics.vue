@@ -29,14 +29,17 @@
     >
       这条记录没有可显示的逐矿明细
     </p>
+    <p v-if="loaded && rows.length && skipped" class="state" role="status">
+      已跳过 {{ skipped }} 条无有效矿山 ID 的记录
+    </p>
     <table v-if="visible.length">
       <thead>
         <tr><th>矿山 ID</th><th>有效像元</th><th>平均值</th></tr>
       </thead>
       <tbody>
         <tr
-          v-for="row in visible"
-          :key="row.fid"
+          v-for="(row, index) in visible"
+          :key="offset + index"
         >
           <td>{{ row.fid ?? "暂无" }}</td>
           <td>{{ row.pixel_count ?? "暂无" }}</td>
@@ -86,7 +89,9 @@ const failed = ref(false);
 const offset = ref(0);
 let request = 0;
 
-const rows = computed(() => (props.rows.length ? props.rows : fetched.value || []));
+const detail = computed(() => props.rows.length ? props.rows : fetched.value || []);
+const rows = computed(() => spectralDetailRows({ fid_stats: detail.value }));
+const skipped = computed(() => detail.value.length - rows.value.length);
 const loaded = computed(() => Boolean(props.rows.length) || fetched.value !== null);
 const visible = computed(() => rows.value.slice(offset.value, offset.value + limit));
 
@@ -114,7 +119,8 @@ function load() {
   failed.value = false;
   historySpectralStats(props.recordId).then((res) => {
     if (current !== request) return;
-    fetched.value = spectralDetailRows(res?.data?.data);
+    const stats = res?.data?.data?.fid_stats;
+    fetched.value = Array.isArray(stats) ? stats : [];
   }).catch(() => {
     if (current === request) failed.value = true;
   }).finally(() => {
