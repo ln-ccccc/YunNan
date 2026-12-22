@@ -29,15 +29,15 @@
 
 <script>
 import ThemeToggle from "@/components/ThemeToggle.vue";
-import { legacyLogout, legacySession } from "@/api/auth";
+import { legacyLogout, isSessionFresh, sessionUsername } from "@/api/auth";
 
 export default {
   components: { ThemeToggle },
   name: 'HeaderComponent',
   data() {
     return {
-      authenticated: false,
-      username: '',
+      authenticated: isSessionFresh(),
+      username: sessionUsername,
     };
   },
   computed: {
@@ -53,21 +53,7 @@ export default {
       );
     },
   },
-  async mounted() {
-    await this.refreshSession();
-  },
   methods: {
-    async refreshSession() {
-      try {
-        const response = await legacySession();
-        const auth = response?.data?.data || {};
-        this.authenticated = Boolean(auth.authenticated);
-        this.username = auth.username || '';
-      } catch (_) {
-        this.authenticated = false;
-        this.username = '';
-      }
-    },
     async logout() {
       try {
         await legacyLogout();

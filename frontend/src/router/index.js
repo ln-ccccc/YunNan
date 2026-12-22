@@ -64,7 +64,7 @@ router.beforeEach(async (to) => {
     const response = await legacySession();
     const authenticated = Boolean(response?.data?.data?.authenticated);
     if (authenticated) {
-      markSessionFresh();
+      markSessionFresh(response.data.data.username);
     }
 
     if (to.path === "/login") {

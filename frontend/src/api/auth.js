@@ -14,8 +14,10 @@ const authClient = axios.create({
 // 的 401 拦截器 redirectToLegacyLogin 兜底
 const SESSION_NAV_CACHE_MS = 5 * 60 * 1000;
 let sessionFreshAt = 0;
+export let sessionUsername = "";
 
-export function markSessionFresh() {
+export function markSessionFresh(username) {
+  sessionUsername = username || "";
   sessionFreshAt = Date.now();
 }
 
@@ -24,6 +26,7 @@ export function isSessionFresh() {
 }
 
 export function invalidateSessionCache() {
+  sessionUsername = "";
   sessionFreshAt = 0;
 }
 
