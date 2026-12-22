@@ -1,4 +1,4 @@
-import { ref, unref } from 'vue';
+import { ref, shallowRef, unref } from 'vue';
 import axios from 'axios';
 import { saveBlobAsFile } from '../utils/blobDownload.js';
 import { buildCsv, extractErrorMessage, toFiniteOrNull } from '../utils/displayHelpers.js';
@@ -34,8 +34,9 @@ export function useMineData(projectId) {
     return `/api/projects/${value}${suffix}`;
   };
   const unwrap = (response) => response?.data?.data ?? response?.data ?? null;
-  const allMinesData = ref([]);
-  const filteredMinesData = ref([]);
+  // 只读 GeoJSON 整批替换，避免 Leaflet 遍历每个坐标时产生深层代理。
+  const allMinesData = shallowRef([]);
+  const filteredMinesData = shallowRef([]);
 
   const filterCity = ref('');
   const filterStatus = ref('');
@@ -154,15 +155,8 @@ export function useMineData(projectId) {
         statusMatch = norm === filterStatus.value;
       }
 
-      let searchMatch = true;
-      if (searchMineId.value) {
-        const q = searchMineId.value.toLowerCase();
-        const idMatch = String(p.FID_1) === q;
-        const nameMatch = p.mine_name && p.mine_name.includes(q);
-        searchMatch = idMatch || nameMatch;
-      }
-
-      return cityMatch && methodMatch && statusMatch && (searchMineId.value ? searchMatch : true);
+      // 搜索框用于定位，切换行政区时不应把上次定位的 ID 当作筛选条件。
+      return cityMatch && methodMatch && statusMatch;
     });
   };
 

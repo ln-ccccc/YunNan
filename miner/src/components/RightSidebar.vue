@@ -1,7 +1,7 @@
 <template>
   <aside class="sidebar right-sidebar" :class="{ collapsed }">
     <div class="sidebar-header">
-      <button type="button" class="collapse-btn" @click="$emit('toggle')">
+      <button type="button" class="collapse-btn" :aria-label="collapsed ? '展开分析统计' : '收起分析统计'" :aria-expanded="!collapsed" @click="$emit('toggle')">
         {{ collapsed ? '◀' : '▶' }}
       </button>
       <h2>分析统计</h2>
@@ -21,7 +21,7 @@
         </div>
         <div class="metric-card full-width">
           <div class="metric-label">光谱覆盖矿山</div>
-          <div class="metric-value text-blue">{{ ndviStats?.available_mine_count ?? 0 }} / {{ mineTotalForCoverage }}</div>
+          <div class="metric-value text-blue">{{ ndviStats?.available_mine_count ?? '—' }} / {{ mineTotal ?? '—' }}</div>
           <div class="metric-unit">有指数数据 / 矿山总数</div>
         </div>
       </div>
@@ -52,10 +52,11 @@
 <script setup>
 import { defineProps, ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue';
 import * as echarts from 'echarts';
-import { makeStatBarOption } from './statBarOption.js';
+import { chartTextColor, makeStatBarOption } from './statBarOption.js';
 import { isPieEmpty } from '../utils/displayHelpers.js';
 
 const props = defineProps({
+  theme: String,
   collapsed: Boolean,
   treatedCount: Number,
   untreatedCount: Number,
@@ -109,8 +110,6 @@ const ndviTrendClass = computed(() => {
   return num > 0 ? 'text-cyan' : 'text-yellow';
 });
 
-const mineTotalForCoverage = computed(() => Number(props.mineTotal) || (props.ndviStats?.available_mine_count ?? 0));
-
 const pieChartRef = ref(null);
 const landChartRef = ref(null);
 let pieChartInst = null;
@@ -137,7 +136,7 @@ const getPieTitle = () => ({
   text: '暂无数据',
   left: 'center',
   top: '36%',
-  textStyle: { color: '#61767b', fontSize: 13, fontWeight: 'normal' }
+  textStyle: { color: chartTextColor(), fontSize: 13, fontWeight: 'normal' }
 });
 
 const getPieData = () => isPieEmpty(props.treatedCount, props.untreatedCount) ? [] : ([
@@ -160,7 +159,7 @@ const initPieChart = () => {
       left: 'center',
       itemWidth: 14,
       itemHeight: 10,
-      textStyle: { color: '#4b6569', fontSize: 12 }
+      textStyle: { color: chartTextColor(), fontSize: 12 }
     },
     series: [
       {
@@ -193,6 +192,7 @@ const updateCharts = () => {
   if (pieChartInst) {
     pieChartInst.setOption({
       title: getPieTitle(),
+      legend: { textStyle: { color: chartTextColor() } },
       series: [{ data: getPieData() }]
     });
   }
@@ -210,7 +210,7 @@ const updateCharts = () => {
   });
 };
 
-watch(() => [props.treatedCount, props.untreatedCount], updateCharts);
+watch(() => [props.treatedCount, props.untreatedCount, props.theme], updateCharts);
 watch(() => props.landTypeList, updateCharts, { deep: true });
 watch(() => props.collapsed, () => {
   nextTick(() => {

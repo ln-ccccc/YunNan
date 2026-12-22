@@ -11,6 +11,11 @@
 
     <main class="main-container">
       <LeftSidebar
+        v-show="!focusMap"
+        :theme="theme"
+        :matches="matches"
+        :search-error="searchError"
+        @locate="locateMine"
         v-model:filterCity="filterCity"
         v-model:filterStatus="filterStatus"
         v-model:filterMethod="filterMethod"
@@ -38,42 +43,51 @@
         v-if="mapManifest?.tile_url"
         ref="mapContainerRef"
         :minesData="filteredMinesData"
+        :selected-fid="selectedMine.mine_id"
         :tile-url="mapManifest?.tile_url || ''"
         :min-zoom="mapManifest?.min_zoom"
         :max-zoom="mapManifest?.max_zoom"
         :map-bounds="mapManifest?.bounds || null"
-        :image-overlay="showSourceImagery ? mineSourceImagery : null"
-        :leftCollapsed="false"
-        :rightCollapsed="false"
+        :image-overlay="selectedVisible && showSourceImagery ? mineSourceImagery : null"
         @select-mine="handleSelectMine"
       >
         <div class="map-tools">
+          <button type="button" class="map-tool-btn" :aria-pressed="focusMap" @click="focusMap = !focusMap">
+            {{ focusMap ? '恢复面板' : '收起面板' }}
+          </button>
+          <button type="button" class="map-tool-btn" :disabled="!filteredMinesData.length"
+            @click="mapContainerRef?.fitMineLayerBounds()">全览矿区</button>
           <button
             class="map-tool-btn"
             :class="{ active: graticuleOn }"
             type="button"
             title="经纬网辅助线（开关）"
             @click="toggleGraticule"
-          >#</button>
+            :aria-pressed="graticuleOn">经纬网</button>
           <!-- 选中矿山后叠加该矿山成果当年的原始影像（编辑器用的同一张），核查时底图才清晰 -->
           <button
-            v-if="mineSourceImagery"
+            v-if="selectedVisible && mineSourceImagery"
             class="map-tool-btn"
             :class="{ active: showSourceImagery }"
             type="button"
             :title="sourceImageryTitle"
             @click="showSourceImagery = !showSourceImagery"
-          >影</button>
+            :aria-pressed="showSourceImagery">{{ mineSourceImagery.year }} 影像</button>
         </div>
         <!-- 当前项目激活的底图来源：底图按项目隔离，多项目选了同一张导入影像时
              角标写明，不再误会"切换项目底图没变"（2026-12-03 使用人反馈） -->
         <div v-if="mapManifest?.basemap_name" class="map-basemap-badge">
           当前底图：{{ mapManifest.basemap_name }}<span v-if="mapManifest?.basemap_version"> · v{{ mapManifest.basemap_version }}</span>
         </div>
+        <button v-if="selectedVisible" type="button" class="selected-mine" @click="showMineDetail = true">
+          {{ selectedMine.name }} · ID {{ selectedMine.mine_id }} ›
+        </button>
       </MapContainer>
       <div v-else class="map-unavailable">{{ mapUnavailableText }}</div>
 
       <RightSidebar
+        v-show="!focusMap"
+        :theme="theme"
         :treatedCount="treatedCount"
         :untreatedCount="untreatedCount"
         :landTypeList="landTypeList"
@@ -87,6 +101,7 @@
 
     <MineDetailModal
       :visible="showMineDetail"
+      :theme="theme"
       :loading="mineDetailLoading"
       :mineData="selectedMine"
       :indicesData="mineIndices"
@@ -168,6 +183,7 @@ const showTrendReportModal = ref(false);
 const rightSidebarCollapsed = ref(
   typeof window !== 'undefined' && document.documentElement.clientWidth <= 1024,
 );
+const focusMap = ref(false);
 const graticuleOn = ref(false);
 
 const toggleGraticule = () => {
@@ -257,35 +273,56 @@ const {
 
 let mapLoading = true;
 const pendingSearch = ref('');
-watch(searchMineId, () => { pendingSearch.value = ''; }, { flush: 'sync' });
+const searchError = ref('');
+watch(searchMineId, () => {
+  pendingSearch.value = '';
+  searchError.value = '';
+}, { flush: 'sync' });
+
+const selectedVisible = computed(() => selectedMine.value.mine_id != null &&
+  filteredMinesData.value.some(item => item.properties.FID_1 === selectedMine.value.mine_id));
+
+// ID 精确命中优先于名称包含，长列表只渲染前八个候选。
+const matches = computed(() => {
+  const query = searchMineId.value.trim().toLowerCase();
+  const results = [];
+  for (const { properties: p } of filteredMinesData.value) {
+    const name = p.mine_name || p.name || '';
+    if (String(p.FID_1).toLowerCase() === query) results.unshift({ id: p.FID_1, name });
+    else if (results.length < 8 && String(name).toLowerCase().includes(query)) results.push({ id: p.FID_1, name });
+    if (!query && results.length === 8) break;
+  }
+  return results.slice(0, 8);
+});
 
 const locateMine = (query) => {
-  const term = String(query ?? '');
-  if (!term) return;
+  const term = String(query ?? '').trim();
+  if (!term) {
+    searchError.value = '请输入矿山名称或 ID';
+    return;
+  }
   if (mapLoading) {
     // 从工作台定位只移动地图；加载过程填入搜索框会把初始图层过滤成一座。
     pendingSearch.value = term;
     return;
   }
-  if (dataLoadError.value) return;
+  if (!mapManifest.value?.tile_url) return;
   searchMineId.value = term;
-
+  searchError.value = '';
   const keyword = term.toLowerCase();
-  const target = allMinesData.value.find((feature) => {
-    const properties = feature.properties || {};
-    return (
-      String(properties.FID_1) === keyword
-      || String(properties.mine_name || '').toLowerCase().includes(keyword)
-    );
-  });
+  const firstMatch = matches.value[0];
+  const target = allMinesData.value.find(item => String(item.properties.FID_1).toLowerCase() === keyword)
+    || (firstMatch && filteredMinesData.value.find(item => item.properties.FID_1 === firstMatch.id))
+    || allMinesData.value.find(({ properties: p }) => String(p.mine_name || p.name || '').toLowerCase().includes(keyword));
 
   if (!target) {
-    alert('未找到对应矿山');
+    searchError.value = '未找到对应矿山，请检查名称或 ID';
     return;
   }
 
   if (!filteredMinesData.value.find((item) => item.properties.FID_1 === target.properties.FID_1)) {
     resetFilters();
+    searchMineId.value = term;
   }
 
   nextTick(() => {
@@ -298,7 +335,7 @@ const handleSelectMine = async ({ feature, center }) => {
   selectedMine.value = {
     mine_id: properties.FID_1,
     name: properties.mine_name || properties.name || `矿山 ${properties.FID_1}`,
-    area: properties.area || properties.TBTYMJ,
+    area: properties.area ?? properties.TBTYMJ,
     status_raw: properties.HFZLQK,
     status_normalized: properties.status_normalized,
     center_lat: center.lat,
@@ -367,8 +404,12 @@ const handleExportTrendReport = async (filters = {}) => {
   }
 };
 
+// Canvas 不继承 CSS 变量。切换主题只刷新统计图，不重建 Leaflet。
+const theme = ref(document.documentElement.dataset.theme);
+const themeObserver = new MutationObserver(() => { theme.value = document.documentElement.dataset.theme; });
 let unmounted = false;
 onMounted(async () => {
+  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   resizeListener.attach();
   void refreshInferenceAvailability();
   await loadSearchableMap();
@@ -376,6 +417,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   unmounted = true;
+  themeObserver.disconnect();
   resizeListener.detach();
   // 清掉"变化矩阵待重算"的自动刷新定时器，卸载后不再发请求
   stopMatrixStateRefresh();
@@ -437,7 +479,7 @@ defineExpose({
 .map-tools {
   position: absolute;
   right: 16px;
-  bottom: 70px;
+  top: 16px;
   z-index: 900;
   display: flex;
   flex-direction: column;
@@ -448,7 +490,7 @@ defineExpose({
   left: 16px;
   top: 16px;
   z-index: 900;
-  max-width: 60%;
+  max-width: calc(100% - 140px);
   padding: 6px 12px;
   border-radius: 8px;
   background: rgba(10, 25, 41, 0.72);
@@ -460,13 +502,27 @@ defineExpose({
   text-overflow: ellipsis;
 }
 .map-tool-btn {
-  width: 30px; height: 30px;
-  background: rgba(10, 25, 41, 0.8);
-  border: 1px solid rgba(78, 205, 196, 0.4);
-  border-radius: 6px;
-  color: #4ecdc4;
+  min-width: 78px;
+  height: 34px;
+  border: 1px solid var(--jx-border);
   cursor: pointer;
-  font-size: 14px;
+  font-size: 13px;
 }
-.map-tool-btn.active { background: #4ecdc4; color: #000; }
+
+.selected-mine {
+  position: absolute;
+  z-index: 10;
+  top: 56px;
+  left: 16px;
+  max-width: calc(100% - 140px);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--jx-primary);
+  background: var(--jx-bg-elevated);
+  border: 1px solid var(--jx-border-strong);
+  padding: 7px 12px;
+  border-radius: var(--jx-radius);
+  cursor: pointer;
+}
 </style>

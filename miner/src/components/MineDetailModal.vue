@@ -1,10 +1,10 @@
 <template>
   <transition name="fade">
     <div v-if="visible" class="modal-overlay" @click.self="$emit('close')">
-      <div class="modal-content glass-panel">
+      <div class="modal-content glass-panel" role="dialog" aria-modal="true" :aria-label="mineData.name">
         <div class="modal-header">
           <h3>{{ mineData.name }}</h3>
-          <button type="button" class="close-btn" @click="$emit('close')">×</button>
+          <button type="button" class="close-btn" aria-label="关闭矿山详情" @click="$emit('close')">×</button>
         </div>
         <div class="modal-body">
           <div class="info-grid">
@@ -12,7 +12,7 @@
             <div class="info-item"><span class="label">面积:</span> <span class="val">{{ formatAreaKm2(mineData.area) }}</span></div>
             <div class="info-item"><span class="label">状态:</span>
               <span class="status-tag" :class="mineData.status_normalized">
-                {{ mineData.status_raw || '未知' }}
+                {{ mineData.status_raw || ({ treated: '已治理', untreated: '未治理' }[mineData.status_normalized] || '未知') }}
               </span>
             </div>
             <div class="info-item"><span class="label">坐标:</span> <span class="val">{{ formatFixedOrDash(mineData.center_lat, 4) }}, {{ formatFixedOrDash(mineData.center_lng, 4) }}</span></div>
@@ -23,9 +23,10 @@
           </div>
 
           <div class="tabs">
-            <button type="button" v-for="tab in ['NDVI', 'NDBI', 'NDWI', 'NDSI', 'Change Matrix', 'Classification', 'Original']"
+            <button type="button" v-for="tab in ['Classification', 'Original', 'Change Matrix', 'NDVI', 'NDBI', 'NDWI', 'NDSI']"
               :key="tab"
               :class="{ active: selectedTab === tab }"
+              :aria-pressed="selectedTab === tab"
               @click="$emit('tab-change', tab)">
               {{ tab === 'Change Matrix' ? '变化矩阵' : (tab === 'Classification' ? '地物分类' : (tab === 'Original' ? '原始影像' : tab)) }}
             </button>
@@ -226,6 +227,10 @@
                 数据来源：<b>{{ indexOriginLabel(currentIndexData) }}</b>
                 <span v-if="indexSourceText"> · {{ indexSourceText }}</span>
               </div>
+              <p v-if="indexChart.labels.length" class="period-range">
+                {{ selectedTab }} · {{ indexChart.labels[0] }}<template v-if="indexChart.labels.length > 1"> 至 {{ indexChart.labels.at(-1) }}</template>
+                · {{ indexChart.labels.length }} 个统计周期
+              </p>
               <div class="trend-stats">
                 <div class="stat-box">
                   <span class="label">均值</span>
@@ -257,7 +262,7 @@
 </template>
 
 <script setup>
-import { computed, defineProps, defineEmits, ref, watch, nextTick, onUnmounted } from 'vue';
+import { computed, defineProps, defineEmits, ref, watch, onUnmounted } from 'vue';
 import * as echarts from 'echarts';
 import { formatAreaKm2 } from '../utils/areaDisplay.js';
 import { formatFixedOrDash, toFiniteOrNull } from '../utils/displayHelpers.js';
@@ -283,13 +288,8 @@ import {
 } from './mineDetailPresentation.js';
 import { formatMatrixClassLabel } from '../utils/landClassLabels.js';
 
-// 切换项目重建组件时释放 echarts 实例（与 RightSidebar 的清理模式对齐）
-onUnmounted(() => {
-  trendChartInst?.dispose();
-  trendChartInst = null;
-});
-
 const props = defineProps({
+  theme: String,
   visible: Boolean,
   loading: Boolean,
   mineData: Object,
@@ -403,33 +403,39 @@ const getHeatmapColor = (val) => {
   return `rgba(78, 205, 196, ${opacity * 0.8})`;
 };
 
-const renderTrendChart = () => {
-  if (props.selectedTab === 'Change Matrix' || props.selectedTab === 'Classification') return;
-  if (!trendChartRef.value) return;
-  const dataset = currentIndexData.value;
-  if (!dataset || dataset.available === false || !(dataset.data || []).length) {
-    trendChartInst?.dispose();
-    trendChartInst = null;
-    return;
-  }
-  if (trendChartInst) trendChartInst.dispose();
-  trendChartInst = echarts.init(trendChartRef.value);
+const indexChart = computed(() => buildIndexChart(currentIndexData.value, props.selectedTab?.toLowerCase()));
+let chartObserver;
+const disposeTrendChart = () => {
+  chartObserver?.disconnect();
+  trendChartInst?.dispose();
+  trendChartInst = null;
+};
+onUnmounted(disposeTrendChart);
 
-  const key = props.selectedTab.toLowerCase();
-  const chart = buildIndexChart(dataset, key);
+const renderTrendChart = () => {
+  disposeTrendChart();
+  if (!props.visible || props.loading || !trendChartRef.value || !indexChart.value.series.length) return;
+  trendChartInst = echarts.init(trendChartRef.value);
+  chartObserver = new ResizeObserver(() => trendChartInst?.resize());
+  chartObserver.observe(trendChartRef.value);
+  const styles = getComputedStyle(trendChartRef.value);
+  const color = name => styles.getPropertyValue('--jx-' + name).trim();
+  const chart = indexChart.value;
   const single = chart.series.length === 1;
+  const darkColor = { NDVI: 'primary', NDWI: 'info', NDBI: 'warning', NDSI: 'danger' }[props.selectedTab];
+  const lineColor = props.theme === 'dark' ? color(darkColor) : chart.series[0].lineStyle.color;
 
   trendChartInst.setOption({
     backgroundColor: 'transparent',
     animation: !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
     animationDuration: 240,
     animationDurationUpdate: 180,
-    legend: single ? { show: false } : { bottom: 0, itemWidth: 18, textStyle: { color: '#425c5f', fontSize: 12 } },
+    legend: single ? { show: false } : { bottom: 0, itemWidth: 18, textStyle: { color: color('text-muted'), fontSize: 12 } },
     tooltip: {
-      trigger: 'axis', confine: true, backgroundColor: '#fcfdfd', borderColor: '#dbe5e2', textStyle: { color: '#16383c' },
+      trigger: 'axis', confine: true, backgroundColor: color('bg-elevated'), borderColor: color('border'), textStyle: { color: color('text') },
       // 横轴是统计周期（"2017–2018" 这样的两年均值，或单个年份）
       formatter: (params) => {
-        const lines = [params?.[0]?.axisValue || ''];
+        const lines = [echarts.format.encodeHTML(String(params?.[0]?.axisValue ?? ''))];
         for (const item of params || []) {
           if (item.value === null || item.value === undefined || Number.isNaN(item.value)) continue;
           lines.push(`${item.marker}${item.seriesName}：${Number(item.value).toFixed(3)}`);
@@ -437,28 +443,26 @@ const renderTrendChart = () => {
         return lines.join('<br>');
       },
     },
-    grid: { top: 30, bottom: chart.series.length > 1 ? 44 : 20, left: 40, right: 20 },
+    grid: { containLabel: true, top: 20, bottom: chart.series.length > 1 ? 36 : 8, left: 10, right: 12 },
     xAxis: {
       type: 'category', data: chart.labels, boundaryGap: true,
-      axisLabel: { color: '#61767b' }, axisLine: { lineStyle: { color: '#cadbd5' } },
+      axisLabel: { color: color('text-muted'), hideOverlap: true }, axisLine: { lineStyle: { color: color('border-strong') } },
     },
-    yAxis: { type: 'value', scale: true, axisLabel: { color: '#61767b' }, splitLine: { lineStyle: { color: '#e3ece9' } }, axisLine: { lineStyle: { color: '#cadbd5' } } },
+    yAxis: { type: 'value', scale: true, axisLabel: { color: color('text-muted'), hideOverlap: true }, splitLine: { lineStyle: { color: color('border') } }, axisLine: { lineStyle: { color: color('border-strong') } } },
     series: chart.series.map((item) => ({
       ...item,
+      lineStyle: { ...item.lineStyle, color: lineColor },
+      itemStyle: { ...item.itemStyle, color: lineColor },
       connectNulls: false,
       symbolSize: 8,
-      areaStyle: single ? {
+      areaStyle: single && props.theme !== 'dark' ? {
         color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [{ offset: 0, color: item.lineStyle.color + '60' }, { offset: 1, color: item.lineStyle.color + '00' }])
       } : undefined,
     })),
   });
 };
 
-watch(() => [props.visible, props.loading, props.selectedTab, props.indicesData], () => {
-  if (props.visible) {
-    nextTick(() => renderTrendChart());
-  }
-}, { deep: true });
+watch([() => props.visible, () => props.loading, () => props.theme, indexChart, trendChartRef], renderTrendChart, { flush: 'post' });
 </script>
 
 <style scoped>
@@ -472,10 +476,9 @@ watch(() => [props.visible, props.loading, props.selectedTab, props.indicesData]
   justify-content: center;
 }
 .modal-content {
-  width: 600px;
-  background: #0a1929;
-  border: 1px solid #4ecdc4;
-  box-shadow: 0 0 30px rgba(78, 205, 196, 0.2);
+  width: min(800px, calc(100vw - 48px));
+  font-variant-numeric: tabular-nums;
+  box-shadow: var(--jx-shadow-1);
 }
 .modal-header { display: flex; justify-content: space-between; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 10px; margin-bottom: 15px; }
 .close-btn { background: none; border: none; color: #fff; font-size: 24px; cursor: pointer; }
@@ -489,7 +492,7 @@ watch(() => [props.visible, props.loading, props.selectedTab, props.indicesData]
 
 .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 20px; }
 .info-item { display: flex; justify-content: space-between; border-bottom: 1px dashed rgba(255,255,255,0.1); padding-bottom: 5px; }
-.label { color: #8da3b6; font-size: 13px; }
+.label { color: var(--jx-text-muted); font-size: 13px; }
 .val { font-weight: bold; }
 .status-tag { padding: 2px 8px; border-radius: 4px; font-size: 12px; }
 .status-tag.treated { background: rgba(0, 184, 148, 0.2); color: #00b894; }
@@ -497,7 +500,7 @@ watch(() => [props.visible, props.loading, props.selectedTab, props.indicesData]
 
 .source-badge {
   margin-bottom: 10px;
-  color: #8da3b6;
+  color: var(--jx-text-muted);
   font-size: 12px;
 }
 
@@ -549,17 +552,18 @@ watch(() => [props.visible, props.loading, props.selectedTab, props.indicesData]
 .tabs button.active { background: #4ecdc4; color: #000; border-color: #4ecdc4; }
 
 .index-no-data p { margin: 0 0 8px; }
-.index-no-data p:first-child { color: #425c5f; }
-.index-definition { margin: 8px 0 0; font-size: 12px; line-height: 1.6; color: #7ba39a; }
+.index-no-data p:first-child { color: var(--jx-text); }
+.index-definition { margin: 8px 0 0; font-size: 12px; line-height: 1.6; color: var(--jx-text-muted); }
 .index-source { display: block; line-height: 1.6; }
-.index-source b { color: #264b45; }
+.index-source b { color: var(--jx-text); }
 .trend-stats { display: flex; justify-content: space-around; margin-bottom: 15px; background: rgba(0,0,0,0.2); padding: 10px; border-radius: 6px; }
 .stat-box { display: flex; flex-direction: column; align-items: center; }
 .stat-box .val { font-size: 16px; margin-top: 5px; }
 .text-red { color: #ff7675; }
 .text-green { color: #00b894; }
 
-.chart-container { height: 250px; width: 100%; }
+.period-range { color: var(--jx-text); font-weight: 600; margin: 8px 0; font-size: 13px; }
+.chart-container { height: clamp(185px, 29vh, 340px); width: 100%; }
 
 .matrix-container {
   margin-top: 10px;
@@ -583,7 +587,7 @@ watch(() => [props.visible, props.loading, props.selectedTab, props.indicesData]
 }
 
 .confusion-matrix th {
-  color: #8da3b6;
+  color: var(--jx-text-muted);
   font-weight: normal;
   background: rgba(255, 255, 255, 0.03);
 }
@@ -608,7 +612,7 @@ watch(() => [props.visible, props.loading, props.selectedTab, props.indicesData]
 .corner-new {
   position: absolute;
   font-size: 11px;
-  color: #8da3b6;
+  color: var(--jx-text-muted);
 }
 
 .corner-old {
@@ -624,7 +628,7 @@ watch(() => [props.visible, props.loading, props.selectedTab, props.indicesData]
 }
 
 .row-label {
-  color: #8da3b6;
+  color: var(--jx-text-muted);
   text-align: left !important;
   width: 60px;
 }
@@ -647,7 +651,7 @@ watch(() => [props.visible, props.loading, props.selectedTab, props.indicesData]
   gap: 10px;
   margin-top: 15px;
   font-size: 12px;
-  color: #8da3b6;
+  color: var(--jx-text-muted);
   justify-content: center;
 }
 
@@ -661,7 +665,7 @@ watch(() => [props.visible, props.loading, props.selectedTab, props.indicesData]
 .no-data {
   text-align: center;
   padding: 40px;
-  color: #8da3b6;
+  color: var(--jx-text-muted);
 }
 
 .classification-container {
@@ -683,7 +687,7 @@ watch(() => [props.visible, props.loading, props.selectedTab, props.indicesData]
 .class-title {
   font-size: 13px;
   margin-bottom: 6px;
-  color: #8da3b6;
+  color: var(--jx-text-muted);
 }
 
 .class-image-wrapper {
@@ -737,13 +741,13 @@ watch(() => [props.visible, props.loading, props.selectedTab, props.indicesData]
 }
 
 .trace-year-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 8px; }
-.trace-meta { font-size: 12px; color: #8da3b6; }
+.trace-meta { font-size: 12px; color: var(--jx-text-muted); }
 
 /* 这一年图斑盖住矿区的比例；盖不住时提醒——地类占比只描述盖住的那一部分 */
 .trace-coverage {
   margin: -2px 0 8px;
   font-size: 12px;
-  color: #8da3b6;
+  color: var(--jx-text-muted);
 }
 .trace-coverage[data-warn="true"] {
   color: #e5a24a;
@@ -767,13 +771,13 @@ watch(() => [props.visible, props.loading, props.selectedTab, props.indicesData]
 .trace-ratio-chip.zero { color: #5a7d75; background: rgba(255, 255, 255, 0.05); }
 
 .trace-revisions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-.trace-rev-chip { font-size: 11px; color: #8da3b6; background: rgba(255, 255, 255, 0.05); border-radius: 4px; padding: 2px 6px; }
+.trace-rev-chip { font-size: 11px; color: var(--jx-text-muted); background: rgba(255, 255, 255, 0.05); border-radius: 4px; padding: 2px 6px; }
 
 .ratio-series { margin-top: 14px; }
 .ratio-series-title { font-size: 13px; color: #4ecdc4; margin-bottom: 6px; }
 .ratio-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-.ratio-table th, .ratio-table td { border: 1px solid rgba(255, 255, 255, 0.06); padding: 4px 8px; text-align: center; color: #cfe3de; }
-.ratio-table .row-label { color: #8da3b6; text-align: left; white-space: nowrap; }
+.ratio-table th, .ratio-table td { border: 1px solid rgba(255, 255, 255, 0.06); padding: 4px 8px; text-align: center; color: var(--jx-text); }
+.ratio-table .row-label { color: var(--jx-text-muted); text-align: left; white-space: nowrap; }
 .ratio-table .ratio-coverage-row td { background: rgba(255, 255, 255, 0.04); }
 .ratio-table .coverage-cell[data-warn="true"] { color: #e5a24a; font-weight: 600; }
 
@@ -799,11 +803,11 @@ watch(() => [props.visible, props.loading, props.selectedTab, props.indicesData]
 
 .imagery-main { flex: 1; min-width: 0; }
 .imagery-title { font-size: 14px; margin-bottom: 4px; }
-.imagery-meta { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; color: #8da3b6; }
+.imagery-meta { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px; color: var(--jx-text-muted); }
 .imagery-name { word-break: break-all; }
 
 .imagery-side { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
-.imagery-status { font-size: 12px; color: #8da3b6; }
+.imagery-status { font-size: 12px; color: var(--jx-text-muted); }
 .imagery-download-btn {
   background: rgba(78, 205, 196, 0.15);
   border: 1px solid #4ecdc4;

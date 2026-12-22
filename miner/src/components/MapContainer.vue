@@ -2,10 +2,16 @@
   <div class="map-container" ref="mapContainer">
     <div id="map" ref="mapElement"></div>
 
-    <div class="map-legend glass-panel" :class="{ 'shifted-left': leftCollapsed }">
-      <div class="legend-item"><span class="dot treated"></span> 已治理</div>
-      <div class="legend-item"><span class="dot untreated"></span> 未治理</div>
-      <div class="legend-item"><span class="dot unknown"></span> 未知/其他</div>
+    <div class="map-legend glass-panel">
+      <label class="legend-item">
+        <input type="checkbox" v-model="boundariesVisible">
+        矿山边界 · {{ minesData.length }}
+      </label>
+      <template v-if="boundariesVisible">
+        <span v-for="entry in legend" :key="entry.label" class="legend-item">
+          <span class="dot" :style="{ backgroundColor: entry.color }"></span>{{ entry.label }} {{ entry.count }}
+        </span>
+      </template>
     </div>
     <slot />
   </div>
@@ -21,8 +27,7 @@ import { rebaseLoopbackHost } from '../navigation/geoviewNavigation.js';
 
 const props = defineProps({
   minesData: Array,
-  leftCollapsed: Boolean,
-  rightCollapsed: Boolean,
+  selectedFid: [Number, String],
   tileUrl: { type: String, default: '' },
   minZoom: { type: Number, default: 8 },
   maxZoom: { type: Number, default: 15 },
@@ -299,21 +304,37 @@ const toggleGraticule = () => {
   }
 };
 
-const getMineColor = (feature) => {
-  const status = feature.properties.status_normalized || 'unknown';
-  if (status === 'treated') return '#00b894';
-  if (status === 'untreated') return '#ff7675';
-  return '#fab1a0';
+const boundariesVisible = ref(true);
+const legend = shallowRef([]);
+const mineStyles = [
+  { label: '已治理', color: '#00b894' },
+  { label: '未治理', color: '#ff7675' },
+  { label: '未知/其他', color: '#d2a23e' },
+];
+const mineCategory = (feature) => {
+  const status = feature.properties.status_normalized;
+  return status === 'treated' ? 0 : status === 'untreated' ? 1 : 2;
 };
+const layersByFid = new Map();
+
+watch(boundariesVisible, (visible) => {
+  if (!map.value || !mineLayer.value) return;
+  if (visible) mineLayer.value.addTo(map.value);
+  else map.value.removeLayer(mineLayer.value);
+}, { flush: 'sync' });
 
 // 矿山悬浮名称（多边形层）
-const bindMinePopup = (layer, feature) => {
+// 仅在首次悬停、点选或定位时创建提示，避免每次筛选都为全部矿界分配 DOM 与监听器。
+const ensureMineTooltip = (layer) => {
+  if (layer.getTooltip()) return;
+  const feature = layer.feature;
   const name = feature.properties.mine_name || feature.properties.name || `ID: ${feature.properties.FID_1}`;
   // 矿山名来自第三方 KML/GeoJSON 导入，Leaflet 对字符串按 HTML 渲染；
   // 传 DOM 元素走 textContent，恶意名称不会进入 HTML 解析（2026-10-24 审查 P1-5）
   const tooltipEl = document.createElement('span');
   tooltipEl.textContent = name;
   layer.bindTooltip(tooltipEl, { direction: 'top', className: 'map-tooltip' });
+  layer.openTooltip();
 };
 
 // 选中的矿山：描边高亮，上一座的样式还原
@@ -388,6 +409,9 @@ const renderMapMarkers = () => {
   if (!map.value) return;
   if (mineLayer.value) map.value.removeLayer(mineLayer.value);
 
+  selectedMineLayer = null;
+  layersByFid.clear();
+  const entries = mineStyles.map(style => ({ ...style, count: 0 }));
   const geoJsonData = { type: 'FeatureCollection', features: props.minesData };
 
   // canvas 渲染器 + 命中容差：矿山多边形是真实尺度（约百米），省级视野下仅 ~2px，
@@ -405,7 +429,7 @@ const renderMapMarkers = () => {
   mineLayer.value = L.geoJSON(geoJsonData, {
     renderer: mineRenderer,
     style: (feature) => {
-      const color = getMineColor(feature);
+      const color = mineStyles[mineCategory(feature)].color;
       return {
         color,
         // 描边 2px：低缩放下多边形仅几个像素，稍粗的描边让它以真实形状可见
@@ -417,9 +441,11 @@ const renderMapMarkers = () => {
       };
     },
     onEachFeature: (feature, layer) => {
-      bindMinePopup(layer, feature);
+      entries[mineCategory(feature)].count++;
+      layersByFid.set(feature.properties.FID_1, layer);
 
       layer.on('click', () => {
+        ensureMineTooltip(layer);
         const bounds = layer.getBounds();
         const center = bounds.getCenter();
         selectMineLayer(layer);
@@ -427,6 +453,7 @@ const renderMapMarkers = () => {
       });
 
       layer.on('mouseover', (event) => {
+        ensureMineTooltip(layer);
         event.target.setStyle({ weight: 3, fillOpacity: 0.7 });
       });
       layer.on('mouseout', (event) => {
@@ -437,7 +464,10 @@ const renderMapMarkers = () => {
         }
       });
     }
-  }).addTo(map.value);
+  });
+  legend.value = entries.filter(entry => entry.count);
+  if (boundariesVisible.value) mineLayer.value.addTo(map.value);
+  if (props.selectedFid != null) selectMineLayer(layersByFid.get(props.selectedFid));
 
   if (!hasFitInitialBounds && props.minesData.length > 0) {
     fitMineLayerBounds();
@@ -448,21 +478,17 @@ const renderMapMarkers = () => {
 
 const flyToMine = (fid) => {
   if (!map.value || !mineLayer.value) return;
-  let targetLayer = null;
-  mineLayer.value.eachLayer((layer) => {
-    if (layer.feature.properties.FID_1 === fid) {
-      targetLayer = layer;
-    }
-  });
-
+  const targetLayer = layersByFid.get(fid);
   if (targetLayer) {
+    boundariesVisible.value = true;
     selectMineLayer(targetLayer);
     // 定位到能看清矿界和图斑：原先最多 15 级，400 米的矿山只占约 100 像素宽
     map.value.fitBounds(targetLayer.getBounds(), {
       padding: [48, 48],
       maxZoom: Math.min(LOCATE_MINE_MAX_ZOOM, map.value.getMaxZoom()),
     });
-    targetLayer.openTooltip();
+    if (targetLayer.getTooltip()) targetLayer.openTooltip();
+    else ensureMineTooltip(targetLayer);
     const bounds = targetLayer.getBounds();
     const center = bounds.getCenter();
     emit('select-mine', { feature: targetLayer.feature, center, bounds });
@@ -527,20 +553,19 @@ onBeforeUnmount(() => {
   background: transparent;
 }
 
-.map-legend {
+#app .dashboard .map-legend {
   position: absolute;
-  bottom: 20px;
-  left: 286px;
+  bottom: 34px;
   z-index: 10;
-  padding: 10px 15px;
   display: flex;
-  gap: 15px;
-  transition: left 0.3s;
+  max-width: calc(100% - 100px);
+  padding: 9px 12px;
+  background: var(--jx-bg-elevated);
+  font-variant-numeric: tabular-nums;
 }
 
-.map-legend.shifted-left {
-  left: 60px;
-}
+.legend-item input { accent-color: var(--jx-primary); }
+label.legend-item { cursor: pointer; font-weight: 600; }
 
 .legend-item {
   display: flex;
@@ -555,22 +580,4 @@ onBeforeUnmount(() => {
   border-radius: 50%;
 }
 
-.dot.treated {
-  background: #00b894;
-}
-
-.dot.untreated {
-  background: #ff7675;
-}
-
-.dot.unknown {
-  background: #fab1a0;
-}
-
-.glass-panel {
-  background: rgba(255, 255, 255, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 8px;
-  padding: 12px;
-}
 </style>

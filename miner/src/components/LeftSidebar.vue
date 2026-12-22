@@ -1,7 +1,7 @@
 <template>
   <aside class="sidebar left-sidebar">
     <div class="sidebar-header">
-      <h2>数据概览</h2>
+      <h2>矿山查询</h2>
     </div>
 
     <div class="sidebar-content">
@@ -9,44 +9,10 @@
         {{ dataLoadError }}
       </div>
 
-      <!-- 快捷操作区 -->
-      <div class="action-panel" style="margin-bottom: 10px;">
-        <button type="button" class="action-btn add-btn" :disabled="!canStartInference" :title="inferenceUnavailableReason" @click="$emit('open-inference')">
-          <i class="icon">+</i> 添加矿山与解译
-        </button>
-        <p v-if="inferenceUnavailableReason" class="panel-empty" role="status">{{ inferenceUnavailableReason }}</p>
-        <button type="button" class="action-btn trend-btn" @click="$emit('open-trend-report')">
-          <i class="icon">↗</i> 趋势统计与导出
-        </button>
-      </div>
-
-      <!-- 核心指标卡片 -->
-      <div class="metric-grid">
-        <div class="metric-card">
-          <div class="metric-label">矿山总数</div>
-          <div class="metric-value text-cyan">{{ mineTotal }}</div>
-          <div class="metric-unit">个</div>
-        </div>
-        <div class="metric-card">
-          <div class="metric-label">监测面积</div>
-          <div class="metric-value text-blue">{{ formatAreaKm2(overviewArea) }}</div>
-        </div>
-        <div class="metric-card">
-          <div class="metric-label">已治理</div>
-          <div class="metric-value text-green">{{ treatedCount }}</div>
-          <div class="metric-unit">个</div>
-        </div>
-        <div class="metric-card">
-          <div class="metric-label">治理率</div>
-          <div class="metric-value text-yellow">{{ mineTotal ? ((treatedCount / mineTotal) * 100).toFixed(1) : 0 }}</div>
-          <div class="metric-unit">%</div>
-        </div>
-      </div>
-
       <!-- 筛选控制区 -->
       <div class="control-panel glass-panel">
         <div class="panel-header">
-          <h3>筛选查询</h3>
+          <h3>筛选矿区</h3>
           <button type="button" class="reset-btn" @click="emitReset">重置</button>
         </div>
         <div class="filter-group">
@@ -72,10 +38,52 @@
           </select>
         </div>
         <div class="search-box">
-          <input type="text" :value="searchMineId" @input="$emit('update:searchMineId', $event.target.value)" placeholder="输入矿山名称或ID..." @keyup.enter="emitSearch">
-          <button type="button" @click="emitSearch">查</button>
+          <input type="text" :value="searchMineId" @input="$emit('update:searchMineId', $event.target.value)" aria-label="矿山名称或 ID" placeholder="矿山名称或 ID" @keyup.enter="emitSearch">
+          <button type="button" @click="emitSearch">定位</button>
         </div>
         <small v-if="searchPending" role="status">地图加载中，完成后将自动定位</small>
+        <small v-else-if="searchError" role="alert">{{ searchError }}</small>
+        <details class="mine-results">
+          <summary>矿山列表 · 最多显示 8 条</summary>
+          <button v-for="item in matches" :key="item.id" type="button" @click="$emit('locate', item.id)">
+            <span>{{ item.name || '未命名矿山' }}</span> {{ item.id }}
+          </button>
+          <small v-if="!matches.length">当前筛选下无匹配矿山</small>
+        </details>
+      </div>
+
+      <!-- 快捷操作区 -->
+      <div class="action-panel" style="margin-bottom: 10px;">
+        <button type="button" class="action-btn add-btn" :disabled="!canStartInference" :title="inferenceUnavailableReason" @click="$emit('open-inference')">
+          <i class="icon">+</i> 添加矿山与解译
+        </button>
+        <p v-if="inferenceUnavailableReason" class="panel-empty" role="status">{{ inferenceUnavailableReason }}</p>
+        <button type="button" class="action-btn trend-btn" @click="$emit('open-trend-report')">
+          <i class="icon">↗</i> 趋势统计与导出
+        </button>
+      </div>
+
+      <!-- 核心指标卡片 -->
+      <div class="metric-grid">
+        <div class="metric-card">
+          <div class="metric-label">项目矿山总数</div>
+          <div class="metric-value text-cyan">{{ mineTotal }}</div>
+          <div class="metric-unit">个</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">监测面积</div>
+          <div class="metric-value text-blue">{{ formatAreaKm2(overviewArea) }}</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">已治理</div>
+          <div class="metric-value text-green">{{ treatedCount }}</div>
+          <div class="metric-unit">个</div>
+        </div>
+        <div class="metric-card">
+          <div class="metric-label">治理率</div>
+          <div class="metric-value text-yellow">{{ mineTotal && treatedCount != null ? ((treatedCount / mineTotal) * 100).toFixed(1) : '—' }}</div>
+          <div class="metric-unit">%</div>
+        </div>
       </div>
 
       <!-- 统计列表：与右栏同款横向条形（statBarOption 共享构建器） -->
@@ -116,6 +124,9 @@ import { makeStatBarOption } from './statBarOption.js';
 import { formatAreaKm2 } from '../utils/areaDisplay.js';
 
 const props = defineProps({
+  theme: String,
+  matches: Array,
+  searchError: String,
   mineTotal: Number,
   overviewArea: Number,
   treatedCount: Number,
@@ -142,6 +153,7 @@ const emit = defineEmits([
   'apply-filters',
   'reset-filters',
   'search',
+  'locate',
   'open-inference',
   'open-trend-report'
 ]);
@@ -186,13 +198,13 @@ const rankRows = () =>
 const miningRows = () => (props.miningMethodList || []).slice(0, 5);
 
 watch(
-  () => props.restorationMethodList,
+  () => [props.restorationMethodList, props.theme],
   () => nextTick(() => rankChart.render(rankRows().map((item) => item.name), rankRows().map((item) => item.count))),
   { deep: true },
 );
 
 watch(
-  () => props.miningMethodList,
+  () => [props.miningMethodList, props.theme],
   () => nextTick(() => miningChart.render(miningRows().map((item) => item.name), miningRows().map((item) => item.value))),
   { deep: true },
 );
@@ -341,6 +353,7 @@ onBeforeUnmount(() => {
 }
 .search-box { display: flex; gap: 5px; margin-top: 15px; }
 .search-box input {
+  min-width: 0;
   flex: 1;
   background: rgba(0,0,0,0.3);
   border: 1px solid rgba(255,255,255,0.2);
@@ -348,7 +361,24 @@ onBeforeUnmount(() => {
   padding: 6px;
   border-radius: 4px;
 }
-.search-box button { background: #4ecdc4; border: none; border-radius: 4px; cursor: pointer; }
+.mine-results { font-size: 13px; margin-top: 10px; color: var(--jx-text-muted); }
+.mine-results summary { cursor: pointer; }
+.mine-results button {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  border: 0;
+  border-bottom: 1px solid var(--jx-border);
+  background: transparent;
+  color: var(--jx-primary);
+  padding: 7px 4px;
+  cursor: pointer;
+}
+.mine-results button:hover { background: var(--jx-surface-muted); }
+.mine-results span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+small[role="alert"] { color: var(--jx-danger); }
+.search-box button { padding: 0 9px; background: #4ecdc4; border: none; border-radius: 4px; cursor: pointer; }
 
 /* 弹性面板：TOP5 条形图吃掉侧栏剩余高度，柱体随图幅加粗，底部不再留白；
    矮屏时 min-height 托底、整栏滚动 */

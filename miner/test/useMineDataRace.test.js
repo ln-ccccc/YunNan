@@ -88,3 +88,19 @@ test('stats 失败不推翻已渲染的地图，只报统计错误', async () =>
   // 错误要浮出来（取服务端 msg 口径），但地图不因此清空
   assert.ok(dataLoadError.value, 'stats 失败必须给出可见错误');
 });
+
+test('上次定位的矿山 ID 不会把切换后的州市筛成空集', () => {
+  const model = useMineData(() => 1);
+  const first = { properties: { FID_1: 1, SHI: '甲市' } };
+  const second = { properties: { FID_1: 2, SHI: '乙市', status_normalized: 'treated' } };
+  model.allMinesData.value = [first, second];
+  model.searchMineId.value = '1';
+  model.filterCity.value = '乙市';
+  model.applyFilters();
+  assert.deepEqual(model.filteredMinesData.value, [second]);
+  model.filterStatus.value = 'untreated';
+  model.applyFilters();
+  assert.deepEqual(model.filteredMinesData.value, []);
+  model.resetFilters();
+  assert.deepEqual(model.filteredMinesData.value, [first, second]);
+});

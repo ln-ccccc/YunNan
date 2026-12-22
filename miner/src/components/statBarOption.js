@@ -1,6 +1,10 @@
 import * as echarts from 'echarts';
 import { escapeHtml } from '../utils/displayHelpers.js';
 
+export function chartTextColor() {
+  return globalThis.getComputedStyle?.(globalThis.document.documentElement).getPropertyValue('--jx-text-muted').trim() || '#4b6569';
+}
+
 // 横向条形图：长类目名换行不截断，tooltip 限制在面板内。
 // 右栏（修复后地类/开采方式统计）与左栏（修复方式 TOP5）共用，保证柱状图风格一致。
 export function makeStatBarOption({ names, values, unit = '个' }) {
@@ -37,7 +41,7 @@ export function makeStatBarOption({ names, values, unit = '个' }) {
         show: true,
         lineStyle: { color: 'rgba(136, 169, 162, 0.12)', type: 'dashed' },
       },
-      axisLabel: { color: '#61767b', fontSize: 10, margin: 8, hideOverlap: true },
+      axisLabel: { color: chartTextColor(), fontSize: 10, margin: 8, hideOverlap: true },
     },
     yAxis: {
       type: 'category',
@@ -47,7 +51,7 @@ export function makeStatBarOption({ names, values, unit = '个' }) {
       axisLine: { show: false },
       axisTick: { show: false },
       axisLabel: {
-        color: '#4b6569',
+        color: chartTextColor(),
         fontSize: 11,
         margin: 10,
         width: 96,
