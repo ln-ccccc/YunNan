@@ -229,8 +229,8 @@ import { saveBlobAsFile } from '../utils/blobDownload.js';
 import { actionTarget, createSelectionGate, createSlice, INVALIDATION } from '../projectWorkspace/projectWorkspaceViewModel.js';
 import { getSelectedProjectId, setSelectedProjectId } from '../services/projectSelectionStore.js';
 
-defineProps({ username: { type: String, default: '' } });
-const emit = defineEmits(['open-map', 'logout', 'map-context']);
+const props = defineProps({ requestedProjectId: Number });
+const emit = defineEmits(['open-map']);
 const rawMinerApiBase = import.meta.env.VITE_MINER_API_BASE_URL;
 const minerApiBase = rawMinerApiBase ? String(rawMinerApiBase).replace(/\/$/, '') : '';
 const api = createProjectWorkspaceApi({
@@ -464,7 +464,7 @@ async function loadProjects(preferredProjectId = null, { refreshStats = true } =
   if (refreshStats) statsPanelRef.value?.fetchOverview?.();
   if (!await loadProjectList(revision) || listSlice.error) return;
   const items = listSlice.data?.items || [];
-  const requested = preferredProjectId || currentProjectId.value || getSelectedProjectId();
+  const requested = preferredProjectId || currentProjectId.value || props.requestedProjectId || getSelectedProjectId();
   const preferred = items.find((item) => Number(item.id) === Number(requested))?.id ?? items[0]?.id;
   if (preferred) await selectProject(preferred);
   else {
@@ -483,8 +483,14 @@ async function refreshProjectListForForm(preferredProjectId, revision) {
   return currentProjectId.value === Number(preferredProjectId);
 }
 
-watch(() => overview.value?.capabilities?.can_open_map ? currentProjectId.value : null,
-  (id) => emit('map-context', id));
+const mapProjectId = computed(() => overview.value?.capabilities?.can_open_map ? currentProjectId.value : null);
+const switchBlocked = computed(() => showProjectForm.value || savingDataset.value || spatialUi.busy || projectOperationBusy.value);
+defineExpose({ projects, currentProjectId, mapProjectId, switchBlocked, selectProject });
+
+watch(() => props.requestedProjectId, (id) => {
+  if (!id || id === currentProjectId.value || switchBlocked.value) return;
+  if (projects.value.some(item => Number(item.id) === id)) selectProject(id);
+});
 
 const activePanel = ref('project-overview');
 // 首次访问再请求数据，之后保留未提交的表单和筛选。

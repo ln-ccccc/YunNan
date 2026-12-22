@@ -1,107 +1,65 @@
 <template>
   <header class="header">
-    <div class="header-left">
-      <div class="logo-area">
-        <h1 class="title">废弃矿山生态自然恢复过程管理系统V1.0</h1>
-      </div>
-    </div>
-    <div class="header-right">
-      <div class="time-widget">{{ currentDate }} {{ currentTime }}</div>
-      <div class="user-profile">
-        <span class="role">{{ username || '管理员' }}</span>
-      </div>
-      <button
-        v-if="username"
-        class="secondary-btn"
-        type="button"
-        @click="$emit('logout')"
-      >
-        <span>退出登录</span>
-      </button>
-      <button
-        v-if="secondaryActionLabel"
-        class="secondary-btn"
-        type="button"
-        @click="$emit('secondary-action')"
-      >
-        <span>{{ secondaryActionLabel }}</span>
-      </button>
-    </div>
+    <h1 class="title">矿山地图</h1>
+    <select
+      aria-label="切换地图项目"
+      :value="projectId"
+      :disabled="disabled || !projects.length"
+      title="切换项目，地图未就绪时返回工作台"
+      @change="switchProject"
+    >
+      <option v-if="!projects.some(item => Number(item.id) === projectId)" :value="projectId">
+        项目 {{ projectId }}
+      </option>
+      <option v-for="item in projects" :key="item.id" :value="item.id">
+        {{ item.name }} · {{ item.id }}
+      </option>
+    </select>
+    <button v-if="secondaryActionLabel" type="button" class="secondary-btn" @click="$emit('secondary-action')">
+      {{ secondaryActionLabel }}
+    </button>
   </header>
 </template>
 
 <script setup>
-defineProps({
-  currentDate: String,
-  currentTime: String,
-  username: {
-    type: String,
-    default: '',
-  },
-  secondaryActionLabel: {
-    type: String,
-    default: '',
-  },
+const props = defineProps({
+  projects: { type: Array, required: true },
+  projectId: { type: Number, required: true },
+  disabled: Boolean,
+  secondaryActionLabel: String,
 });
 
-defineEmits(['secondary-action', 'logout']);
+const emit = defineEmits(['secondary-action', 'switch-project']);
+
+function switchProject(event) {
+  const next = Number(event.target.value);
+  // 旧地图仍可见时保留原项目名，等服务端确认能力后再切换。
+  event.target.value = String(props.projectId);
+  emit('switch-project', next);
+}
 </script>
 
 <style scoped>
 .header {
-  height: 60px;
-  /* 同 LeftSidebar：移除 backdrop-filter 避免 GPU 合成伪影 */
-  background: rgba(10, 25, 41, 0.97);
-  border-bottom: 1px solid var(--border-color);
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 0 20px;
-  z-index: 2000;
-}
-
-.header-left,
-.header-right {
   display: flex;
   align-items: center;
-  gap: 20px;
-}
-
-.logo-area {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.title {
-  font-size: 20px;
-  font-weight: 600;
-  letter-spacing: 0;
-  margin: 0;
-  background: linear-gradient(90deg, #fff, #4ecdc4);
-  -webkit-background-clip: text;
-  color: transparent;
-}
-
-.secondary-btn {
-  border: none;
+  gap: 16px;
+  min-height: 52px;
   padding: 8px 16px;
-  border-radius: 4px;
-  color: #fff;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 500;
-  transition: transform 0.2s, box-shadow 0.2s;
 }
-
+.title { font-size: 18px; font-weight: 600; }
+select {
+  font: inherit;
+  font-size: 14px;
+  padding: 7px 10px;
+  min-width: 0;
+  width: min(36vw, 460px);
+  border: 1px solid var(--jx-border);
+}
 .secondary-btn {
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-}
-
-.secondary-btn:hover {
-  box-shadow: 0 4px 12px rgba(9, 132, 227, 0.25);
+  margin-left: auto;
+  padding: 8px 12px;
+  border: 1px solid var(--jx-border);
+  cursor: pointer;
 }
 </style>

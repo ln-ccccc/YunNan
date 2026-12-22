@@ -66,10 +66,9 @@
       <div v-show="currentView === 'projects' || currentView === 'map'" class="workspace-routed">
         <ProjectWorkspace
           v-show="currentView === 'projects'"
-          :username="sessionState.username"
           @open-map="openMapView"
-          @map-context="workspaceMapId = $event"
-          @logout="handleLogout"
+          ref="workspace"
+          :requested-project-id="selectedProjectId || (currentView === 'projects' ? getSelectedProjectId() : null)"
         />
         <MapDashboard
           v-if="selectedProjectId"
@@ -77,10 +76,11 @@
           ref="mapDashboardRef"
           :key="selectedProjectId"
           :project-id="selectedProjectId"
-          :username="sessionState.username"
+          :projects="workspace?.projects || []"
+          :switch-blocked="switchingProject || workspace?.switchBlocked"
+          @switch-project="switchMapProject"
           headerActionLabel="返回项目工作台"
           @back-to-projects="returnToProjectsView"
-          @logout="handleLogout"
         />
       </div>
       <EditingView v-if="currentView === 'editing'" @go-projects="navigateToView(navItems[0])" />
@@ -101,6 +101,7 @@
 
 <script setup>
 import axios from 'axios';
+import { getSelectedProjectId } from './services/projectSelectionStore.js';
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 
 import { resolveInitialView } from './auth/authGuards.js';
@@ -134,8 +135,24 @@ const navItems = NAV_ITEMS;
 const primaryNavItems = PRIMARY_NAV_ITEMS;
 const toolNavItems = TOOL_NAV_ITEMS;
 const toolsExpanded = ref(false);
-const lastProjectId = ref(null);
-const workspaceMapId = ref(null);
+const workspace = ref(null);
+const switchingProject = ref(false);
+const workspaceMapId = computed(() => workspace.value?.mapProjectId);
+
+async function switchMapProject(projectId) {
+  const target = workspace.value;
+  if (!target || target.switchBlocked || switchingProject.value) return;
+  const previous = selectedProjectId.value;
+  switchingProject.value = true;
+  try {
+    await target.selectProject(projectId);
+    if (currentView.value !== 'map' || previous !== selectedProjectId.value || target !== workspace.value) return;
+    if (target.mapProjectId === projectId) await openMapView(projectId);
+    else returnToProjectsView();
+  } finally {
+    switchingProject.value = false;
+  }
+}
 const navIconPaths = {
   projects: 'M3 7h7l2-3h9v16H3z M3 9h18',
   map: 'M9 3 3 5v16l6-2 6 2 6-2V3l-6 2-6-2 M9 3v16 M15 5v16',
@@ -163,7 +180,13 @@ const handlePrimaryNav = (item) => {
     return;
   }
   if (item.key === 'map') {
-    const target = currentView.value === 'projects' ? workspaceMapId.value : lastProjectId.value;
+    if (currentView.value === 'map') return;
+    const requested = getSelectedProjectId();
+    if (currentView.value !== 'projects' && requested && requested !== workspace.value?.currentProjectId) {
+      returnToProjectsView();
+      return;
+    }
+    const target = workspaceMapId.value;
     if (target) {
       openMapView(target);
     } else {
@@ -176,9 +199,10 @@ const handlePrimaryNav = (item) => {
 };
 
 // 侧栏自适应：≤1100px 折叠为图标条（恢复旧版 Home.vue 的响应式行为，AppShell 化时曾丢失）
-const navCollapsed = ref(false);
+const narrowScreen = ref(false);
+const navCollapsed = computed(() => narrowScreen.value || currentView.value === 'map');
 const syncNavCollapse = () => {
-  navCollapsed.value = document.documentElement.clientWidth <= 1100;
+  narrowScreen.value = document.documentElement.clientWidth <= 1100;
 };
 const showSidebar = computed(() => currentView.value !== 'login');
 const placeholderItem = computed(() => {
@@ -192,6 +216,7 @@ let responseInterceptorId = null;
 const navigateToLogin = (message = '') => {
   sessionState.value = { authenticated: false, username: '' };
   currentView.value = 'login';
+  selectedProjectId.value = null;
   authError.value = message;
   if (window.location.hash !== VIEW_HASH.projects) {
     window.history.replaceState(null, '', VIEW_HASH.projects);
@@ -231,7 +256,6 @@ const openMapView = async (projectId, mineFid = null, options = {}) => {
   }
   if (!projectId) return;
   selectedProjectId.value = Number(projectId);
-  lastProjectId.value = selectedProjectId.value;
   pendingFocusMineFid.value = mineFid;
   currentView.value = 'map';
   syncHash('map');
@@ -248,9 +272,6 @@ const returnToProjectsView = () => {
 
 const handleHashChange = async () => {
   selectedProjectId.value = parseProjectIdFromHash(window.location.hash);
-  if (selectedProjectId.value !== null) {
-    lastProjectId.value = selectedProjectId.value;
-  }
   currentView.value = sessionState.value.authenticated
     ? resolveViewFromHash(window.location.hash)
     : 'login';
@@ -313,9 +334,6 @@ onMounted(async () => {
   try {
     sessionState.value = await fetchSession();
     selectedProjectId.value = parseProjectIdFromHash(window.location.hash);
-    if (selectedProjectId.value !== null) {
-      lastProjectId.value = selectedProjectId.value;
-    }
     currentView.value = resolveInitialView({
       authenticated: sessionState.value.authenticated,
       hash: window.location.hash,

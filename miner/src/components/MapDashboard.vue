@@ -2,12 +2,12 @@
   <div ref="dashboard" class="dashboard" :class="{ 'window-map': windowMap }">
     <TheHeader
       v-show="!expanded"
-      :currentDate="currentDate"
-      :currentTime="currentTime"
-      :username="username"
+      :projects="projects"
+      :project-id="projectId"
+      :disabled="switchBlocked || inferenceRunning"
+      @switch-project="emit('switch-project', $event)"
       :secondaryActionLabel="headerActionLabel"
       @secondary-action="emit('back-to-projects')"
-      @logout="emit('logout')"
     />
 
     <main class="main-container">
@@ -164,7 +164,6 @@ import MineDetailModal from './MineDetailModal.vue';
 import InferenceModal from './InferenceModal.vue';
 import TrendReportModal from './TrendReportModal.vue';
 
-import { useClock } from '../composables/useClock';
 import { useMineData } from '../composables/useMineData';
 import { createWindowResizeListener } from '../composables/windowResizeListener.js';
 import { useProjectInference } from '../composables/useProjectInference.js';
@@ -174,17 +173,15 @@ const props = defineProps({
     type: Number,
     required: true,
   },
+  projects: { type: Array, default: () => [] },
+  switchBlocked: Boolean,
   headerActionLabel: {
-    type: String,
-    default: '',
-  },
-  username: {
     type: String,
     default: '',
   },
 });
 
-const emit = defineEmits(['back-to-projects', 'logout']);
+const emit = defineEmits(['back-to-projects', 'switch-project']);
 
 
 const showMineDetail = ref(false);
@@ -285,10 +282,6 @@ const {
   canStartInference, inferenceUnavailableReason, refreshInferenceAvailability,
   loadImageryAssets: loadInferenceImagery,
 } = useProjectInference(() => props.projectId);
-
-const {
-  currentDate, currentTime,
-} = useClock();
 
 const {
   allMinesData,
