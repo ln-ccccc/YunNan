@@ -1,14 +1,24 @@
 import {request} from  "@/api/request.js"
 
-export function historyGetPage(page,limit,type){
+export function historyGetPage(page,limit,type,projectId){
     return request({
         method:'GET',
         url:'/api/history/list',
         params:{
             page:page,
             limit:limit,
-            type:type
+            type:type,
+            ...(projectId ? { project_id: projectId } : {})
         }
+    })
+}
+
+// 光谱历史的逐矿明细：记录里只存摘要，展开时按记录编号读取；silent 免去全屏加载
+export function historySpectralStats(recordId){
+    return request({
+        method:'GET',
+        url:`/api/history/spectral_stats/${recordId}`,
+        silent:true
     })
 }
 
