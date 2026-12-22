@@ -27,12 +27,12 @@
         <p class="muted-text">KML、GeoJSON 上限 50 MiB。KMZ 上限 44 MiB，限一个未加密的单图层 KML，解压后不超过 50 MiB。预览确认后会导入文件中的全部矿山。</p>
         <p v-if="mineFileName" class="selected-file">已选择：{{ mineFileName }}</p>
 
-        <div v-if="minePreview" class="mapping-grid">
+        <form v-if="minePreview" class="mapping-grid" @submit.prevent="importMine">
           <p>识别到 {{ minePreview.feature_count }} 座矿山，CRS：{{ minePreview.crs || '--' }}</p>
           <label v-for="target in mappingTargets" :key="target.key">
             {{ target.label }}
-            <select v-model="mineFieldMapping[target.key]" :disabled="busy || !canConfigure">
-              <option value="">不映射</option>
+            <select v-model="mineFieldMapping[target.key]" :required="target.key === 'fid'" :disabled="busy || !canConfigure">
+              <option value="">{{ target.key === 'fid' ? '请选择唯一 ID（必填）' : '不映射' }}</option>
               <option v-for="field in minePreview.field_names || []" :key="field" :value="field">
                 {{ field }}
               </option>
@@ -40,16 +40,19 @@
           </label>
           <button
             class="primary-btn"
-            type="button"
-            :disabled="busy || !canConfigure || !mineFileContent || !mineFieldMapping.fid"
-            @click="importMine"
+            type="submit"
+            :disabled="busy || !canConfigure || !mineFileContent"
           >
             {{ busy ? '导入中…' : '确认导入全部矿山' }}
           </button>
-        </div>
+        </form>
       </section>
 
       <section v-else-if="wizardStep === 3" class="wizard-panel">
+        <div v-if="spatial?.map_ready" class="action-row">
+          <span class="muted-text">新底图激活前仍使用当前底图。</span>
+          <button type="button" class="link-btn" :disabled="busy" @click="syncWizardStep()">取消更换</button>
+        </div>
         <div class="action-row">
           <button class="secondary-btn" type="button" :disabled="busy || !canConfigure" @click="$emit('load-basemap-candidates')">
             刷新导入目录
@@ -126,9 +129,13 @@
       </section>
 
       <section v-else class="wizard-panel">
-        <p v-if="spatial?.map_ready" class="success-text">矿山和底图均已激活，项目地图可用。</p>
-        <template v-else-if="spatialJobs.length">
-          <article v-for="job in spatialJobs" :key="job.id" class="job-item">
+        <div v-if="spatial?.map_ready" class="action-row">
+          <span class="success-text">矿山和底图均已激活，项目地图可用。</span>
+          <button v-if="canConfigure && !runningJobs.length" class="secondary-btn" type="button"
+            :disabled="busy" @click="replaceBasemap">更换底图</button>
+        </div>
+        <template v-if="visibleJobs.length">
+          <article v-for="job in visibleJobs" :key="job.id" class="job-item">
             <p>阶段：{{ formatSpatialStage(job.stage) }} · 状态：{{ formatJobStatus(job.status) }}</p>
             <template v-if="isRunningJob(job)">
               <progress :value="progressValue(job.progress)" max="100"></progress>
@@ -153,7 +160,7 @@
             </div>
           </article>
         </template>
-        <p v-else class="muted-text">等待空间处理任务。</p>
+        <p v-else-if="!spatial?.map_ready" class="muted-text">等待空间处理任务。</p>
       </section>
 
       <p v-if="displayError" class="error-text">{{ displayError }}</p>
@@ -366,6 +373,13 @@ const localError = ref('');
 const mineFieldMapping = ref(createEmptyMapping());
 
 const spatialJobs = computed(() => Array.isArray(props.spatial?.jobs) ? props.spatial.jobs : []);
+const runningJobs = computed(() => spatialJobs.value.filter(isRunningJob));
+const visibleJobs = computed(() => {
+  if (!props.spatial?.map_ready) return spatialJobs.value;
+  if (runningJobs.value.length) return runningJobs.value;
+  const latest = spatialJobs.value[0];
+  return latest && canRetryJob(latest) ? [latest] : [];
+});
 const latestTerminalJob = computed(() => (
   spatialJobs.value.find((job) => ['failed', 'cancelled'].includes(job?.status)) || null
 ));
@@ -376,6 +390,7 @@ watch(
   (isOpen) => {
     if (isOpen) syncWizardStep({ refreshCandidates: true });
   },
+  { immediate: true },
 );
 
 watch(
@@ -389,10 +404,9 @@ watch(
   () => props.minePreview,
   (preview) => {
     if (!preview) return;
-    mineFieldMapping.value = {
-      ...createEmptyMapping(),
-      ...(preview.suggested_mapping || {}),
-    };
+    mineFieldMapping.value = Object.fromEntries(
+      mappingTargets.map(({ key }) => [key, preview.suggested_mapping?.[key] ?? '']),
+    );
   },
   { immediate: true },
 );
@@ -403,6 +417,12 @@ function createEmptyMapping() {
 
 function toggleOpen() {
   emit('update:open', !props.open);
+}
+
+function replaceBasemap() {
+  if (props.busy || !props.canConfigure || runningJobs.value.length) return;
+  wizardStep.value = 3;
+  emit('load-basemap-candidates');
 }
 
 function replaceMineBoundary() {
@@ -465,6 +485,7 @@ async function handleMineFile(event) {
 }
 
 function importMine() {
+  if (!mineFieldMapping.value.fid || props.busy || !props.canConfigure || !mineFileContent.value) return;
   emit('import-mine', {
     filename: mineFileName.value,
     content: mineFileContent.value,
@@ -569,6 +590,10 @@ function formatFileSize(value) {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.action-row {
+  flex-wrap: wrap;
 }
 
 .panel-title-row {
@@ -743,6 +768,12 @@ button {
   border: none;
   background: var(--jx-primary);
   color: var(--jx-primary-ink);
+}
+
+.primary-btn:disabled,
+.secondary-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .secondary-btn {

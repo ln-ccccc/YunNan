@@ -11,7 +11,8 @@ import {
   exportOutcomePendingMessage,
   isExportOutcomeUncertain,
 } from '../src/projectWorkspace/exportRequestFeedback.js';
-import { shouldUseChunkedUpload } from '../src/utils/basemapChunking.js';
+import { formatJobStatus, formatSpatialResourceStatus, formatSpatialStage } from '../src/utils/projectStatusLabels.js';
+import { exceedsChunkedUploadLimit, shouldUseChunkedUpload } from '../src/utils/basemapChunking.js';
 import { formatAreaKm2 } from '../src/utils/areaDisplay.js';
 import { formatLandClass } from '../src/utils/landClassLabels.js';
 import { saveBlobAsFile } from '../src/utils/blobDownload.js';
@@ -20,7 +21,7 @@ import { rememberInterpretationReturn, takeInterpretationReturn } from '../src/u
 import { workspaceErrorMessage } from '../src/projectWorkspace/requestErrorMessage.js';
 import { basemapUploadFailureMessage } from '../src/projectWorkspace/spatialUploadFeedback.js';
 
-function setupComponent(filename, axios, extras = {}) {
+function setupComponent(filename, axios, extras = {}, props = {}) {
   const source = fs.readFileSync(new URL(`../src/components/${filename}`, import.meta.url), 'utf8');
   const { descriptor } = parse(source);
   const dependencies = {
@@ -29,6 +30,10 @@ function setupComponent(filename, axios, extras = {}) {
     axios,
     createProjectWorkspaceApi,
     shouldUseChunkedUpload,
+    exceedsChunkedUploadLimit,
+    formatJobStatus,
+    formatSpatialResourceStatus,
+    formatSpatialStage,
     saveBlobAsFile,
     formatAreaKm2,
     formatLandClass,
@@ -67,7 +72,7 @@ function setupComponent(filename, axios, extras = {}) {
   const component = new Function('dependencies', `with (dependencies) { ${script} }`)(dependencies);
   const emissions = [];
   const emit = (...args) => emissions.push(args);
-  const bindings = component.setup({}, { expose: () => {}, emit });
+  const bindings = component.setup(props, { expose: () => {}, emit });
   const context = Vue.proxyRefs({ ...bindings, $emit: emit });
   const render = new Function('Vue', compile(descriptor.template.content, {
     mode: 'function', prefixIdentifiers: true,
@@ -472,4 +477,36 @@ test('空项目跳过矿界请求，导入后重新读取', async () => {
   missing = false;
   await vm.refreshCurrent(['spatial', 'mineOptions']);
   assert.equal(loads, 1);
+});
+
+test('底图已激活时可以重新选图，切片期间仍可查看进度且不能重复更换', async () => {
+  const props = Vue.reactive({ open: true, canConfigure: true, spatial: { map_ready: true, jobs: [] } });
+  const { bindings, emissions } = setupComponent('projectWorkspace/ProjectSpatialResources.vue', null, {}, props);
+  assert.equal(bindings.wizardStep.value, 4);
+  bindings.replaceBasemap();
+  assert.equal(bindings.wizardStep.value, 3);
+  assert.deepEqual(emissions, [['load-basemap-candidates']]);
+  const job = { id: 1, status: 'running', progress: 33 };
+  props.spatial = { map_ready: true, jobs: [job] };
+  await Vue.nextTick();
+  bindings.replaceBasemap();
+  assert.equal(bindings.wizardStep.value, 4);
+  assert.deepEqual(bindings.visibleJobs.value, [job]);
+  assert.equal(emissions.length, 1);
+});
+
+test('矿界预览选择唯一 ID 后立即提交使用最新字段，未选择或忙碌时不提交', () => {
+  const props = Vue.reactive({ canConfigure: true, minePreview: { suggested_mapping: { fid: null } } });
+  const { bindings, emissions } = setupComponent('projectWorkspace/ProjectSpatialResources.vue', null, {}, props);
+  bindings.mineFileName.value = '示例.kmz';
+  bindings.mineFileContent.value = 'c2FtcGxl';
+  bindings.importMine();
+  assert.equal(emissions.length, 0);
+  bindings.mineFieldMapping.value.fid = 'Name';
+  bindings.importMine();
+  props.busy = true;
+  bindings.importMine();
+  assert.equal(emissions.length, 1);
+  assert.equal(emissions[0][0], 'import-mine');
+  assert.equal(emissions[0][1].field_mapping.fid, 'Name');
 });
