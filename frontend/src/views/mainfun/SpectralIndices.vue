@@ -59,16 +59,39 @@
     <Tabinfor>
       <template #left>
         <div id="sub-title">
-          结果与历史
+          {{ spectralHistoryTitle(projectId) }}
         </div>
       </template>
       <template #right>
         <span class="go-bold">
           <i class="iconfont icon-shuaxin" style="padding-right:55px" @click="getMore"><span class="hidden-sm-and-down">点击刷新</span></i>
         </span>
+        <span
+          v-if="projectId"
+          class="scope-link"
+          role="button"
+          tabindex="0"
+          @click="showAllHistory"
+          @keyup.enter="showAllHistory"
+        >查看全部光谱历史</span>
       </template>
     </Tabinfor>
     <el-divider />
+    <p
+      v-if="historyError"
+      class="history-error"
+      role="alert"
+    >
+      {{ historyError }}
+      <span
+        v-if="projectId"
+        class="scope-link"
+        role="button"
+        tabindex="0"
+        @click="showAllHistory"
+        @keyup.enter="showAllHistory"
+      >查看全部光谱历史</span>
+    </p>
     <ImgShow :img-arr="imgArr" @delete-item="deleteHistoryItem" />
     </div>
   </div>
@@ -78,6 +101,7 @@
 import { createSrc, imgUpload } from "@/api/upload";
 import { getUploadImg } from "@/utils/getUploadImg";
 import { readProjectId } from "@/utils/interpretationContext.mjs";
+import { spectralHistoryTitle } from "@/utils/spectralHistory.mjs";
 import { historyDeleteOne } from "@/api/history";
 import Tabinfor from "@/components/Tabinfor";
 import WorkflowTrack from "@/components/WorkflowTrack.vue";
@@ -108,6 +132,8 @@ export default {
       ],
       fileList: [],
       imgArr: [],
+      historyRequest: 0,
+      historyError: "",
       projectId: readProjectId(window.location.search),
       indexType: "NDVI",
       year: "",
@@ -127,8 +153,13 @@ export default {
     imgUpload,
     getUploadImg,
     historyDeleteOne,
+    spectralHistoryTitle,
     getMore() {
       this.getUploadImg("光谱指数计算");
+    },
+    // 离开项目范围回到全局历史：去掉 project_id，页面随之重建、不残留上一个项目的记录
+    showAllHistory() {
+      this.$router.push({ name: "SpectralIndices" });
     },
     deleteHistoryItem(item) {
       const rid = item?.id;
@@ -225,5 +256,26 @@ export default {
 
 .option-row {
   margin-top: 25px;
+}
+
+.scope-link {
+  color: var(--primary-color);
+  font-size: 14px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.scope-link:focus-visible {
+  outline: 2px solid var(--primary-color);
+  outline-offset: 2px;
+}
+
+.history-error {
+  margin: 0 0 10px;
+  color: var(--error-color);
+}
+
+.history-error .scope-link {
+  margin-left: 12px;
 }
 </style>
