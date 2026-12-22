@@ -164,6 +164,7 @@ import MineDetailModal from './MineDetailModal.vue';
 import InferenceModal from './InferenceModal.vue';
 import TrendReportModal from './TrendReportModal.vue';
 
+import { rememberMapView } from './mapViewMemory.js';
 import { useMineData } from '../composables/useMineData';
 import { createWindowResizeListener } from '../composables/windowResizeListener.js';
 import { useProjectInference } from '../composables/useProjectInference.js';
@@ -175,6 +176,7 @@ const props = defineProps({
   },
   projects: { type: Array, default: () => [] },
   switchBlocked: Boolean,
+  viewMemory: Map,
   headerActionLabel: {
     type: String,
     default: '',
@@ -336,6 +338,14 @@ watch(searchMineId, () => {
 const selectedVisible = computed(() => selectedMine.value.mine_id != null &&
   filteredMinesData.value.some(item => item.properties.FID_1 === selectedMine.value.mine_id));
 
+let explicitLocation = false;
+rememberMapView(props.viewMemory, props.projectId, {
+  filterCity, filterMethod, filterStatus, searchMineId, selectedMine, selectedTab, selectedVisible,
+  cityOptions, miningMethodOptions, mapManifest, applyFilters,
+}, (fid, tab) => {
+  if (!explicitLocation && !unmounted) mapContainerRef.value?.flyToMine(fid, { restoreTab: tab });
+});
+
 // ID 精确命中优先于名称包含，长列表只渲染前八个候选。
 const matches = computed(() => {
   const query = searchMineId.value.trim().toLowerCase();
@@ -355,8 +365,9 @@ const locateMine = (query) => {
     searchError.value = '请输入矿山名称或 ID';
     return;
   }
+  // 工作台带入的定位优先于本项目上次选择，即使加载与定位在同一帧完成。
+  explicitLocation = true;
   if (mapLoading) {
-    // 从工作台定位只移动地图；加载过程填入搜索框会把初始图层过滤成一座。
     pendingSearch.value = term;
     return;
   }
@@ -384,7 +395,7 @@ const locateMine = (query) => {
   });
 };
 
-const handleSelectMine = async ({ feature, center }) => {
+const handleSelectMine = async ({ feature, center, restoreTab }) => {
   const properties = feature.properties || {};
   selectedMine.value = {
     mine_id: properties.FID_1,
@@ -396,8 +407,8 @@ const handleSelectMine = async ({ feature, center }) => {
     center_lng: center.lng,
   };
 
-  showMineDetail.value = true;
-  selectedTab.value = DEFAULT_DETAIL_TAB;
+  showMineDetail.value = !restoreTab;
+  selectedTab.value = restoreTab || DEFAULT_DETAIL_TAB;
 
   await fetchIndices(properties.FID_1);
 };

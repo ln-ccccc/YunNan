@@ -347,6 +347,8 @@ const fitMineLayerBounds = () => {
   const bounds = mineLayer.value.getBounds();
   if (!bounds || !bounds.isValid()) return;
   map.value.fitBounds(bounds, {
+    // 首次挂载后可能立即从工作台或项目记忆定位，避免过渡动画吞掉第二次定位。
+    animate: hasFitInitialBounds,
     paddingTopLeft: [24, 30],
     paddingBottomRight: [24, 30],
     maxZoom: Math.min(INITIAL_FIT_MAX_ZOOM, map.value.getMaxZoom())
@@ -472,7 +474,7 @@ const renderMapMarkers = () => {
   }
 };
 
-const flyToMine = (fid) => {
+const flyToMine = (fid, { restoreTab } = {}) => {
   if (!map.value || !mineLayer.value) return;
   const targetLayer = layersByFid.get(fid);
   if (targetLayer) {
@@ -480,14 +482,17 @@ const flyToMine = (fid) => {
     selectMineLayer(targetLayer);
     // 定位到能看清矿界和图斑：原先最多 15 级，400 米的矿山只占约 100 像素宽
     map.value.fitBounds(targetLayer.getBounds(), {
+      animate: !restoreTab,
       padding: [48, 48],
       maxZoom: Math.min(LOCATE_MINE_MAX_ZOOM, map.value.getMaxZoom()),
     });
-    if (targetLayer.getTooltip()) targetLayer.openTooltip();
-    else ensureMineTooltip(targetLayer);
+    if (!restoreTab) {
+      if (targetLayer.getTooltip()) targetLayer.openTooltip();
+      else ensureMineTooltip(targetLayer);
+    }
     const bounds = targetLayer.getBounds();
     const center = bounds.getCenter();
-    emit('select-mine', { feature: targetLayer.feature, center, bounds });
+    emit('select-mine', { feature: targetLayer.feature, center, bounds, restoreTab });
   }
 };
 
