@@ -7,7 +7,7 @@
     <div class="img-display-box">
       <div
         v-for="(item,index) in childImgArr"
-        :key="index"
+        :key="item.data?.index_type ? 'spectral-' + (item.id ?? index) : index"
         class="img-display-item"
       >
         <el-divider class="img-divider">
@@ -92,9 +92,16 @@
                   class="spectral-stat"
                 >
                   <div><span v-if="item.data.year">{{ item.data.year }} 年 · </span>{{ item.data.index_type }} {{ meanScopeLabel(item.data) }}：{{ formatNumber(item.data.mean) }}</div>
+                  <div>{{ item.data.project_id ? '项目 ' + item.data.project_id : '未标注项目' }}</div>
                   <div v-if="item.data.valid_pixel_count != null">
                     有效像元：{{ item.data.valid_pixel_count }}
                   </div>
+                  <MineStatistics
+                    v-if="hasSpectralDetail(item.data)"
+                    :record-id="item.id"
+                    :count="item.data.fid_count"
+                    :rows="item.data.fid_stats"
+                  />
                   <div v-if="item.data.boundary_status && item.data.boundary_status !== 'ok'">
                     边界状态：{{ boundaryStatusText(item.data.boundary_status) }}
                   </div>
@@ -148,10 +155,13 @@ import { downloadimgWithWords } from "@/utils/download.js";
 import { buildClassificationResultRoute } from "@/utils/classificationResultContext.mjs";
 import { formatBbox } from "@/utils/roiGeometry.mjs";
 import { meanScopeLabel, formatNumber } from "@/utils/spectralStats.mjs";
+import { hasSpectralDetail } from "@/utils/spectralHistory.mjs";
 import global from "@/global";
+import MineStatistics from "./MineStatistics.vue";
 
 export default {
   name: "Imgshow",
+  components: { MineStatistics },
   emits: ["delete-item"],
   props: {
     imgArr:{
@@ -197,10 +207,14 @@ export default {
       }
       this.$router.push(target);
     },
-    meanScopeLabel,
-    formatNumber,
-    boundaryStatusText(status) {
+  meanScopeLabel,
+  formatNumber,
+  hasSpectralDetail,
+  boundaryStatusText(status) {
       const statusMap = {
+        standalone: "未使用矿界",
+        vector_missing: "未找到矿界文件",
+        no_valid_pixels: "矿界内没有有效像元",
         kml_missing: "未找到KML边界文件",
         no_boundary_overlap: "影像与矿山边界无重叠",
         raster_missing_crs: "影像缺少坐标系",
