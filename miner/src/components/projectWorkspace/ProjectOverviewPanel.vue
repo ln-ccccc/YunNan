@@ -15,7 +15,7 @@
           <button class="secondary-btn" type="button" :disabled="busy" @click="$emit('edit')">编辑项目</button>
           <button class="secondary-btn" type="button" :disabled="loading" @click="$emit('refresh')">刷新详情</button>
           <button
-            class="secondary-btn"
+            class="primary-btn"
             type="button"
             :disabled="busy || !overview.capabilities?.can_open_map"
             @click="$emit('open-map')"
@@ -66,7 +66,7 @@
         <article class="summary-card">
           <span>工作流准备度</span>
           <strong>{{ formatReadiness(overview.readiness?.status) }}</strong>
-          <small>{{ overview.readiness?.passed ?? '—' }} / {{ overview.readiness?.total ?? '—' }} 项已满足</small>
+          <progress v-if="overview.readiness?.total && overview.readiness.passed != null" aria-label="工作流检查通过数" :value="overview.readiness.passed" :max="overview.readiness.total" />
         </article>
         <article class="summary-card">
           <span>负责人</span>
@@ -75,7 +75,7 @@
         <article class="summary-card">
           <span>资产数量</span>
           <strong>{{ overview.counts?.assets ?? '—' }}</strong>
-          <small>失败 {{ overview.counts?.failed_assets ?? '—' }} 项</small>
+          <small v-if="overview.counts?.failed_assets" class="error-text">失败 {{ overview.counts.failed_assets }} 项</small>
         </article>
       </div>
 
@@ -295,4 +295,15 @@ button {
   background: var(--jx-selected);
   border-radius: var(--jx-radius);
 }
+.primary-btn { border: 0; }
+.primary-btn:disabled { opacity: .5; }
+.summary-card { overflow-wrap: anywhere; }
+.summary-card > span { font-size: 13px; color: var(--jx-text-muted); }
+.summary-card strong, h3 { font-weight: 600; }
+.summary-card progress { width: 100%; height: 6px; }
+.check-list li { border-bottom: 1px solid var(--jx-border); border-radius: 0; }
+.check-list li span:last-child { text-align: right; }
+.check-list .warning-text { color: var(--jx-warning); }
+.next-actions h3, .section-title-row h3 { font-size: 16px; }
+.panel-title-row h2 { overflow-wrap: anywhere; }
 </style>

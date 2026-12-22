@@ -29,7 +29,7 @@
         @open-trash="openTrash"
       />
 
-      <main class="project-main">
+      <main ref="projectMain" class="project-main">
         <ProjectForm
           v-if="showProjectForm"
           :model="projectForm"
@@ -492,6 +492,7 @@ watch(() => props.requestedProjectId, (id) => {
   if (projects.value.some(item => Number(item.id) === id)) selectProject(id);
 });
 
+const projectMain = ref(null);
 const activePanel = ref('project-overview');
 // 首次访问再请求数据，之后保留未提交的表单和筛选。
 const visited = reactive(new Set());
@@ -506,6 +507,10 @@ const DETAIL_ANCHORS = [
   { id: 'project-archive', label: '档案' },
   { id: 'parcel-panel', label: '图斑清单' },
 ];
+watch([currentProjectId, activePanel, showProjectForm], () => {
+  if (projectMain.value) projectMain.value.scrollTop = 0;
+}, { flush: 'post' });
+
 function showPanel(id) {
   activePanel.value = id;
   visited.add(id);
@@ -1264,4 +1269,11 @@ button { padding: 10px 14px; border-radius: 12px; font: inherit; cursor: pointer
 button:disabled { cursor: not-allowed; opacity: 0.55; }
 @media (max-width: 1100px) { .workspace-header, .workspace-layout { flex-direction: column; } .workspace-header-actions { flex-wrap: wrap; } }
 
+@media (min-width: 1101px) and (min-height: 650px) {
+  .workspace-page { display: flex; flex-direction: column; }
+  .workspace-header, .workspace-stats { flex: none; }
+  .workspace-layout { flex: 1; min-height: 510px; align-items: stretch; }
+  .project-main { overflow-y: auto; padding: 1px 5px 8px 1px; }
+  .project-main > * { flex-shrink: 0; }
+}
 </style>

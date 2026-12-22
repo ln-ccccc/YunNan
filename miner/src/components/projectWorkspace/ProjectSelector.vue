@@ -3,15 +3,15 @@
     <div class="filter-grid" aria-label="项目筛选">
       <label>
         项目名称
-        <input :value="filters?.name || ''" placeholder="项目名称" @input="updateFilter('name', $event.target.value)" />
+        <input :value="filters?.name || ''" type="search" placeholder="搜索项目" @input="updateFilter('name', $event.target.value)" />
       </label>
       <label>
         区域
-        <input :value="filters?.region || ''" placeholder="区域" @input="updateFilter('region', $event.target.value)" />
+        <input :value="filters?.region || ''" placeholder="按区域查找" @input="updateFilter('region', $event.target.value)" />
       </label>
       <label>
         监测年份
-        <input :value="filters?.monitorYear || ''" inputmode="numeric" placeholder="监测年份" @input="updateFilter('monitorYear', $event.target.value)" />
+        <input :value="filters?.monitorYear || ''" inputmode="numeric" placeholder="四位年份" @input="updateFilter('monitorYear', $event.target.value)" />
       </label>
       <label>
         项目状态
@@ -72,8 +72,7 @@
             <strong>{{ item.name || '未命名项目' }}</strong>
             <span class="status-pill">{{ formatLifecycleStatus(item.lifecycle_status) }}</span>
           </span>
-          <span>{{ item.region || '未填写区域' }}</span>
-          <span>监测期：{{ formatYearRange(item.monitor_start_year, item.monitor_end_year) }}</span>
+          <span class="project-period">{{ item.region || '未填写区域' }} · {{ formatYearRange(item.monitor_start_year, item.monitor_end_year) }}</span>
           <span>矿山 {{ item.mine_count ?? '—' }} 座，数据 {{ item.dataset_count ?? '—' }} 份，图斑 {{ item.feature_count ?? '—' }} 个</span>
           <span class="project-card-inference">
             解译进度：{{ formatInference(item.latest_inference) }}
@@ -298,4 +297,14 @@ select {
   font-size: 12px;
   color: var(--jx-text-muted);
 }
+@media (min-width: 1101px) and (min-height: 650px) {
+  .project-selector { min-height: 0; overflow-y: auto; padding: 2px 4px; }
+  .project-card-list { min-height: 140px; overflow-y: auto; padding: 4px; gap: 8px; }
+}
+.filter-grid label { font-size: 13px; color: var(--jx-text-muted); }
+.filter-grid :is(input, select) { font-size: 14px; padding: 8px 10px; }
+.project-period { color: var(--jx-text-muted); font-variant-numeric: tabular-nums; }
+.project-card-top { align-items: flex-start; }
+.project-card-row { flex-shrink: 0; }
+.panel-title-row h2 { font-size: 17px; font-weight: 600; }
 </style>
