@@ -1,15 +1,15 @@
 <template>
   <transition name="fade">
     <div v-if="visible" class="modal-overlay" @click.self="$emit('close')">
-      <div class="modal-content glass-panel">
+      <div class="modal-content glass-panel" role="dialog" aria-modal="true" aria-labelledby="review-title" @keydown.esc="$emit('close')">
         <div class="modal-header">
-          <h3>智能复核 · 矿山 {{ resultLabel }}</h3>
-          <button class="close-btn" type="button" @click="$emit('close')">×</button>
+          <h3 id="review-title">智能复核 · 矿山 {{ resultLabel }}</h3>
+          <button class="close-btn" aria-label="关闭复核" autofocus type="button" @click="$emit('close')">×</button>
         </div>
 
         <div class="modal-body">
           <p class="review-note">
-            结构性质检线索：自动筛查细碎图斑等疑似误判位置，供人工复核；不构成识别精度判定。
+            标出面积小于阈值的图斑，供人工复核。筛查结果不代表识别精度。
           </p>
 
           <div class="threshold-row">
@@ -35,12 +35,13 @@
               type="button"
               class="preset-btn"
               :class="{ active: Number(threshold) === preset }"
+              :aria-pressed="Number(threshold) === preset"
               :disabled="loading"
               @click="applyThreshold(preset)"
             >{{ formatArea(preset) }} m²（{{ formatMu(preset) }}）</button>
           </div>
           <p class="review-note threshold-note">
-            面积小于阈值的图斑会被列为疑似细碎图斑。阈值按项目记住上次用的值；矿山面积大或影像较粗时，100 m² 往往偏小，可按需调大。
+            阈值按项目保存。矿区较大或影像分辨率较低时，可适当调高。
           </p>
 
           <p v-if="loading" class="empty-block">质检分析中…</p>
@@ -48,20 +49,20 @@
           <template v-else-if="report">
             <div class="stat-grid">
               <div class="stat-cell">
-                <span class="stat-value">{{ report.feature_count }}</span>
-                <span class="stat-label">图斑总数</span>
+                <span class="review-value">{{ report.feature_count }}</span>
+                <span class="review-label">图斑总数</span>
               </div>
               <div class="stat-cell">
-                <span class="stat-value">{{ report.class_kind_count }}</span>
-                <span class="stat-label">地类数</span>
+                <span class="review-value">{{ report.class_kind_count }}</span>
+                <span class="review-label">地类数</span>
               </div>
               <div class="stat-cell">
-                <span class="stat-value">{{ formatArea(report.total_area_m2) }}</span>
-                <span class="stat-label">合计面积（m²）</span>
+                <span class="review-value">{{ formatArea(report.total_area_m2) }}</span>
+                <span class="review-label">合计面积（m²）</span>
               </div>
               <div class="stat-cell" :class="{ warn: report.small_feature_count > 0 }">
-                <span class="stat-value">{{ report.small_feature_count }}</span>
-                <span class="stat-label">细碎图斑（{{ report.small_feature_ratio_percent }}%）</span>
+                <span class="review-value">{{ report.small_feature_count }}</span>
+                <span class="review-label">细碎图斑（{{ report.small_feature_ratio_percent }}%）</span>
               </div>
             </div>
 
@@ -255,69 +256,79 @@ const formatCentroid = (centroid) => {
 }
 .modal-content {
   width: min(720px, 92vw); max-height: 84vh; display: flex; flex-direction: column;
-  background: #f4f8f6; border-radius: 12px; border: 1px solid rgba(38, 75, 69, 0.2);
+  background: var(--jx-bg-elevated); border-radius: 12px; border: 1px solid var(--jx-border);
 }
 .modal-header {
   display: flex; align-items: center; justify-content: space-between;
-  padding: 14px 18px; border-bottom: 1px solid rgba(38, 75, 69, 0.12);
+  padding: 14px 18px; border-bottom: 1px solid var(--jx-border);
 }
-.modal-header h3 { margin: 0; font-size: 16px; color: #264b45; }
-.close-btn { background: none; border: none; font-size: 20px; cursor: pointer; color: #5a7d75; }
+.modal-header h3 { margin: 0; font-size: 16px; color: var(--jx-text); }
+.close-btn { background: none; border: none; font-size: 20px; cursor: pointer; color: var(--jx-text-muted); }
 .modal-body { padding: 14px 18px; overflow-y: auto; }
 .modal-footer {
   display: flex; justify-content: flex-end; gap: 10px;
-  padding: 12px 18px; border-top: 1px solid rgba(38, 75, 69, 0.12);
+  padding: 12px 18px; border-top: 1px solid var(--jx-border);
 }
 
-.review-note { margin: 0 0 10px; font-size: 12px; color: #5a7d75; }
-.threshold-row { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
-.threshold-row label { font-size: 13px; color: #264b45; }
-.threshold-input { width: 110px; padding: 6px 8px; border: 1px solid rgba(38, 75, 69, 0.3); border-radius: 6px; }
+.review-note { margin: 0 0 10px; font-size: 12px; color: var(--jx-text-muted); }
+.threshold-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 12px; }
+.threshold-row label { font-size: 13px; color: var(--jx-text); }
+.threshold-input { width: 110px; padding: 6px 8px; border: 1px solid var(--jx-border); border-radius: 6px; }
 .btn-refresh {
-  background: #fff; border: 1px solid rgba(38, 75, 69, 0.35); color: #2f6f61;
+  background: var(--jx-surface); border: 1px solid var(--jx-border); color: var(--jx-primary);
   border-radius: 6px; padding: 6px 14px; cursor: pointer; font-size: 12px;
 }
 .btn-refresh:disabled { opacity: 0.55; cursor: not-allowed; }
-.threshold-hint { font-size: 12px; color: #5a7d75; white-space: nowrap; }
+.threshold-hint { font-size: 12px; color: var(--jx-text-muted); white-space: nowrap; }
 .threshold-presets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: -4px 0 8px; }
-.preset-label { font-size: 12px; color: #5a7d75; }
+.preset-label { font-size: 12px; color: var(--jx-text-muted); }
 .preset-btn {
-  background: #fff; border: 1px solid rgba(38, 75, 69, 0.3); color: #2f6f61;
+  background: var(--jx-surface); border: 1px solid var(--jx-border); color: var(--jx-primary);
   border-radius: 999px; padding: 3px 10px; cursor: pointer; font-size: 12px;
 }
-.preset-btn.active { background: #2f6f61; color: #fff; border-color: #2f6f61; }
+.preset-btn.active { background: var(--jx-primary); color: var(--jx-primary-ink); border-color: var(--jx-primary); }
 .preset-btn:disabled { opacity: 0.55; cursor: not-allowed; }
 .threshold-note { margin: 0 0 10px; }
 
-.stat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px; }
+.stat-grid { display: grid; grid-template-columns: 1fr 1fr 1.55fr 1fr; gap: 10px; margin-bottom: 14px; }
 .stat-cell {
-  background: #fff; border: 1px solid rgba(38, 75, 69, 0.12); border-radius: 8px;
+  background: var(--jx-surface); border: 1px solid var(--jx-border); border-radius: 8px;
   padding: 10px; display: flex; flex-direction: column; gap: 4px; text-align: center;
 }
+.stat-cell { justify-content: center; }
 .stat-cell.warn { border-color: rgba(180, 60, 47, 0.45); }
-.stat-value { font-size: 18px; font-weight: 600; color: #264b45; }
-.stat-cell.warn .stat-value { color: #b43c2f; }
-.stat-label { font-size: 11px; color: #5a7d75; }
+.review-value { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; font-size: 18px; font-weight: 600; color: var(--jx-text); }
+.stat-cell.warn .review-value { color: var(--jx-danger); }
+.review-label { font-size: 12px; color: var(--jx-text-muted); }
 
-.section-title { margin: 12px 0 8px; font-size: 13px; color: #264b45; }
-.truncated-hint { font-weight: 400; font-size: 11px; color: #5a7d75; }
-.review-table { width: 100%; border-collapse: collapse; font-size: 12px; background: #fff; }
+.section-title { margin: 12px 0 8px; font-size: 13px; color: var(--jx-text); }
+.truncated-hint { font-weight: 400; font-size: 12px; color: var(--jx-text-muted); }
+.review-table { font-variant-numeric: tabular-nums; width: 100%; border-collapse: collapse; font-size: 12px; background: var(--jx-surface); }
 .review-table th, .review-table td {
-  border: 1px solid rgba(38, 75, 69, 0.12); padding: 6px 8px; text-align: left; color: #264b45;
+  border: 1px solid var(--jx-border); padding: 6px 8px; text-align: left; color: var(--jx-text);
 }
-.review-table th { background: rgba(47, 111, 97, 0.08); }
+.review-table th { background: var(--jx-surface-muted); }
 .mono { font-family: monospace; }
 
-.empty-block { margin: 14px 0; text-align: center; color: #5a7d75; font-size: 13px; }
-.error-msg { margin: 10px 0; color: #b43c2f; font-size: 13px; }
+.empty-block { margin: 14px 0; text-align: center; color: var(--jx-text-muted); font-size: 13px; }
+.error-msg { margin: 10px 0; color: var(--jx-danger); font-size: 13px; }
 .btn-cancel {
-  background: #fff; border: 1px solid rgba(38, 75, 69, 0.35); color: #264b45;
+  background: var(--jx-surface); border: 1px solid var(--jx-border); color: var(--jx-text);
   border-radius: 6px; padding: 8px 18px; cursor: pointer; font-size: 13px;
 }
 a.btn-submit { text-decoration: none; }
-.locate-link { color: #2f6f61; white-space: nowrap; }
+.locate-link { color: var(--jx-primary); white-space: nowrap; }
 .btn-submit {
-  background: #2f6f61; color: #fff; border: none; border-radius: 6px;
+  background: var(--jx-primary); color: var(--jx-primary-ink); border: none; border-radius: 6px;
   padding: 8px 18px; cursor: pointer; font-size: 13px;
+}
+.review-table tbody tr:hover, .preset-btn:not(.active):enabled:hover, .btn-refresh:enabled:hover {
+  background: var(--jx-selected);
+}
+.modal-header h3, .section-title { font-weight: 600; }
+.modal-body { line-height: 1.6; }
+.modal-body button { min-height: 32px; }
+@media (max-width: 700px) {
+  .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 </style>
