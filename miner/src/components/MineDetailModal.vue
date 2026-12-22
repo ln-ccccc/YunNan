@@ -19,7 +19,7 @@
           </div>
 
           <div class="source-badge" v-if="selectedTab === 'Change Matrix' || selectedTab === 'Classification'">
-            数据来源：{{ getMatrixSourceText() }}
+            {{ selectedTab === 'Classification' && traceabilityYears.length ? '项目成果 · 按年份从新到旧' : `数据来源：${getMatrixSourceText()}` }}
           </div>
 
           <div class="tabs">
@@ -90,7 +90,7 @@
                     <span class="trace-meta">图斑 {{ row.featureCount }} 个 · {{ row.vectorStatusText }}<template v-if="row.revisionCount"> · 修订 {{ row.revisionCount }} 次</template></span>
                   </div>
                   <div v-if="row.coverage" class="trace-coverage" :data-warn="row.coverage.warn ? 'true' : 'false'" title="这一年图斑覆盖的矿区范围占比；只说明解译范围，不代表解译准确率">{{ row.coverage.text }}</div>
-                  <div class="trace-images">
+                  <div v-if="row.resultImage || row.sourceImage" class="trace-images">
                     <div class="trace-img-box">
                       <img
                         v-if="row.resultImage && !imageFailed(row.resultImage)"
@@ -99,7 +99,7 @@
                         :alt="`${row.year} 成果`"
                         @error="markImageFailed(row.resultImage)"
                       >
-                      <span v-else-if="row.resultImage" class="img-missing">成果图片缺失</span>
+                      <span v-else class="img-missing">{{ row.resultImage ? '成果图片缺失' : '暂无成果预览' }}</span>
                       <span class="trace-img-label">解译成果</span>
                     </div>
                     <div class="trace-img-box">
@@ -110,7 +110,7 @@
                         :alt="`${row.year} 原图`"
                         @error="markImageFailed(row.sourceImage)"
                       >
-                      <span v-else-if="row.sourceImage" class="img-missing">原始影像缺失</span>
+                      <span v-else class="img-missing">{{ row.sourceImage ? '原始影像缺失' : '暂无原始影像预览' }}</span>
                       <span class="trace-img-label">原始影像</span>
                     </div>
                   </div>
@@ -205,7 +205,7 @@
               <div class="preview-body" @click.stop>
                 <div class="preview-head">
                   <span>原始影像预览（推理 ROI 原图）</span>
-                  <button type="button" class="preview-close" @click="previewSrc = null">×</button>
+                  <button type="button" class="preview-close" aria-label="关闭预览" @click="previewSrc = null">×</button>
                 </div>
                 <img :src="previewSrc" alt="原始影像预览" class="preview-img" />
               </div>
@@ -480,7 +480,10 @@ watch([() => props.visible, () => props.loading, () => props.theme, indexChart, 
   font-variant-numeric: tabular-nums;
   box-shadow: var(--jx-shadow-1);
 }
-.modal-header { display: flex; justify-content: space-between; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 10px; margin-bottom: 15px; }
+.modal-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.modal-header h3 { font-size: 18px; overflow-wrap: anywhere; }
+.close-btn, .preview-close { min-width: 32px; min-height: 32px; border-radius: var(--jx-radius); }
+.close-btn:hover, .preview-close:hover { background: var(--jx-surface-muted); }
 .close-btn { background: none; border: none; color: #fff; font-size: 24px; cursor: pointer; }
 
 .glass-panel {
@@ -490,7 +493,7 @@ watch([() => props.visible, () => props.loading, () => props.theme, indexChart, 
   padding: 12px;
 }
 
-.info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 20px; }
+.info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 24px; margin-bottom: 16px; }
 .info-item { display: flex; justify-content: space-between; border-bottom: 1px dashed rgba(255,255,255,0.1); padding-bottom: 5px; }
 .label { color: var(--jx-text-muted); font-size: 13px; }
 .val { font-weight: bold; }
@@ -510,7 +513,7 @@ watch([() => props.visible, () => props.loading, () => props.theme, indexChart, 
   border: 1px solid rgba(229, 162, 74, 0.4);
   border-radius: 8px;
   background: rgba(229, 162, 74, 0.12);
-  color: #e5a24a;
+  color: var(--jx-warning);
   font-size: 12px;
   line-height: 1.6;
 }
@@ -529,7 +532,7 @@ watch([() => props.visible, () => props.loading, () => props.theme, indexChart, 
   background: rgba(229, 162, 74, 0.12);
 }
 .matrix-coverage-note { margin: 0 0 6px; }
-.matrix-coverage[data-warn="true"] .matrix-coverage-note { color: #e5a24a; }
+.matrix-coverage[data-warn="true"] .matrix-coverage-note { color: var(--jx-warning); }
 .matrix-coverage-grid {
   display: grid;
   grid-template-columns: max-content 1fr;
@@ -708,8 +711,8 @@ watch([() => props.visible, () => props.loading, () => props.theme, indexChart, 
   width: 100%;
   min-height: 96px;
   border-radius: 6px;
-  background: #eef3f1;
-  color: #7d968f;
+  background: var(--jx-surface-muted);
+  color: var(--jx-text-muted);
   font-size: 12px;
 }
 
@@ -719,8 +722,8 @@ watch([() => props.visible, () => props.loading, () => props.theme, indexChart, 
   bottom: 10px;
   padding: 2px 8px;
   font-size: 12px;
-  color: #000;
-  background: rgba(255, 255, 255, 0.8);
+  color: var(--jx-text);
+  background: var(--jx-bg-elevated);
   border-radius: 4px;
 }
 
@@ -750,18 +753,14 @@ watch([() => props.visible, () => props.loading, () => props.theme, indexChart, 
   color: var(--jx-text-muted);
 }
 .trace-coverage[data-warn="true"] {
-  color: #e5a24a;
+  color: var(--jx-warning);
   font-weight: 600;
 }
 
 .trace-images { display: flex; gap: 10px; }
-.trace-img-box { flex: 1; min-width: 0; position: relative; }
+.trace-img-box { display: flex; flex-direction: column-reverse; gap: 6px; justify-content: flex-end; flex: 1; min-width: 0; }
 .trace-img { width: 100%; border-radius: 6px; display: block; }
-.trace-img-label {
-  position: absolute; left: 8px; bottom: 6px;
-  font-size: 11px; color: #000;
-  background: rgba(255, 255, 255, 0.8); border-radius: 4px; padding: 1px 6px;
-}
+.trace-img-label { color: var(--jx-text-muted); font-size: 12px; }
 
 .trace-ratio { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .trace-ratio-chip {
@@ -773,13 +772,13 @@ watch([() => props.visible, () => props.loading, () => props.theme, indexChart, 
 .trace-revisions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .trace-rev-chip { font-size: 11px; color: var(--jx-text-muted); background: rgba(255, 255, 255, 0.05); border-radius: 4px; padding: 2px 6px; }
 
-.ratio-series { margin-top: 14px; }
-.ratio-series-title { font-size: 13px; color: #4ecdc4; margin-bottom: 6px; }
+.ratio-series { margin-top: 14px; overflow-x: auto; }
+.ratio-series-title { font-size: 13px; color: var(--jx-primary); margin-bottom: 6px; }
 .ratio-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .ratio-table th, .ratio-table td { border: 1px solid rgba(255, 255, 255, 0.06); padding: 4px 8px; text-align: center; color: var(--jx-text); }
 .ratio-table .row-label { color: var(--jx-text-muted); text-align: left; white-space: nowrap; }
 .ratio-table .ratio-coverage-row td { background: rgba(255, 255, 255, 0.04); }
-.ratio-table .coverage-cell[data-warn="true"] { color: #e5a24a; font-weight: 600; }
+.ratio-table .coverage-cell[data-warn="true"] { color: var(--jx-warning); font-weight: 600; }
 
 .original-imagery-container {
   margin-top: 10px;
@@ -829,8 +828,9 @@ watch([() => props.visible, () => props.loading, () => props.theme, indexChart, 
   z-index: 2200;
 }
 .preview-body {
-  background: #fff;
-  border-radius: 10px;
+  background: var(--jx-bg-elevated);
+  border: 1px solid var(--jx-border);
+  border-radius: var(--jx-radius-large);
   padding: 14px;
   max-width: min(920px, 92vw);
   max-height: 88vh;
@@ -843,23 +843,23 @@ watch([() => props.visible, () => props.loading, () => props.theme, indexChart, 
   align-items: center;
   justify-content: space-between;
   font-size: 14px;
-  color: #2b3a3d;
+  color: var(--jx-text);
 }
 .preview-close {
   border: none;
   background: transparent;
   font-size: 20px;
   cursor: pointer;
-  color: #5a6b6e;
+  color: var(--jx-text-muted);
   line-height: 1;
 }
 .preview-img {
   max-width: 100%;
   max-height: 74vh;
   object-fit: contain;
-  border: 1px solid #dbe7e4;
+  border: 1px solid var(--jx-border);
   border-radius: 6px;
-  background: #f4f8f7;
+  background: var(--jx-bg);
 }
 
 .fade-enter-active, .fade-leave-active { transition: opacity 0.3s; }
