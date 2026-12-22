@@ -1,8 +1,9 @@
 <template>
   <div class="login-page">
+    <ThemeToggle />
     <div class="login-card">
-      <div class="login-title">管理员登录</div>
-      <div class="login-subtitle">登录后才能访问解译平台、历史记录和上传结果。</div>
+      <div class="login-title">遥感解译登录</div>
+      <div class="login-subtitle">云南矿山生态修复智能监测平台</div>
       <div v-if="sessionNotice" class="session-notice" role="status">
         {{ sessionNotice }}
       </div>
@@ -29,11 +30,13 @@
 </template>
 
 <script>
+import ThemeToggle from "@/components/ThemeToggle.vue";
 import { ElMessage } from "element-plus";
 
 import { legacyLogin } from "@/api/auth";
 
 export default {
+  components: { ThemeToggle },
   name: "LegacyLogin",
   data() {
     return {
@@ -41,7 +44,7 @@ export default {
       errorMessage: "",
       sessionNotice: "",
       form: {
-        username: "admin",
+        username: "",
         password: "",
       },
     };

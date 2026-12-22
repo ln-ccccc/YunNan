@@ -9,10 +9,7 @@
         v-if="!isCollapse"
         id="platform-title"
       >
-        <a
-          class="platform-title"
-          @click="goShow"
-        >废弃矿山生态自然恢复过程管理系统V1.0</a>
+        <span class="platform-title">云南矿山生态修复</span>
       </div>
     </div>
     <el-divider content-position="center">
@@ -50,30 +47,6 @@
       </h3>
     </el-menu-item>
 
-    <el-divider content-position="center">
-      <span
-        v-show="!isCollapse"
-        class="divider-title"
-      />
-    </el-divider>
-
-    <div v-if="!isCollapse" class="sidebar-panels">
-      <div class="glass-card">
-        <div class="card-title">快捷入口</div>
-        <div class="quick-row">
-          <button type="button" class="quick-item" @click="goSegmentation">地表覆盖分类</button>
-          <button type="button" class="quick-item" @click="goSpectralIndices">光谱指数计算</button>
-        </div>
-      </div>
-      <div class="glass-card">
-        <div class="card-title">操作提示</div>
-        <div class="tips">
-          <div class="tip-line">地物分类：上传 tif/tiff + 填写年份（YYYY），结果按矿区FID落盘展示</div>
-          <div class="tip-line">矿区边界：可在 Miner 侧上传/更新 KML，无需手工挂载</div>
-          <div class="tip-line">光谱指数：历史“原图”显示为彩色预览，便于对照</div>
-        </div>
-      </div>
-    </div>
   </el-menu>
 </template>
 
@@ -97,9 +70,6 @@ export default {
   methods: {
     goSegmentation,
     goSpectralIndices,
-    goShow() {
-      this.$message.success("欢迎使用废弃矿山生态自然恢复过程管理系统V1.0");
-    }
   }
 };
 </script>
@@ -227,61 +197,4 @@ export default {
   padding: 6px 10px 14px 10px;
 }
 
-.sidebar-panels {
-  margin-top: auto;
-  padding: 10px 8px 14px 8px;
-  display: grid;
-  gap: 12px;
-}
-
-.glass-card {
-  text-align: left;
-  padding: 12px 12px;
-  border-radius: 12px;
-  background: var(--bg-card);
-  border: 1px solid var(--border-color);
-  backdrop-filter: blur(14px);
-  box-shadow: var(--shadow-md);
-}
-
-.card-title {
-  font-size: 13px;
-  font-weight: 700;
-  color: var(--text-primary);
-  letter-spacing: 0.4px;
-  margin-bottom: 10px;
-}
-
-.quick-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-}
-
-.quick-item {
-  padding: 10px 10px;
-  border-radius: 10px;
-  background: var(--bg-hover);
-  border: 1px solid var(--border-color);
-  color: var(--text-primary);
-  font-size: 12px;
-  cursor: pointer;
-  transition: transform 0.15s ease, border-color 0.15s ease;
-}
-
-.quick-item:hover {
-  transform: translateY(-1px);
-  border-color: var(--border-dark);
-}
-
-.tips {
-  display: grid;
-  gap: 8px;
-}
-
-.tip-line {
-  font-size: 12px;
-  color: var(--text-secondary);
-  line-height: 1.5;
-}
 </style>

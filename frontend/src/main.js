@@ -17,6 +17,12 @@ import JSZIP from "jszip"
 import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import { installGlobalErrorHandlers } from '@/utils/errorSink'
 
+try {
+  document.documentElement.dataset.theme = localStorage.getItem("yn-display-theme") === "dark" ? "dark" : "light";
+} catch (error) {
+  console.warn("浏览器无法读取显示偏好", error.name);
+}
+
 const app = createApp(App)
 installGlobalErrorHandlers(app)
 app.use(router).use(ElementPlus,{locale: zhCn}).use(JSZIP).mount('#app')

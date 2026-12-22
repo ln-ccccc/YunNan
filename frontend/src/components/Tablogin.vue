@@ -4,7 +4,8 @@
       <span class="platform-info">遥感解译</span>
     </div>
     <div class="header-right">
-      <span v-if="authenticated" class="user-pill">{{ username || "admin" }}</span>
+      <ThemeToggle />
+      <span v-if="authenticated" class="user-pill">{{ username || "已登录" }}</span>
       <el-button
         v-if="authenticated"
         plain
@@ -27,9 +28,11 @@
 </template>
 
 <script>
+import ThemeToggle from "@/components/ThemeToggle.vue";
 import { legacyLogout, legacySession } from "@/api/auth";
 
 export default {
+  components: { ThemeToggle },
   name: 'HeaderComponent',
   data() {
     return {
