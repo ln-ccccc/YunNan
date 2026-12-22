@@ -5,7 +5,7 @@ from io import BytesIO
 from pathlib import Path
 
 from flask import Blueprint, current_app, jsonify, request, send_file, send_from_directory, session
-from werkzeug.exceptions import BadRequest, HTTPException, UnsupportedMediaType
+from werkzeug.exceptions import BadRequest, Conflict, HTTPException, RequestEntityTooLarge, UnsupportedMediaType
 
 from applications.api.error_responses import business_or_server_failure
 from applications.auth.guard import login_required
@@ -60,6 +60,7 @@ from applications.project_hub.service import (
     update_project,
 )
 from applications.project_hub.spatial_service import (
+    MAX_BASEMAP_UPLOAD_BYTES,
     cancel_spatial_job,
     complete_basemap_chunked_upload,
     get_project_spatial,
@@ -395,9 +396,19 @@ def project_basemap_upload_api(project_id):
     落盘的唯一权威（BFF 仅鉴权与流式转发，不落盘业务数据——受控存储接口归后端）。
     重名 409 / 坏扩展名或非法文件名 400 / 超限 413。"""
     try:
-        return success_api(
-            data=receive_basemap_upload(project_id, request.args.get("filename", ""), request.stream)
-        )
+        try:
+            result = receive_basemap_upload(project_id, request.args.get("filename", ""), request.stream)
+        except Conflict:
+            # 重名在读取正文前就能判定。未读完即关闭连接会触发 TCP 重置，BFF 收不到 409。
+            if (request.content_length or 0) > MAX_BASEMAP_UPLOAD_BYTES:
+                raise RequestEntityTooLarge("底图文件超过 15GB 上限")
+            remaining = MAX_BASEMAP_UPLOAD_BYTES
+            while chunk := request.stream.read(256 * 1024):
+                remaining -= len(chunk)
+                if remaining < 0:
+                    raise RequestEntityTooLarge("底图文件超过 15GB 上限")
+            raise
+        return success_api(data=result)
     except Exception as exc:
         return _spatial_failure_response(exc, "底图上传失败", project_id)
 

@@ -727,6 +727,22 @@ class TestProjectAPI(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 200)
 
+    def test_duplicate_basemap_consumes_upload_stream_without_overwriting(self):
+        self.login_as_admin()
+        project_id = self._create_project()
+        original = self.storage_root / self._create_incoming_tif("duplicate.tif")
+        before = original.read_bytes()
+        stream = io.BytesIO(b"x" * (1024 * 1024 + 13))
+        response = self.client.post(
+            f"/api/projects/{project_id}/spatial/basemap-upload?filename=duplicate.tif",
+            input_stream=stream, content_type="application/octet-stream",
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("已存在同名底图", self._json(response)["msg"])
+        self.assertEqual(stream.tell(), stream.getbuffer().nbytes)
+        self.assertEqual(original.read_bytes(), before)
+        self.assertFalse(original.with_suffix(".tif.staging").exists())
+
     def test_basemap_web_upload_to_candidates(self):
         # 底图网页上传（2026-10-31 方案 A）：octet-stream 流式落盘 incoming/，
         # 即成底图候选（受控存储接口归后端，BFF 仅流式转发）。重名 409、
