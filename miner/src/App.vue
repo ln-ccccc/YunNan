@@ -76,6 +76,7 @@
           ref="mapDashboardRef"
           :key="selectedProjectId"
           :project-id="selectedProjectId"
+          :view-memory="mapViewMemory"
           :projects="workspace?.projects || []"
           :switch-blocked="switchingProject || workspace?.switchBlocked"
           @switch-project="switchMapProject"
@@ -124,6 +125,7 @@ const PLACEHOLDER_MILESTONES = {};
 
 const currentView = ref('login');
 const mapDashboardRef = ref(null);
+const mapViewMemory = new Map();
 const pendingFocusMineFid = ref(null);
 const selectedProjectId = ref(null);
 const initializing = ref(true);
@@ -214,6 +216,7 @@ const placeholderItem = computed(() => {
 let responseInterceptorId = null;
 
 const navigateToLogin = (message = '') => {
+  mapViewMemory.clear();
   sessionState.value = { authenticated: false, username: '' };
   currentView.value = 'login';
   selectedProjectId.value = null;
