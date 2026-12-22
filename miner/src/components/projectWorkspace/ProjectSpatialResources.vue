@@ -170,7 +170,8 @@
           @click="$emit('load-retained-basemaps')"
         >{{ retainedLoading ? '加载中…' : '刷新历史底图' }}</button>
       </div>
-      <p v-if="!retainedBasemaps.length" class="muted-text">暂无历史底图（更换底图时自动保留最近 2 个）</p>
+      <p v-if="retainedError" class="error-text" role="alert">{{ retainedError }}</p>
+      <p v-else-if="!retainedLoading && !retainedBasemaps.length" class="muted-text">暂无历史底图（更换底图时自动保留最近 2 个）</p>
       <div v-else class="mine-list">
         <article v-for="item in retainedBasemaps" :key="item.id" class="mine-item">
           <div>
@@ -265,6 +266,7 @@ const props = defineProps({
     type: Array,
     default: () => [],
   },
+  retainedError: String,
   retainedLoading: {
     type: Boolean,
     default: false,

@@ -76,9 +76,10 @@
             :error="spatialUi.error || slices.spatial.error"
             :mine-preview="spatialUi.minePreview"
             :retained-basemaps="retainedBasemaps"
-        :retained-loading="retainedBasemapsLoading"
-        @load-retained-basemaps="loadRetainedBasemaps"
-        @reactivate-basemap="reactivateBasemap"
+            :retained-loading="retainedBasemapsLoading"
+            :retained-error="retainedError"
+            @load-retained-basemaps="loadRetainedBasemaps"
+            @reactivate-basemap="reactivateBasemap"
         :basemap-candidates="spatialUi.basemapCandidates"
             @preview-mine="previewMineVector"
             @clear-mine-preview="clearMinePreview"
@@ -333,6 +334,10 @@ function beginProjectRequest({ reset = false } = {}) {
 }
 
 function resetSpatialUiForProjectChange() {
+  retainedGate.next();
+  retainedBasemaps.value = [];
+  retainedError.value = '';
+  retainedBasemapsLoading.value = false;
   minePreviewGate.next();
   spatialMutationGate.next();
   Object.assign(spatialUi, {
@@ -427,18 +432,30 @@ async function loadSelectedProject(projectId, revision, requestedSlices = Object
   const loaders = {
     overview: () => api.loadOverview(projectId),
     assets: () => api.loadAssets(projectId, assetFilters.value),
-    spatial: () => api.loadSpatial(projectId),
     activity: () => api.loadActivity(projectId),
     exports: () => api.loadExports(projectId),
     snapshots: () => api.loadSnapshots(projectId),
-    mineOptions: () => api.loadMineOptions(projectId),
   };
-  await Promise.all(requestedSlices
-    .filter((name) => Object.hasOwn(loaders, name))
-    .map((name) => loadSlice(name, loaders[name], revision)));
+  async function loadSpatialData() {
+    if (requestedSlices.includes('spatial')) {
+      await loadSlice('spatial', () => api.loadSpatial(projectId), revision);
+    }
+    if (!requestedSlices.includes('mineOptions') || !selectionGate.isCurrent(revision)) return;
+    // 新项目无矿界时请求 GeoJSON 会返回 404。
+    if (slices.spatial.data?.missing_resources?.includes('mine_vector')) {
+      Object.assign(slices.mineOptions, createSlice());
+      return;
+    }
+    await loadSlice('mineOptions', () => api.loadMineOptions(projectId), revision);
+  }
+  await Promise.all([
+    loadSpatialData(),
+    ...requestedSlices.filter((name) => Object.hasOwn(loaders, name))
+      .map((name) => loadSlice(name, loaders[name], revision)),
+  ]);
   if (selectionGate.isCurrent(revision)) {
     scheduleSpatialPoll();
-    loadRetainedBasemaps();
+    if (requestedSlices.includes('spatial')) loadRetainedBasemaps();
   }
 }
 
@@ -805,21 +822,26 @@ async function registerDataset(payload) {
 }
 
 // M5.4：历史底图（retained）加载与重新激活
+const retainedGate = createSelectionGate();
+const retainedError = ref('');
 const retainedBasemaps = ref([]);
 const retainedBasemapsLoading = ref(false);
 
 async function loadRetainedBasemaps() {
-  if (!currentProjectId.value) return;
+  const projectId = currentProjectId.value;
+  if (!projectId) return;
+  const revision = retainedGate.next();
   retainedBasemapsLoading.value = true;
+  retainedError.value = '';
   try {
-    const res = await axios.get(
-      `/api/projects/${currentProjectId.value}/spatial/basemaps/retained`,
-    );
-    retainedBasemaps.value = res.data?.data?.items || [];
-  } catch (_) {
+    const res = await axios.get(`/api/projects/${projectId}/spatial/basemaps/retained`);
+    if (retainedGate.isCurrent(revision)) retainedBasemaps.value = res.data?.data?.items || [];
+  } catch (error) {
+    if (!retainedGate.isCurrent(revision)) return;
     retainedBasemaps.value = [];
+    retainedError.value = messageFrom(error, '历史底图读取失败，请刷新重试');
   } finally {
-    retainedBasemapsLoading.value = false;
+    if (retainedGate.isCurrent(revision)) retainedBasemapsLoading.value = false;
   }
 }
 
@@ -833,10 +855,7 @@ async function reactivateBasemap(resourceId) {
       {},
     );
     if (!isCurrentProjectOperation(operation)) return;
-    await Promise.all([
-      loadRetainedBasemaps(),
-      refreshCurrent(INVALIDATION.spatial),
-    ]);
+    await refreshCurrent(INVALIDATION.spatial);
   } catch (error) {
     if (isCurrentProjectOperation(operation)) {
       slices.spatial.error = messageFrom(error, '底图重新激活失败');
@@ -997,7 +1016,7 @@ async function importMineVector(payload) {
     await api.importMineVector(mutation.projectId, payload);
     if (!isCurrentSpatialMutation(mutation)) return;
     spatialUi.minePreview = null;
-    await refreshCurrent(INVALIDATION.spatial);
+    await refreshCurrent(['list', ...INVALIDATION.spatial]);
     if (!isCurrentSpatialMutation(mutation)) return;
     await loadBasemapCandidates();
   } catch (error) {
@@ -1188,6 +1207,9 @@ function scheduleSpatialPoll() {
 
 onMounted(() => loadProjects(null, { refreshStats: false }));
 onUnmounted(() => {
+  listGate.next();
+  selectionGate.next();
+  retainedGate.next();
   if (spatialPollTimer) window.clearTimeout(spatialPollTimer);
 });
 </script>

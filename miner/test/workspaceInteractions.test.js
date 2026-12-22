@@ -436,3 +436,40 @@ test('basemap upload refreshes the candidate list and keeps the uploaded one sel
   assert.equal(spatialUi.busy, false);
   assert.equal(done, 2, '无论成败都要结束上传进度');
 });
+
+test('切换项目后旧历史底图不能覆盖当前列表，读取失败可见', async () => {
+  let resolveOld;
+  const pending = new Promise((resolve) => { resolveOld = resolve; });
+  const axios = { get: async (path) => path.includes('/1/') ? pending : { data: { data: { items: [{ id: 22 }] } } } };
+  const vm = setupComponent('ProjectWorkspace.vue', axios).bindings;
+  vm.currentProjectId.value = 1;
+  const old = vm.loadRetainedBasemaps();
+  vm.resetSpatialUiForProjectChange();
+  vm.currentProjectId.value = 2;
+  await vm.loadRetainedBasemaps();
+  resolveOld({ data: { data: { items: [{ id: 11 }] } } });
+  await old;
+  assert.equal(vm.retainedBasemaps.value[0].id, 22);
+  axios.get = async () => { throw new Error('Network Error'); };
+  await vm.loadRetainedBasemaps();
+  assert.match(vm.retainedError.value, /历史底图/);
+  assert.equal(vm.retainedBasemaps.value.length, 0);
+});
+
+test('空项目跳过矿界请求，导入后重新读取', async () => {
+  let missing = true;
+  let loads = 0;
+  const api = {
+    loadSpatial: async () => ({ missing_resources: missing ? ['mine_vector'] : [] }),
+    loadMineOptions: async () => { loads++; return { features: [] }; },
+  };
+  const vm = setupComponent('ProjectWorkspace.vue', { get: async () => ({}) }, {
+    createProjectWorkspaceApi: () => api,
+  }).bindings;
+  vm.currentProjectId.value = 7;
+  await vm.refreshCurrent(['spatial', 'mineOptions']);
+  assert.equal(loads, 0);
+  missing = false;
+  await vm.refreshCurrent(['spatial', 'mineOptions']);
+  assert.equal(loads, 1);
+});
