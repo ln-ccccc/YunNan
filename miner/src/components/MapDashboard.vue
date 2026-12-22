@@ -1,6 +1,7 @@
 <template>
-  <div class="dashboard">
+  <div ref="dashboard" class="dashboard" :class="{ 'window-map': windowMap }">
     <TheHeader
+      v-show="!expanded"
       :currentDate="currentDate"
       :currentTime="currentTime"
       :username="username"
@@ -44,6 +45,8 @@
         ref="mapContainerRef"
         :minesData="filteredMinesData"
         :selected-fid="selectedMine.mine_id"
+        :basemap-visible="basemapVisible"
+        @offline-fallback="offlineFallback = true"
         :tile-url="mapManifest?.tile_url || ''"
         :min-zoom="mapManifest?.min_zoom"
         :max-zoom="mapManifest?.max_zoom"
@@ -52,6 +55,9 @@
         @select-mine="handleSelectMine"
       >
         <div class="map-tools">
+          <button type="button" class="map-tool-btn" :aria-pressed="expanded" @click="toggleFullscreen">
+            {{ expanded ? (windowMap ? '退出铺满' : '退出全屏') : '全屏地图' }}
+          </button>
           <button type="button" class="map-tool-btn" :aria-pressed="focusMap" @click="focusMap = !focusMap">
             {{ focusMap ? '恢复面板' : '收起面板' }}
           </button>
@@ -76,14 +82,19 @@
         </div>
         <!-- 当前项目激活的底图来源：底图按项目隔离，多项目选了同一张导入影像时
              角标写明，不再误会"切换项目底图没变"（2026-12-03 使用人反馈） -->
-        <div v-if="mapManifest?.basemap_name" class="map-basemap-badge">
-          当前底图：{{ mapManifest.basemap_name }}<span v-if="mapManifest?.basemap_version"> · v{{ mapManifest.basemap_version }}</span>
-        </div>
+        <label class="map-basemap-badge" :title="basemapLabel">
+          <input type="checkbox" v-model="basemapVisible" aria-label="显示底图">
+          项目 {{ projectId }} · {{ basemapLabel }}
+        </label>
         <button v-if="selectedVisible" type="button" class="selected-mine" @click="showMineDetail = true">
           {{ selectedMine.name }} · ID {{ selectedMine.mine_id }} ›
         </button>
       </MapContainer>
-      <div v-else class="map-unavailable">{{ mapUnavailableText }}</div>
+      <div v-else class="map-unavailable">
+        {{ mapUnavailableText }}
+        <button v-if="expanded" class="map-tool-btn" type="button" @click="toggleFullscreen">退出放大</button>
+      </div>
+      <small v-if="windowMap" role="status" class="window-hint">浏览器未允许全屏，已铺满窗口 · Esc 退出</small>
 
       <RightSidebar
         v-show="!focusMap"
@@ -183,7 +194,57 @@ const showTrendReportModal = ref(false);
 const rightSidebarCollapsed = ref(
   typeof window !== 'undefined' && document.documentElement.clientWidth <= 1024,
 );
+const basemapVisible = ref(true);
+const offlineFallback = ref(false);
+const basemapLabel = computed(() => {
+  if (offlineFallback.value) return '项目瓦片加载失败，已切换到离线底图';
+  const manifest = mapManifest.value;
+  const version = manifest?.basemap_version;
+  return (manifest?.basemap_name || '项目底图') + (version ? ` · v${version}` : '');
+});
 const focusMap = ref(false);
+const dashboard = ref(null);
+const nativeFullscreen = ref(false);
+const windowMap = ref(false);
+const expanded = computed(() => nativeFullscreen.value || windowMap.value);
+let previousFocus = false;
+
+watch(expanded, (active) => {
+  if (active) previousFocus = focusMap.value;
+  focusMap.value = active || previousFocus;
+  nextTick(() => mapContainerRef.value?.invalidateSize());
+});
+
+function syncFullscreen() {
+  nativeFullscreen.value = Boolean(dashboard.value && document.fullscreenElement === dashboard.value);
+}
+
+async function toggleFullscreen() {
+  if (windowMap.value) {
+    windowMap.value = false;
+  } else if (document.fullscreenElement === dashboard.value) {
+    try {
+      await document.exitFullscreen();
+    } catch (error) {
+      syncFullscreen();
+      console.warn('退出地图全屏失败，请按 Esc 退出', error.name);
+    }
+  } else {
+    try {
+      if (document.fullscreenEnabled && dashboard.value.requestFullscreen) {
+        await dashboard.value.requestFullscreen();
+        return;
+      }
+    } catch (error) {
+      console.warn('浏览器拒绝地图全屏，改用窗口模式', error.name);
+    }
+    windowMap.value = true;
+  }
+}
+
+function onEscape(event) {
+  if (expanded.value && event.key === 'Escape' && !event.defaultPrevented) toggleFullscreen();
+}
 const graticuleOn = ref(false);
 
 const toggleGraticule = () => {
@@ -350,6 +411,7 @@ const handleSelectMine = async ({ feature, center }) => {
 
 const loadSearchableMap = async () => {
   mapLoading = true;
+  offlineFallback.value = false;
   await loadData();
   if (unmounted) return;
   mapLoading = false;
@@ -409,6 +471,8 @@ const theme = ref(document.documentElement.dataset.theme);
 const themeObserver = new MutationObserver(() => { theme.value = document.documentElement.dataset.theme; });
 let unmounted = false;
 onMounted(async () => {
+  document.addEventListener('fullscreenchange', syncFullscreen);
+  document.addEventListener('keydown', onEscape);
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
   resizeListener.attach();
   void refreshInferenceAvailability();
@@ -417,6 +481,8 @@ onMounted(async () => {
 
 onUnmounted(() => {
   unmounted = true;
+  document.removeEventListener('fullscreenchange', syncFullscreen);
+  document.removeEventListener('keydown', onEscape);
   themeObserver.disconnect();
   resizeListener.detach();
   // 清掉"变化矩阵待重算"的自动刷新定时器，卸载后不再发请求
@@ -455,6 +521,23 @@ defineExpose({
   flex-direction: column;
 }
 
+.dashboard.window-map {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+}
+.window-hint {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 950;
+  background: var(--jx-bg-elevated);
+  padding: 6px 12px;
+  border-radius: var(--jx-radius);
+  pointer-events: none;
+}
+
 .main-container {
   flex: 1;
   position: relative;
@@ -485,7 +568,9 @@ defineExpose({
   flex-direction: column;
   gap: 6px;
 }
+.map-basemap-badge input { vertical-align: middle; accent-color: var(--jx-primary); }
 .map-basemap-badge {
+  cursor: pointer;
   position: absolute;
   left: 16px;
   top: 16px;

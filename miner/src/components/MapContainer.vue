@@ -1,6 +1,6 @@
 <template>
   <div class="map-container" ref="mapContainer">
-    <div id="map" ref="mapElement"></div>
+    <div id="map" ref="mapElement" :class="{ 'hide-basemap': !basemapVisible }"></div>
 
     <div class="map-legend glass-panel">
       <label class="legend-item">
@@ -28,6 +28,7 @@ import { rebaseLoopbackHost } from '../navigation/geoviewNavigation.js';
 const props = defineProps({
   minesData: Array,
   selectedFid: [Number, String],
+  basemapVisible: { type: Boolean, default: true },
   tileUrl: { type: String, default: '' },
   minZoom: { type: Number, default: 8 },
   maxZoom: { type: Number, default: 15 },
@@ -36,7 +37,7 @@ const props = defineProps({
   imageOverlay: { type: Object, default: null }
 });
 
-const emit = defineEmits(['select-mine']);
+const emit = defineEmits(['select-mine', 'offline-fallback']);
 
 // Leaflet 按对象身份关联地图、图层与监听器。
 const map = shallowRef(null);
@@ -242,6 +243,7 @@ const initMap = () => {
     if (usingOfflineFallback || provider === 'offline' || !map.value) return;
     if (!noteTileError(tileFallbackState, { initialErrorThreshold: 4 })) return;
     usingOfflineFallback = true;
+    emit('offline-fallback');
     Object.values(baseMaps).forEach((layer) => {
       if (layer && map.value.hasLayer(layer)) map.value.removeLayer(layer);
     });
@@ -552,6 +554,9 @@ onBeforeUnmount(() => {
   z-index: 1;
   background: transparent;
 }
+
+/* 仅隐藏瓦片，保留矿界、选中原始影像以及 Leaflet 既有缩放范围。 */
+.hide-basemap :deep(.leaflet-tile-pane) { visibility: hidden; }
 
 #app .dashboard .map-legend {
   position: absolute;
