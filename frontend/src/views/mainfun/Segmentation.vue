@@ -20,38 +20,26 @@
         <TiffUploadCard
           v-model="fileList"
           :inert="running ? '' : null"
-          clear-text="清空图片"
+          clear-text="清空影像"
           @select="onFilesSelected"
         >
-          <div id="wf-params" style="text-align: center; margin-bottom: 8px;">
-            <el-input
-              v-model="roiYear"
-              style="width: 240px;"
-              maxlength="4"
-              placeholder="年份（YYYY，用于KML ROI命名）"
-              clearable
-            />
+          <div id="wf-params" class="classification-params">
+            <label>
+              影像年份
+              <el-input v-model="roiYear" style="width: 170px;" maxlength="4" placeholder="四位年份（必填）" clearable />
+            </label>
+            <label>
+              切片重叠
+              <el-select v-model="tileOverlap" style="width: 318px;" aria-label="切片重叠率">
+                <el-option
+                  v-for="option in tileOverlapOptions"
+                  :key="option.value"
+                  :label="option.label"
+                  :value="option.value"
+                />
+              </el-select>
+            </label>
           </div>
-          <el-row
-            justify="center"
-            align="middle"
-          >
-            <p class="option-label">
-              切片重叠：
-            </p>
-            <el-select
-              v-model="tileOverlap"
-              style="width: 330px;"
-              aria-label="切片重叠率"
-            >
-              <el-option
-                v-for="option in tileOverlapOptions"
-                :key="option.value"
-                :label="option.label"
-                :value="option.value"
-              />
-            </el-select>
-          </el-row>
           <p class="option-hint">
             重叠区加权融合，比例越大耗时越长。
           </p>
@@ -150,7 +138,6 @@
               开始处理
             </el-button>
           </div>
-          <el-divider v-if="!uploadSrc.prehandle" />
           <div v-if="uploadSrc.prehandle">
             <div v-if="uploadSrc.prehandle===2">
               <div
@@ -266,49 +253,13 @@
         </TiffUploadCard>
       </el-col>
     </el-row>
-    <div id="wf-results">
-    <Tabinfor>
-      <template #left>
-        <div
-          id="sub-title"
-        >
-          结果与历史
-        </div>
-      </template>
-    </Tabinfor>
-    <el-divider />
-    <Tabinfor>
-      <template #left>
-        <p>
-          <span class="go-bold">点击图片</span>即可预览
-          <i
-            class="iconfont icon-duigou"
-          />
-          <span><span class="go-bold">滑轮滚动</span>即可放大缩小</span>
-        </p>
-      </template>
-      <template #right>
-        <div class="go-bold history-tools">
-          <el-button
-            size="mini"
-            type="danger"
-            plain
-            style="margin-right: 10px;"
-            @click="clearCurrentHistory"
-          >
-            一键清空历史
-          </el-button>
-          <i
-            class="iconfont icon-shuaxin"
-            style="padding-right:65px"
-            @click="getMore"
-          ><span
-            class="hidden-sm-and-down"
-          >点击刷新</span></i>
-        </div>
-      </template>
-    </Tabinfor>
-    </div>
+    <header id="wf-results" class="history-toolbar">
+      <h2>分类结果与历史</h2>
+      <div class="history-actions">
+        <el-button class="clear-history" @click="clearCurrentHistory">清空历史</el-button>
+        <el-button @click="getMore">刷新历史</el-button>
+      </div>
+    </header>
     <RoiPickerDialog
       v-model="roiDialogVisible"
       :overview="roiOverview"
@@ -529,10 +480,21 @@ export default {
   color: var(--text-secondary);
 }
 .advanced-options summary { cursor: pointer; }
-.option-label {
-  margin-right: 8px;
-  font-weight: 600;
+.classification-params {
+  display: flex;
+  justify-content: center;
+  gap: 12px 28px;
+  flex-wrap: wrap;
+  margin-top: 10px;
 }
+.classification-params label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  color: var(--text-secondary);
+}
+.clear-history { color: var(--el-color-danger); }
 .option-hint {
   margin: 2px 24px 6px;
   color: #64748b;

@@ -167,13 +167,12 @@ body {
 /* 上传卡旧有行内虚线边框；仅在这个组件上覆盖。 */
 #app .tiff-upload-card { position: relative; border: 1px solid var(--border-color) !important; }
 #app .tiff-upload-card .el-card__body { padding: 24px; }
-#app .tiff-upload-card .clear-queue { position: static; display: flex; justify-content: flex-end; margin-bottom: 12px; }
 #app .tiff-upload-card .upload-dropzone { min-height: 144px; padding: 28px 20px; border: 1px dashed #9dbdb1; border-radius: 16px; background: var(--bg-tertiary); transition: background-color var(--geoview-motion) var(--geoview-ease), border-color var(--geoview-motion) var(--geoview-ease); }
 #app .tiff-upload-card .upload-dropzone:hover { transform: none; border-color: var(--primary-color); background: var(--bg-hover); }
 #app .tiff-upload-card .el-upload__text { color: var(--text-primary); }
 #app .tiff-upload-card .el-upload__text em { color: var(--primary-color); font-style: normal; font-weight: 600; }
 #app .tiff-upload-card .el-upload__tip { color: var(--text-secondary); font-size: 12px; }
-#app .tiff-upload-card .selected-files { padding: 14px; border: 1px solid var(--border-color); background: var(--bg-card); border-radius: 12px; animation: geoview-content-in var(--geoview-motion) var(--geoview-ease); }
+#app .tiff-upload-card .selected-files { padding: 8px 12px; border: 1px solid var(--border-color); background: var(--bg-card); border-radius: 12px; animation: geoview-content-in var(--geoview-motion) var(--geoview-ease); }
 #app .tiff-upload-card .format-help { --el-collapse-header-bg-color: transparent; --el-collapse-content-bg-color: transparent; }
 #app .tiff-upload-card .format-help .el-collapse-item__header { height: auto; min-height: 36px; color: var(--text-secondary); line-height: 1.5; }
 #app .tiff-upload-card .format-help-body { padding: 12px 14px; border-radius: 12px; color: var(--text-secondary); background: var(--bg-tertiary); }
@@ -200,8 +199,16 @@ body {
 #app .img-display-item .img-infor { margin-top: 10px; font-size: 14px; color: var(--text-secondary); }
 #app .img-display-item .index-number { font-size: 22px; font-style: normal; color: var(--primary-color); font-variant-numeric: tabular-nums; }
 #app .img-display-item .delete-item { color: #a6423d; }
-#app .history-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
-#app .history-tools .icon-shuaxin { padding-right: 0 !important; }
+.history-toolbar, .history-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.history-toolbar { margin: 24px 0 12px; }
+.history-toolbar h2 { margin: 0; font-size: 19px; }
+.history-actions { margin-left: auto; }
+.history-actions .el-button { margin: 0; }
 #app .interpretation-page > .el-header:last-child { min-width: 0; left: 0; width: 100%; margin: 24px 0 0; padding: 0 16px; border-radius: 16px; box-shadow: none; background: transparent; }
 #app .interpretation-page > .el-header:last-child a { color: var(--primary-color); }
 
@@ -305,7 +312,7 @@ body {
   #app .tiff-upload-card .upload-dropzone .el-upload__text { font-size: 14px; }
   #app .tiff-upload-card .option-row .el-form { grid-template-columns: 1fr; gap: 12px; }
   #app .tiff-upload-card .prehandle-label { margin: 0 8px; }
-  #app .history-tools { justify-content: flex-start; }
+  .history-toolbar .history-actions { margin-left: 0; }
   #app .img-display-item { gap: 8px; }
   #app .img-display-item .img-divider .el-divider__text { white-space: normal; }
   #app .img-display-item > div { width: 100%; }
@@ -450,7 +457,7 @@ html[data-theme="dark"] {
   --el-fill-color-blank: var(--bg-card);
   --el-fill-color-light: var(--bg-tertiary);
   --el-fill-color-lighter: var(--bg-hover);
-  --el-mask-color: #151716c9;
+  --el-mask-color: rgba(22, 25, 24, 0.88);
 }
 html[data-theme="dark"] #app .el-button--primary:not(.is-plain):not(.btn-animate2) {
   --el-button-text-color: #0b3026;

@@ -14,8 +14,8 @@ let needLoadingRequestCount = 0 // 声明一个对象用于存储请求个数
 function startLoading (targetdq,text) {
   loading = Loading({
     lock: true,
-    text: `努力${text}...`,
-    background: 'rgba(255, 255, 255, 0.9)',
+    text: `${text}…`,
+    background: 'var(--el-mask-color, rgba(255, 255, 255, 0.9))',
     target: document.querySelector(targetdq) // 设置加载动画区域
   })
   armEscapeHatch()

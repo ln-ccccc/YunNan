@@ -4,18 +4,6 @@
     style="border: 1px solid var(--el-border-color)"
   >
     <div
-      v-if="modelValue.length"
-      class="clear-queue"
-    >
-      <el-button
-        type="primary"
-        class="btn-animate2 btn-animate__surround"
-        @click="clearFiles"
-      >
-        {{ clearText }}
-      </el-button>
-    </div>
-    <div
       class="upload-card upload-dropzone"
       @click="openFolderPicker"
       @dragover.prevent
@@ -24,52 +12,28 @@
     >
       <i class="iconfont icon-yunduanshangchuan" />
       <div class="el-upload__text">
-        将文件夹拖到此处，或<em>选择整个文件夹</em>
+        拖入影像或文件夹
       </div>
       <div class="el-upload__tip">
-        递归读取文件夹内容，仅上传受支持影像（tif/img/jp2/ENVI 成对）
+        支持 TIFF、IMG、JP2 和配对的 ENVI 文件
       </div>
-      <div
-        v-if="modelValue.length"
-        class="selected-files"
-        @click.stop
-      >
-        <div class="selected-files__title">
-          已选择 {{ modelValue.length }} 个影像文件
-        </div>
-        <div
-          v-for="item in modelValue.slice(0, 8)"
-          :key="item.uid"
-          class="selected-files__item"
-        >
-          {{ item.name }}
-        </div>
-        <div
-          v-if="modelValue.length > 8"
-          class="selected-files__item"
-        >
-          其余 {{ modelValue.length - 8 }} 个文件待上传
-        </div>
+      <div class="file-actions" @click.stop>
+        <el-button size="small" @click="openFilePicker">选择文件</el-button>
+        <el-button size="small" @click="openFolderPicker">选择整个文件夹</el-button>
       </div>
     </div>
-    <el-row justify="center">
-      <el-button
-        plain
-        size="small"
-        style="margin-top: 8px;"
-        @click="openFolderPicker"
-      >
-        选择整个文件夹
-      </el-button>
-      <el-button
-        plain
-        size="small"
-        style="margin-top: 8px; margin-left: 8px;"
-        @click="openFilePicker"
-      >
-        选择文件
-      </el-button>
-    </el-row>
+    <div v-if="modelValue.length" class="selected-files">
+      <div class="selected-files__title">
+        已选 {{ modelValue.length }} 个文件
+        <el-button size="small" @click="clearFiles">{{ clearText }}</el-button>
+      </div>
+      <div v-for="item in modelValue.slice(0, 8)" :key="item.uid" class="selected-files__item">
+        {{ item.name }}
+      </div>
+      <div v-if="modelValue.length > 8" class="selected-files__item">
+        另有 {{ modelValue.length - 8 }} 个文件待上传
+      </div>
+    </div>
     <input
       ref="folderInput"
       type="file"
@@ -202,13 +166,6 @@ export default {
 </script>
 
 <style lang="less" scoped>
-.clear-queue {
-  position: absolute;
-  left: 5px;
-  top: 10%;
-  z-index: 100;
-}
-
 .upload-dropzone {
   min-height: 132px;
   padding: 18px 16px 14px;
@@ -234,27 +191,12 @@ export default {
   line-height: 1.4;
 }
 
-.upload-dropzone :deep(.el-button) {
-  margin-top: 8px !important;
+.file-actions {
+  display: inline-flex;
+  gap: 8px;
+  margin-top: 10px;
 }
-
-.upload-dropzone > .el-row {
-  margin-top: 8px;
-}
-
-.upload-dropzone > .el-row p {
-  margin: 4px 0;
-}
-
-.upload-dropzone :deep(.el-input) {
-  margin: 2px 0 6px;
-}
-
-.upload-dropzone + .el-row,
-.upload-dropzone ~ .el-row {
-  margin-top: 8px;
-}
-
+.file-actions .el-button { margin: 0; }
 .format-help { margin-top: 6px; width: 100%; border: none; }
 .format-help :deep(.el-collapse-item__header) {
   font-size: 12px; color: #909399; height: 32px; line-height: 32px;
@@ -268,18 +210,22 @@ export default {
 .selected-files {
   margin-top: 10px;
   text-align: left;
-  background: rgba(255, 255, 255, 0.5);
+  max-height: 124px;
+  overflow: auto;
   border-radius: 6px;
   padding: 10px;
 }
 
 .selected-files__title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   font-weight: 700;
   margin-bottom: 8px;
 }
 
 .selected-files__item {
-  color: #606266;
+  color: var(--text-secondary);
   font-size: 13px;
   line-height: 1.6;
   word-break: break-all;

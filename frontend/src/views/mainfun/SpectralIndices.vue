@@ -10,7 +10,7 @@
     <WorkflowTrack :steps="workflowSteps" :files="fileList.length" :results="imgArr.length"
       :running="running" />
     <div id="wf-data" class="source-context">
-      {{ projectId ? '项目 ' + projectId : '未指定项目' }} · 请按影像元数据核对波段序号
+      {{ projectId ? '项目 ' + projectId : '未指定项目' }} · {{ indexType }} 使用 {{ activeBands.join(" 与 ").toUpperCase() }}，请按影像元数据核对波段序号
     </div>
     <el-row type="flex" justify="center">
       <el-col :span="24">
@@ -32,16 +32,16 @@
               <el-form-item label="年份">
                 <el-input v-model="year" style="width: 180px;" placeholder="例如 2024（可选）" />
               </el-form-item>
-              <el-form-item label="NIR波段">
+              <el-form-item label="NIR 波段">
                 <el-input-number v-model="bandMap.nir" :min="1" />
               </el-form-item>
-              <el-form-item label="RED波段">
+              <el-form-item label="RED 波段">
                 <el-input-number v-model="bandMap.red" :min="1" />
               </el-form-item>
-              <el-form-item label="GREEN波段">
+              <el-form-item label="GREEN 波段">
                 <el-input-number v-model="bandMap.green" :min="1" />
               </el-form-item>
-              <el-form-item label="SWIR波段">
+              <el-form-item label="SWIR 波段">
                 <el-input-number v-model="bandMap.swir" :min="1" />
               </el-form-item>
             </el-form>
@@ -131,6 +131,9 @@ export default {
     };
   },
   computed: {
+    activeBands() {
+      return { NDVI: ["nir", "red"], NDWI: ["green", "nir"], NDSI: ["green", "swir"], NDBI: ["swir", "nir"] }[this.indexType];
+    },
     historyProjectId() {
       return this.allHistory ? null : this.projectId;
     },
@@ -179,8 +182,7 @@ export default {
         this.$message.error("年份请填四位数字或留空");
         return;
       }
-      const bands = { NDVI: ["nir", "red"], NDWI: ["green", "nir"], NDSI: ["green", "swir"], NDBI: ["swir", "nir"] };
-      const [first, second] = bands[this.indexType].map(key => this.bandMap[key]);
+      const [first, second] = this.activeBands.map(key => this.bandMap[key]);
       if (![first, second].every(value => Number.isInteger(value) && value > 0) || first === second) {
         this.$message.error(this.indexType + " 需要两个不同的正整数波段序号");
         return;
@@ -249,17 +251,7 @@ export default {
   margin-top: 25px;
 }
 
-.history-toolbar, .history-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-.history-toolbar { margin: 24px 0 12px; }
-.history-toolbar h2 { margin: 0; font-size: 19px; }
 .compute-project { color: var(--text-secondary); font-size: 13px; }
-.history-actions { margin-left: auto; }
-.history-actions .el-button { margin: 0; }
 .history-error {
   margin: 0 0 12px;
   padding: 10px 14px;
