@@ -29,7 +29,6 @@
       <button class="secondary-btn" type="button" :disabled="loading" @click="$emit('refresh')">
         {{ loading ? '加载中…' : '刷新列表' }}
       </button>
-      <button class="primary-btn" type="button" @click="$emit('create')">新建项目</button>
       <template v-if="checkedIds.length">
         <button class="secondary-btn" type="button" @click="$emit('batch-archive', checkedIds)">
           批量归档（{{ checkedIds.length }}）
@@ -75,7 +74,7 @@
           </span>
           <span>{{ item.region || '未填写区域' }}</span>
           <span>监测期：{{ formatYearRange(item.monitor_start_year, item.monitor_end_year) }}</span>
-          <span>矿山 {{ item.mine_count || 0 }} 座，数据 {{ item.dataset_count || 0 }} 份，图斑 {{ item.feature_count || 0 }} 个</span>
+          <span>矿山 {{ item.mine_count ?? '—' }} 座，数据 {{ item.dataset_count ?? '—' }} 份，图斑 {{ item.feature_count ?? '—' }} 个</span>
           <span class="project-card-inference">
             解译进度：{{ formatInference(item.latest_inference) }}
           </span>
@@ -237,6 +236,7 @@ select {
 }
 
 .status-pill {
+  white-space: nowrap;
   border-radius: 999px;
   padding: 3px 8px;
   background: var(--jx-selected);
@@ -280,7 +280,8 @@ select {
 }
 .project-card-row { display: flex; align-items: flex-start; gap: 8px; }
 .project-check { margin-top: 10px; width: 15px; height: 15px; cursor: pointer; flex-shrink: 0; }
-.project-card { flex: 1; }
+.project-card { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
+.project-card strong { font-size: 14px; font-weight: 600; }
 .danger-btn {
   background: rgba(192, 57, 43, 0.1);
   border: 1px solid #c0392b;

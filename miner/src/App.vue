@@ -17,8 +17,9 @@
           v-for="item in primaryNavItems"
           :key="item.key"
           :class="{ active: isPrimaryActive(item.key) }"
-          :title="navCollapsed ? item.label : (item.key === 'map' && !lastProjectId ? '先在项目工作台打开一个项目' : null)"
+          :title="navCollapsed ? item.label : (item.key === 'map' && currentView === 'projects' && !workspaceMapId ? '当前项目地图尚未就绪' : null)"
           :aria-label="item.label"
+          :disabled="item.key === 'map' && currentView === 'projects' && !workspaceMapId"
           :aria-current="isPrimaryActive(item.key) ? 'page' : undefined"
           @click="handlePrimaryNav(item)"
         >
@@ -67,6 +68,7 @@
           v-show="currentView === 'projects'"
           :username="sessionState.username"
           @open-map="openMapView"
+          @map-context="workspaceMapId = $event"
           @logout="handleLogout"
         />
         <MapDashboard
@@ -133,6 +135,7 @@ const primaryNavItems = PRIMARY_NAV_ITEMS;
 const toolNavItems = TOOL_NAV_ITEMS;
 const toolsExpanded = ref(false);
 const lastProjectId = ref(null);
+const workspaceMapId = ref(null);
 const navIconPaths = {
   projects: 'M3 7h7l2-3h9v16H3z M3 9h18',
   map: 'M9 3 3 5v16l6-2 6 2 6-2V3l-6 2-6-2 M9 3v16 M15 5v16',
@@ -160,8 +163,9 @@ const handlePrimaryNav = (item) => {
     return;
   }
   if (item.key === 'map') {
-    if (lastProjectId.value) {
-      openMapView(lastProjectId.value);
+    const target = currentView.value === 'projects' ? workspaceMapId.value : lastProjectId.value;
+    if (target) {
+      openMapView(target);
     } else {
       currentView.value = 'projects';
       syncHash('projects');

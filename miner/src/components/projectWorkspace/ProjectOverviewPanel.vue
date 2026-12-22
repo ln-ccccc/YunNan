@@ -44,45 +44,7 @@
         </div>
       </div>
 
-      <div class="summary-grid">
-        <article class="summary-card">
-          <span>生命周期</span>
-          <strong>{{ formatLifecycleStatus(overview.lifecycle_status) }}</strong>
-        </article>
-        <article class="summary-card">
-          <span>工作流准备度</span>
-          <strong>{{ formatReadiness(overview.readiness?.status) }}</strong>
-          <small>{{ overview.readiness?.passed || 0 }} / {{ overview.readiness?.total || 0 }} 项已满足</small>
-        </article>
-        <article class="summary-card">
-          <span>负责人</span>
-          <strong>{{ overview.summary?.manager || '未填写' }}</strong>
-        </article>
-        <article class="summary-card">
-          <span>资产数量</span>
-          <strong>{{ overview.counts?.assets || 0 }}</strong>
-          <small>失败 {{ overview.counts?.failed_assets || 0 }} 项</small>
-        </article>
-      </div>
-
-      <p class="muted-text">{{ overview.summary?.remark || '暂无备注' }}</p>
-
-      <section class="detail-section">
-        <div class="section-title-row">
-          <h3>工作流检查</h3>
-          <span>{{ overview.readiness?.passed || 0 }} / {{ overview.readiness?.total || 0 }}</span>
-        </div>
-        <ul class="check-list">
-          <li v-for="check in overview.readiness?.checks || []" :key="check.code">
-            <span>{{ formatCheckLabel(check.code) }}</span>
-            <span :class="check.status === 'passed' ? 'success-text' : 'warning-text'">
-              {{ check.status === 'passed' ? '已满足' : formatBlocker(check.reason_code) }}
-            </span>
-          </li>
-        </ul>
-      </section>
-
-      <section v-if="overview.next_actions?.length" class="detail-section">
+      <section v-if="overview.next_actions?.length" class="detail-section next-actions">
         <h3>下一步</h3>
         <div class="action-row">
           <button
@@ -96,6 +58,44 @@
           </button>
         </div>
       </section>
+      <div class="summary-grid">
+        <article class="summary-card">
+          <span>生命周期</span>
+          <strong>{{ formatLifecycleStatus(overview.lifecycle_status) }}</strong>
+        </article>
+        <article class="summary-card">
+          <span>工作流准备度</span>
+          <strong>{{ formatReadiness(overview.readiness?.status) }}</strong>
+          <small>{{ overview.readiness?.passed ?? '—' }} / {{ overview.readiness?.total ?? '—' }} 项已满足</small>
+        </article>
+        <article class="summary-card">
+          <span>负责人</span>
+          <strong>{{ overview.summary?.manager || '未填写' }}</strong>
+        </article>
+        <article class="summary-card">
+          <span>资产数量</span>
+          <strong>{{ overview.counts?.assets ?? '—' }}</strong>
+          <small>失败 {{ overview.counts?.failed_assets ?? '—' }} 项</small>
+        </article>
+      </div>
+
+      <p v-if="overview.summary?.remark" class="muted-text">{{ overview.summary.remark }}</p>
+
+      <section class="detail-section">
+        <div class="section-title-row">
+          <h3>工作流检查</h3>
+          <span>{{ overview.readiness?.passed ?? '—' }} / {{ overview.readiness?.total ?? '—' }}</span>
+        </div>
+        <ul class="check-list">
+          <li v-for="check in overview.readiness?.checks || []" :key="check.code">
+            <span>{{ formatCheckLabel(check.code) }}</span>
+            <span :class="check.status === 'passed' ? 'success-text' : 'warning-text'">
+              {{ check.status === 'passed' ? '已满足' : formatBlocker(check.reason_code) }}
+            </span>
+          </li>
+        </ul>
+      </section>
+
     </template>
     <p v-else class="empty-block">选择项目后查看项目概览。</p>
   </section>
@@ -285,4 +285,14 @@ button {
   font-size: 13px;
 }
 .danger-btn:hover { background: var(--jx-danger); color: var(--jx-primary-ink); }
+.next-actions {
+  flex-direction: row;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  background: var(--jx-selected);
+  border-radius: var(--jx-radius);
+}
 </style>

@@ -1,21 +1,16 @@
 <template>
   <div class="workspace-page">
     <header class="workspace-header">
-      <div>
-        <p class="workspace-kicker">废弃矿山生态自然恢复过程管理系统V1.0</p>
-        <h1>项目工作台</h1>
-        <p class="workspace-subtitle">项目建档、空间资源、成果审阅和配置快照均在受控项目上下文中完成。</p>
-      </div>
+      <h1>项目工作台</h1>
       <div class="workspace-header-actions">
-        <button type="button" v-if="username" class="ghost-btn" @click="emit('logout')">{{ username }} 退出登录</button>
-        <button type="button" class="secondary-btn" :disabled="!overview?.capabilities?.can_open_map" @click="openMap()">
-          {{ overview?.capabilities?.can_open_map ? '打开矿山地图' : '地图资源未就绪' }}
+        <button type="button" class="secondary-btn" :aria-expanded="showStats" @click="showStats = !showStats">
+          {{ showStats ? '收起统计' : '全部项目统计' }}
         </button>
         <button type="button" class="primary-btn" @click="startCreateProject">新建项目</button>
       </div>
     </header>
 
-    <StatsOverviewPanel ref="statsPanelRef" class="workspace-stats" />
+    <StatsOverviewPanel v-if="showStats" ref="statsPanelRef" class="workspace-stats" />
 
     <section class="workspace-layout">
       <ProjectSelector
@@ -29,7 +24,6 @@
         @update:filters="updateFilters"
         @reset="resetFilters"
         @refresh="loadProjects(currentProjectId)"
-        @create="startCreateProject"
         @batch-archive="batchArchiveProjects"
         @batch-delete="batchDeleteProjectsWithConfirm"
         @open-trash="openTrash"
@@ -47,12 +41,13 @@
         />
 
         <template v-if="currentProjectId">
-          <nav class="detail-anchor-nav" aria-label="详情面板锚点">
-            <button v-for="anchor in DETAIL_ANCHORS" :key="anchor.id" type="button" @click="scrollToAnchor(anchor.id)">
+          <nav class="detail-anchor-nav" aria-label="项目详情">
+            <button v-for="anchor in DETAIL_ANCHORS" :key="anchor.id" type="button" :aria-pressed="activePanel === anchor.id" @click="showPanel(anchor.id)">
               {{ anchor.label }}
             </button>
           </nav>
           <ProjectOverviewPanel
+            v-show="activePanel === 'project-overview'"
             id="project-overview"
             :overview="overview"
             :loading="slices.overview.loading"
@@ -69,6 +64,7 @@
           />
 
           <ProjectSpatialResources
+            v-show="activePanel === 'spatial-resources'"
             id="spatial-resources"
             :key="`spatial-${currentProjectId}`"
             v-model:open="spatialUi.open"
@@ -97,6 +93,8 @@
           />
 
           <ProjectDatasetRegistrationPanel
+            v-if="visited.has('dataset-registration')"
+            v-show="activePanel === 'dataset-registration'"
             id="dataset-registration"
             :key="`dataset-${currentProjectId}-${datasetFormResetKey}`"
             :project-id="currentProjectId"
@@ -112,6 +110,8 @@
           />
 
           <ProjectIndexImportPanel
+            v-if="visited.has('index-import')"
+            v-show="activePanel === 'index-import'"
             id="index-import"
             :key="`indices-${currentProjectId}`"
             :project-id="currentProjectId"
@@ -119,6 +119,7 @@
           />
 
           <ProjectAssetsPanel
+            v-show="activePanel === 'project-assets'"
             id="project-assets"
             :items="assetItems"
             :loading="slices.assets.loading"
@@ -130,6 +131,7 @@
           />
 
           <ProjectActivityPanel
+            v-show="activePanel === 'project-activity'"
             id="project-activity"
             :items="activityItems"
             :loading="slices.activity.loading"
@@ -138,6 +140,7 @@
           />
 
           <ProjectExportSnapshotPanel
+            v-show="activePanel === 'project-export'"
             id="project-export"
             :exports="exportItems"
             :snapshots="snapshotItems"
@@ -153,6 +156,7 @@
           />
 
           <ProjectArchivePanel
+            v-show="activePanel === 'project-archive'"
             id="project-archive"
             :project-id="currentProjectId"
             :assets="assetItems"
@@ -165,6 +169,8 @@
           />
 
           <ParcelPanel
+            v-if="visited.has('parcel-panel')"
+            v-show="activePanel === 'parcel-panel'"
             id="parcel-panel"
             :project-id="currentProjectId"
             @locate-mine="locateMine"
@@ -198,7 +204,7 @@
 
 <script setup>
 import axios from 'axios';
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 
 import StatsOverviewPanel from './StatsOverviewPanel.vue';
 import ProjectActivityPanel from './projectWorkspace/ProjectActivityPanel.vue';
@@ -220,10 +226,10 @@ import { basemapUploadFailureMessage } from '../projectWorkspace/spatialUploadFe
 import { shouldUseChunkedUpload } from '../utils/basemapChunking.js';
 import { saveBlobAsFile } from '../utils/blobDownload.js';
 import { actionTarget, createSelectionGate, createSlice, INVALIDATION } from '../projectWorkspace/projectWorkspaceViewModel.js';
-import { setSelectedProjectId } from '../services/projectSelectionStore.js';
+import { getSelectedProjectId, setSelectedProjectId } from '../services/projectSelectionStore.js';
 
 defineProps({ username: { type: String, default: '' } });
-const emit = defineEmits(['open-map', 'logout']);
+const emit = defineEmits(['open-map', 'logout', 'map-context']);
 const rawMinerApiBase = import.meta.env.VITE_MINER_API_BASE_URL;
 const minerApiBase = rawMinerApiBase ? String(rawMinerApiBase).replace(/\/$/, '') : '';
 const api = createProjectWorkspaceApi({
@@ -239,6 +245,7 @@ const projectFormGate = createSelectionGate();
 
 const filters = ref({ name: '', region: '', status: '', monitorYear: '' });
 const statsPanelRef = ref(null);
+const showStats = ref(false);
 const checkedProjectIds = ref([]);
 const assetFilters = ref({ type: '', status: '' });
 const currentProjectId = ref(null);
@@ -437,12 +444,11 @@ async function loadSelectedProject(projectId, revision, requestedSlices = Object
 
 async function loadProjects(preferredProjectId = null, { refreshStats = true } = {}) {
   const revision = listGate.next();
-  // 看板与项目列表同刷：新建/归档后统计即时跟随。首屏除外——看板组件自己会拉，
-  // 这里再调一次就是同一时刻两个相同的请求（refreshStats 只在首屏传 false）
   if (refreshStats) statsPanelRef.value?.fetchOverview?.();
   if (!await loadProjectList(revision) || listSlice.error) return;
   const items = listSlice.data?.items || [];
-  const preferred = preferredProjectId || currentProjectId.value || items[0]?.id;
+  const requested = preferredProjectId || currentProjectId.value || getSelectedProjectId();
+  const preferred = items.find((item) => Number(item.id) === Number(requested))?.id ?? items[0]?.id;
   if (preferred) await selectProject(preferred);
   else {
     currentProjectId.value = null;
@@ -460,7 +466,12 @@ async function refreshProjectListForForm(preferredProjectId, revision) {
   return currentProjectId.value === Number(preferredProjectId);
 }
 
-// 详情面板锚点（gui-audit #8：八段纵向堆叠无导航，565 矿山大项目下重心下沉）
+watch(() => overview.value?.capabilities?.can_open_map ? currentProjectId.value : null,
+  (id) => emit('map-context', id));
+
+const activePanel = ref('project-overview');
+// 首次访问再请求数据，之后保留未提交的表单和筛选。
+const visited = reactive(new Set());
 const DETAIL_ANCHORS = [
   { id: 'project-overview', label: '概览' },
   { id: 'spatial-resources', label: '空间资源' },
@@ -468,15 +479,17 @@ const DETAIL_ANCHORS = [
   { id: 'index-import', label: '指数数据' },
   { id: 'project-assets', label: '资产' },
   { id: 'project-activity', label: '活动' },
-  { id: 'project-export', label: '导出快照' },
+  { id: 'project-export', label: '导出与快照' },
   { id: 'project-archive', label: '档案' },
   { id: 'parcel-panel', label: '图斑清单' },
 ];
-const scrollToAnchor = (anchorId) => {
-  // behavior:'auto'（瞬时）：smooth 动画在长面板（万级 scrollTop）下会被确定性中断，
-  // 停在距目标数百像素处；锚点跳转瞬时到位更符合预期
-  document.getElementById(anchorId)?.scrollIntoView({ behavior: 'auto', block: 'start' });
-};
+function showPanel(id) {
+  activePanel.value = id;
+  visited.add(id);
+  if (id === 'spatial-resources' && overview.value?.capabilities?.can_configure_spatial) {
+    spatialUi.open = true;
+  }
+}
 
 async function selectProject(projectId) {
   if (!projectId) return;
@@ -485,6 +498,8 @@ async function selectProject(projectId) {
   currentProjectId.value = nextProjectId;
   setSelectedProjectId(nextProjectId); // 共享给影像/解译/编辑/数据模块页自动回选（gui-audit #5）
   if (changed) {
+    activePanel.value = 'project-overview';
+    visited.clear();
     listGate.next();
     listSlice.loading = false;
     cancelProjectForm();
@@ -575,16 +590,14 @@ async function submitProjectForm(payload) {
 }
 
 function openSpatialResources() {
-  spatialUi.open = true;
+  showPanel('spatial-resources');
 }
 
 function runNextAction(action) {
   const actionCode = typeof action === 'string' ? action : action?.action_code;
   const target = actionTarget(actionCode);
   if (!target) return;
-  if (target === 'spatial-resources') openSpatialResources();
-  const element = typeof document === 'undefined' ? null : document.getElementById(target);
-  element?.scrollIntoView({ behavior: 'auto', block: 'start' });
+  showPanel(target);
 }
 
 function openMap(mineFid = null) {
@@ -1222,4 +1235,5 @@ button { padding: 10px 14px; border-radius: 12px; font: inherit; cursor: pointer
 .ghost-btn { border: 0; color: var(--jx-primary); background: transparent; }
 button:disabled { cursor: not-allowed; opacity: 0.55; }
 @media (max-width: 1100px) { .workspace-header, .workspace-layout { flex-direction: column; } .workspace-header-actions { flex-wrap: wrap; } }
+
 </style>
