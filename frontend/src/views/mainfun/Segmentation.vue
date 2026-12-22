@@ -9,7 +9,9 @@
     </Tabinfor>
     <el-divider />
 
-    <p>
+    <WorkflowTrack :steps="workflowSteps" />
+
+    <p id="wf-data">
       请上传<span class="go-bold">tif/tiff遥感影像</span>（用于KML矿山定位）
     </p>
 
@@ -23,7 +25,7 @@
           clear-text="清空图片"
           @select="onFilesSelected"
         >
-          <div style="text-align: center; margin-bottom: 20px;">
+          <div id="wf-params" style="text-align: center; margin-bottom: 20px;">
             <el-input
               v-model="roiYear"
               style="width: 240px;"
@@ -137,7 +139,7 @@
               </label>
             </p>
           </el-row>
-          <div class="handle-button">
+          <div id="wf-run" class="handle-button">
             <el-button
               type="primary"
               class="btn-animate btn-animate__shiny"
@@ -262,6 +264,7 @@
         </TiffUploadCard>
       </el-col>
     </el-row>
+    <div id="wf-results">
     <Tabinfor>
       <template #left>
         <div
@@ -305,6 +308,7 @@
         </div>
       </template>
     </Tabinfor>
+    </div>
     <RoiPickerDialog
       v-model="roiDialogVisible"
       :overview="roiOverview"
@@ -317,7 +321,6 @@
       :img-arr="imgArr"
       @delete-item="deleteHistoryItem"
     />
-    <Bottominfor />
   </div>
 </template>
 
@@ -336,7 +339,7 @@ import { DEFAULT_TILE_OVERLAP, TILE_OVERLAP_OPTIONS } from "@/utils/roiGeometry.
 import { selectClahe, selectFilter, selectSharpen, selectSmooth, } from "@/utils/preHandle";
 import ImgShow from "@/components/ImgShow";
 import Tabinfor from "@/components/Tabinfor";
-import Bottominfor from "@/components/Bottominfor";
+import WorkflowTrack from "@/components/WorkflowTrack.vue";
 import RoiPickerDialog from "@/components/RoiPickerDialog.vue";
 import TiffUploadCard from "@/components/TiffUploadCard.vue";
 
@@ -345,7 +348,7 @@ export default {
   components: {
     ImgShow,
     Tabinfor,
-    Bottominfor,
+    WorkflowTrack,
     RoiPickerDialog,
     TiffUploadCard,
   },
@@ -356,6 +359,12 @@ export default {
   },
   data() {
     return {
+      workflowSteps: [
+        { label: "数据源", target: "wf-data" },
+        { label: "参数设置", target: "wf-params" },
+        { label: "执行分析", target: "wf-run" },
+        { label: "结果预览", target: "wf-results" },
+      ],
       isUpload: true,
       canUpload: true,
       claheImg: [],

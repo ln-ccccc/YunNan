@@ -2961,7 +2961,7 @@ h1 {
 
 .class-option:hover:not(:disabled),
 .class-option.active {
-  border-color: rgba(43, 182, 173, 0.38);
+  border-color: rgba(36, 108, 89, 0.38);
   background: var(--primary-hover);
 }
 

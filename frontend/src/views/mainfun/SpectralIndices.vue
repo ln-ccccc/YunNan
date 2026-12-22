@@ -8,7 +8,8 @@
       </template>
     </Tabinfor>
     <el-divider />
-    <p>
+    <WorkflowTrack :steps="workflowSteps" />
+    <p id="wf-data">
       请上传<span class="go-bold">tif/tiff遥感影像</span><i class="iconfont icon-tupiantianjia" />并选择指数类型
     </p>
     <el-row type="flex" justify="center">
@@ -17,7 +18,7 @@
           v-model="fileList"
           clear-text="清空影像"
         >
-          <el-row justify="center" class="option-row">
+          <el-row id="wf-params" justify="center" class="option-row">
             <el-form label-width="100px" inline>
               <el-form-item label="指数类型">
                 <el-select v-model="indexType" style="width: 180px;">
@@ -44,7 +45,7 @@
               </el-form-item>
             </el-form>
           </el-row>
-          <div class="handle-button">
+          <div id="wf-run" class="handle-button">
             <el-button type="primary" class="btn-animate btn-animate__shiny" @click="startCompute">
               开始计算
             </el-button>
@@ -53,6 +54,7 @@
       </el-col>
     </el-row>
 
+    <div id="wf-results">
     <Tabinfor>
       <template #left>
         <div id="sub-title">
@@ -67,7 +69,7 @@
     </Tabinfor>
     <el-divider />
     <ImgShow :img-arr="imgArr" @delete-item="deleteHistoryItem" />
-    <Bottominfor />
+    </div>
   </div>
 </template>
 
@@ -77,7 +79,7 @@ import { getUploadImg } from "@/utils/getUploadImg";
 import { readProjectId } from "@/utils/interpretationContext.mjs";
 import { historyDeleteOne } from "@/api/history";
 import Tabinfor from "@/components/Tabinfor";
-import Bottominfor from "@/components/Bottominfor";
+import WorkflowTrack from "@/components/WorkflowTrack.vue";
 import ImgShow from "@/components/ImgShow";
 import TiffUploadCard from "@/components/TiffUploadCard.vue";
 
@@ -85,7 +87,7 @@ export default {
   name: "SpectralIndices",
   components: {
     Tabinfor,
-    Bottominfor,
+    WorkflowTrack,
     ImgShow,
     TiffUploadCard
   },
@@ -96,6 +98,12 @@ export default {
   },
   data() {
     return {
+      workflowSteps: [
+        { label: "数据源", target: "wf-data" },
+        { label: "参数设置", target: "wf-params" },
+        { label: "执行分析", target: "wf-run" },
+        { label: "结果预览", target: "wf-results" },
+      ],
       fileList: [],
       imgArr: [],
       projectId: readProjectId(window.location.search),

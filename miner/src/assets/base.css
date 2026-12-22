@@ -1,46 +1,84 @@
-/* color palette from <https://github.com/vuejs/theme> */
+/* 云南平台统一设计 token（结构对齐江西 miner/src/assets/base.css，取值保持本站浅色玻璃）。
+   全站唯一取色入口：组件样式一律引用这里的变量，不直接写 hex。 */
+
 :root {
-  --vt-c-white: #ffffff;
-  --vt-c-white-soft: #f8f8f8;
-  --vt-c-white-mute: #f2f2f2;
+    /* —— 基底：暖灰白玻璃。界面安静，让卫星影像与地图成为视觉主体 —— */
+    --jx-bg: #f2f6f7;
+    --jx-bg-elevated: #f8fbfa;
+    --jx-surface: rgba(255, 255, 255, 0.9);
+    --jx-surface-muted: rgba(36, 108, 89, 0.05);
+    --jx-surface-glass: rgba(255, 255, 255, 0.76);
 
-  --vt-c-black: #181818;
-  --vt-c-black-soft: #222222;
-  --vt-c-black-mute: #282828;
+    /* —— 线：发丝线 —— */
+    --jx-border: rgba(35, 70, 73, 0.12);
+    --jx-border-strong: rgba(36, 108, 89, 0.38);
 
-  --vt-c-indigo: #2c3e50;
+    /* —— 文字 —— */
+    --jx-text: #16383c;
+    --jx-text-muted: #586f73;
 
-  --vt-c-divider-light-1: rgba(60, 60, 60, 0.29);
-  --vt-c-divider-light-2: rgba(60, 60, 60, 0.12);
-  --vt-c-divider-dark-1: rgba(84, 84, 84, 0.65);
-  --vt-c-divider-dark-2: rgba(84, 84, 84, 0.48);
+    /* —— 主色：生态墨绿，全站唯一强调色 —— */
+    --jx-primary: #246c59;
+    --jx-primary-hover: #2c806b;
+    --jx-primary-ink: #ffffff;
 
-  --vt-c-text-light-1: var(--vt-c-indigo);
-  --vt-c-text-light-2: rgba(60, 60, 60, 0.66);
-  --vt-c-text-dark-1: var(--vt-c-white);
-  --vt-c-text-dark-2: rgba(235, 235, 235, 0.64);
+    /* —— 状态 —— */
+    --jx-success: #246c59;
+    --jx-warning: #96611b;
+    --jx-danger: #b6443e;
+    --jx-info: #2a6f8f;
+
+    /* —— 几何：两级圆角 —— */
+    --jx-radius: 8px;
+    --jx-radius-large: 14px;
+
+    /* —— 玻璃与阴影：弱阴影，高度靠 blur 表达 —— */
+    --jx-blur: saturate(135%) blur(14px);
+    --jx-shadow-1: inset 0 1px 0 rgba(255, 255, 255, 0.65), 0 12px 36px rgba(35, 70, 73, 0.07);
+
+    /* —— 动效 —— */
+    --motion-fast: 120ms;
+    --motion-control: 180ms;
+    --motion-panel: 240ms;
+    --motion-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+
+    /* —— 字体：系统栈（离线部署不引外部字体），数字用等宽变体 —— */
+    --font-sans:
+        'MiSans', 'HarmonyOS Sans SC', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC',
+        system-ui, -apple-system, 'Segoe UI', sans-serif;
+    --font-num: 'Bahnschrift', 'DIN Alternate', 'MiSans', 'PingFang SC', sans-serif;
+
+    /* 遗留别名（旧组件引用，值随新体系走） */
+    --vt-c-white: #ffffff;
+    --vt-c-white-soft: #f8fbfa;
+    --vt-c-white-mute: #f2f6f7;
+    --vt-c-indigo: #16383c;
+    --vt-c-divider-light-1: rgba(35, 70, 73, 0.29);
+    --vt-c-divider-light-2: rgba(35, 70, 73, 0.12);
+    --vt-c-text-light-1: #16383c;
+    --vt-c-text-light-2: rgba(35, 70, 73, 0.66);
+    --vt-c-black: #16383c;
+    --vt-c-black-soft: #24444a;
+    --vt-c-black-mute: #2c505a;
+    --vt-c-divider-dark-1: rgba(223, 236, 233, 0.65);
+    --vt-c-divider-dark-2: rgba(223, 236, 233, 0.48);
+    --vt-c-text-dark-1: #f2f7f5;
+    --vt-c-text-dark-2: rgba(235, 244, 241, 0.64);
+    --color-background: var(--jx-bg);
+    --color-background-soft: var(--jx-bg-elevated);
+    --color-background-mute: #f2f6f7;
+    --color-border: var(--jx-border);
+    --color-border-hover: var(--jx-border-strong);
+    --color-heading: var(--jx-text);
+    --color-text: var(--jx-text);
+    --section-gap: 160px;
 }
 
-/* semantic color variables for this project */
-:root {
-  --color-background: var(--vt-c-white);
-  --color-background-soft: var(--vt-c-white-soft);
-  --color-background-mute: var(--vt-c-white-mute);
-
-  --color-border: var(--vt-c-divider-light-2);
-  --color-border-hover: var(--vt-c-divider-light-1);
-
-  --color-heading: var(--vt-c-text-light-1);
-  --color-text: var(--vt-c-text-light-1);
-
-  --section-gap: 160px;
-}
-
-/* 应用为固定浅色主题：不跟随宿主系统的深色模式（深色媒体查询曾让 body 翻黑，
+/* 固定浅色主题：不跟随宿主系统的深色模式（深色媒体查询曾让 body 翻黑，
    影像/搜索/设置等透明根视图黑底透出、深绿标题不可读，2026-09-25 实测移除）。
    color-scheme: light 让原生表单控件（select 下拉弹层等）在宿主深色模式下
    仍按浅色渲染，防止 UA 默认样式从另一条路把深色带回来。
-   地图工作台沿用同一浅色主题。 */
+   地图工作台沿用独立的深色地图场景（见 MapDashboard.vue）。 */
 :root {
   color-scheme: light;
 }
@@ -61,6 +99,7 @@
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
   }
 }
 
@@ -68,25 +107,52 @@ body {
   min-height: 100vh;
   color: var(--color-text);
   background: var(--color-background);
-  transition:
-    color 0.5s,
-    background-color 0.5s;
-  line-height: 1.6;
-  font-family:
-    Inter,
-    -apple-system,
-    BlinkMacSystemFont,
-    'Segoe UI',
-    Roboto,
-    Oxygen,
-    Ubuntu,
-    Cantarell,
-    'Fira Sans',
-    'Droid Sans',
-    'Helvetica Neue',
-    sans-serif;
+  line-height: 1.65;
+  font-family: var(--font-sans);
   font-size: 15px;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+/* 数据数字统一等宽：对齐的数字列是监测台可信度的一部分 */
+.num,
+.temp,
+time {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+}
+
+::selection {
+  background: rgba(36, 108, 89, 0.22);
+  color: #10231e;
+}
+
+:focus-visible {
+  outline: 2px solid var(--jx-primary);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+
+* {
+  scrollbar-color: rgba(36, 108, 89, 0.28) transparent;
+  scrollbar-width: thin;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: rgba(36, 108, 89, 0.28);
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(36, 108, 89, 0.45);
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
 }
