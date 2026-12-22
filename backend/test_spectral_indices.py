@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -7,6 +8,7 @@ import unittest
 import uuid
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import quote
 
 import numpy as np
 import rasterio
@@ -18,11 +20,31 @@ sys.path.append(os.path.join(os.path.dirname(__file__), "."))
 from applications import create_app
 from applications.common.path_global import generate_url, up_url
 from applications.extensions import db
+from applications.interface.spectral_history import MAX_RECORD_DATA_CHARS, spectral_record_data
 from applications.kml_roi.index_sync import sync_miner_index_rows
 from applications.models.analysis import Analysis
 from applications.models.project import ProjectMineBinding
 from applications.models.project_spatial import ProjectSpatialResource
+from applications.project_hub.legacy_migration import _sync_analysis_workbooks
 from applications.project_hub.service import create_project
+
+
+def normalize_contract(value):
+    """去掉随运行变化的字段，让真实响应能与共用契约样例逐字段比对：
+    时间戳、随机文件名里的 12 位编号、浮点末位。"""
+    if isinstance(value, dict):
+        return {
+            key: normalize_contract(item)
+            for key, item in value.items()
+            if key != "create_time"
+        }
+    if isinstance(value, list):
+        return [normalize_contract(item) for item in value]
+    if isinstance(value, float):
+        return round(value, 6)
+    if isinstance(value, str):
+        return re.sub(r"[0-9a-f]{12}(?=\.)", "0" * 12, value)
+    return value
 
 
 class TestSpectralIndicesAPI(unittest.TestCase):
@@ -173,6 +195,65 @@ class TestSpectralIndicesAPI(unittest.TestCase):
             local = os.path.join(self.generate_dir, relative)
             self.created_result_files.append(local)
 
+    def _spectral_detail(self, record_id):
+        resp = self.client.get(f"/api/history/spectral_stats/{record_id}")
+        self.assertEqual(resp.status_code, 200, msg=resp.data)
+        return json.loads(resp.data)["data"]
+
+    def _make_project_mines(self, mines, name=None):
+        """mines 座矿山的项目：每座矿占一个像元，NIR 逐格变化让均值是真实的长浮点。"""
+        side = int(mines ** 0.5) + 2
+        fname = f"mines_{mines}_{uuid.uuid4().hex[:8]}.tif"
+        fpath = os.path.join(self.up_dir, fname)
+        rows, cols = np.indices((side, side))
+        nir = (3 + ((rows + cols) % 5) * 2).astype(np.float32)
+        stack = np.stack([np.ones_like(nir), np.ones_like(nir), np.ones_like(nir), nir])
+        with rasterio.open(
+            fpath, "w", driver="GTiff", height=side, width=side, count=4,
+            dtype=np.float32, transform=from_origin(100, 21, 0.1, 0.1), crs="EPSG:4326",
+        ) as dst:
+            dst.write(stack)
+        self.created_upload_files.append(fpath)
+
+        project_id = create_project({"name": name or f"矿山上限 {mines}", "region": "样例"})["id"]
+        features = []
+        for index in range(mines):
+            row, col = divmod(index, side)
+            west, south = 100 + col * 0.1, 21 - (row + 1) * 0.1
+            east, north = west + 0.1, south + 0.1
+            fid = 530102 + index
+            db.session.add(ProjectMineBinding(project_id=project_id, mine_fid=fid, sort_order=index))
+            features.append({
+                "type": "Feature",
+                "properties": {"FID_1": fid},
+                "geometry": {"type": "Polygon", "coordinates": [[
+                    [west, south], [east, south], [east, north], [west, north], [west, south]]]},
+            })
+        storage_root = Path(tempfile.mkdtemp())
+        self.temp_dirs.append(str(storage_root))
+        relative = f"projects/{project_id}/mines/1/mines.geojson"
+        vector_path = storage_root / relative
+        vector_path.parent.mkdir(parents=True)
+        vector_path.write_text(
+            json.dumps({"type": "FeatureCollection", "features": features}), encoding="utf-8"
+        )
+        db.session.add(
+            ProjectSpatialResource(
+                project_id=project_id,
+                resource_type="mine_vector",
+                version=1,
+                status="active",
+                source_path=relative,
+                normalized_path=relative,
+                source_format="geojson",
+            )
+        )
+        db.session.commit()
+        env = patch.dict(os.environ, {"PROJECT_STORAGE_ROOT": str(storage_root)})
+        env.start()
+        self.addCleanup(env.stop)
+        return project_id, {"src": up_url + fname, "raw_tiff_path": fpath}
+
     def test_ndvi_success_and_persisted_metadata(self):
         tif = self._make_tif(4, "ndvi")
         status, body = self._post_spectral(
@@ -224,7 +305,8 @@ class TestSpectralIndicesAPI(unittest.TestCase):
         latest = Analysis.query.filter_by(type=8).order_by(Analysis.id.desc()).first()
         meta = json.loads(latest.data)
         self.assertEqual(meta["mean_scope"], "image")
-        self.assertEqual(meta["matched_fid_list"], [])
+        self.assertEqual(meta["fid_count"], 0)
+        self.assertEqual(self._spectral_detail(latest.id)["matched_fid_list"], [])
 
     def test_all_supported_indices(self):
         tif = self._make_tif(7, "allidx")
@@ -366,9 +448,11 @@ class TestSpectralIndicesAPI(unittest.TestCase):
         self._record_result_files(body["data"])
         latest = Analysis.query.filter_by(type=8).order_by(Analysis.id.desc()).first()
         meta = json.loads(latest.data)
-        self.assertEqual(meta["matched_fid_list"], [9002])
+        detail = self._spectral_detail(latest.id)
+        self.assertEqual(detail["matched_fid_list"], [9002])
         self.assertAlmostEqual(meta["mean"], 0.5)
-        self.assertEqual(meta["fid_stats"][0]["pixel_count"], 16)
+        self.assertEqual(meta["fid_count"], 1)
+        self.assertEqual(detail["fid_stats"][0]["pixel_count"], 16)
 
     def test_ndvi_distinguishes_mines_years_and_excludes_invalid_pixels(self):
         kml_path = Path(self.upload_tmp) / "two.kml"
@@ -412,7 +496,7 @@ class TestSpectralIndicesAPI(unittest.TestCase):
             latest = Analysis.query.filter_by(type=8).order_by(Analysis.id.desc()).first()
             meta = json.loads(latest.data)
             self.assertEqual(meta["year"], year)
-            self.assertEqual(meta["fid_stats"], stats)
+            self.assertEqual(self._spectral_detail(latest.id)["fid_stats"], stats)
             self.assertEqual((meta["min"], meta["max"]), (-0.5, expected))
             self.assertAlmostEqual(meta["mean"], (4 * expected - 4) / 12)
 
@@ -459,6 +543,142 @@ class TestSpectralIndicesAPI(unittest.TestCase):
         self.assertEqual(history(project_id=empty).get_json()["data"], [])
         self.assertEqual(history(project_id="bad").status_code, 400)
         self.assertEqual(history(project_id=999999).status_code, 404)
+
+    def test_many_mines_keep_history_record_bounded_and_detail_readable(self):
+        """Analysis.data 列长 2048：SQLite 不拦截超长，MySQL 严格模式直接 1406（实测 26 座即超限）。"""
+        mines = 300
+        project_id, item = self._make_project_mines(mines)
+        status, body = self._post_spectral(
+            {
+                "project_id": project_id,
+                "list": [item],
+                "index_type": "NDVI",
+                "year": "2024",
+                "band_map": {"nir": 4, "red": 3},
+            }
+        )
+        self.assertEqual((status, body["code"]), (200, 0))
+        self._record_result_files(body["data"])
+
+        latest = Analysis.query.filter_by(type=8).order_by(Analysis.id.desc()).first()
+        meta = json.loads(latest.data)
+        self.assertLessEqual(len(latest.data), MAX_RECORD_DATA_CHARS)
+        self.assertNotIn("fid_stats", meta)
+        self.assertNotIn("matched_fid_list", meta)
+        self.assertEqual(meta["fid_count"], mines)
+
+        detail = self._spectral_detail(latest.id)
+        self.assertEqual(len(detail["fid_stats"]), mines)
+        self.assertEqual([row["fid"] for row in detail["fid_stats"]], detail["matched_fid_list"])
+        self.assertEqual([row["pixel_count"] for row in detail["fid_stats"]], [1] * mines)
+        self.assertAlmostEqual(detail["fid_stats"][1]["mean"], 2 / 3, places=6)
+
+        # 历史列表只带摘要，体积不随矿山数增长
+        listing = self.client.get("/api/history/list", query_string={
+            "type": "光谱指数计算", "project_id": project_id, "page": 1, "limit": 20,
+        }).get_json()
+        self.assertEqual((listing["count"], listing["data"][0]["data"]["fid_count"]), (1, mines))
+        self.assertLess(len(json.dumps(listing)), 2000)
+
+        # 旧数据迁移脚本同样经存储契约读取明细
+        workbook_dir = Path(tempfile.mkdtemp(prefix="workbook-"))
+        with patch("applications.project_hub.legacy_migration.generate_dir", self.generate_dir):
+            summary = _sync_analysis_workbooks([latest], workbook_dir)
+        self.assertEqual((summary["synced_rows"], summary["warnings"]), (mines, []))
+        sheet = load_workbook(workbook_dir / "NDVI_2year.xlsx", data_only=True).active
+        self.assertEqual(sheet.max_row - 1, mines)
+
+    def test_spectral_record_summary_refuses_to_grow_past_column(self):
+        with self.assertRaises(ValueError):
+            spectral_record_data({"sync_warning": "x" * 3000}, [])
+
+    def test_detail_file_write_failure_leaves_no_history_record(self):
+        """明细写不进磁盘时不留历史记录，按统一失败收口，不出现有摘要无明细的半截记录。"""
+        tif = self._make_constant_geo_tif("detail_fail")
+        with patch("applications.interface.spectral_history.os.replace", side_effect=OSError("disk full")):
+            status, body = self._post_spectral(
+                {"list": [up_url + tif], "index_type": "NDVI", "band_map": {"nir": 4, "red": 3}}
+            )
+        self.assertEqual((status, body["code"]), (500, 1))
+        self.assertEqual(Analysis.query.filter_by(type=8).count(), 0)
+
+    def test_spectral_detail_reads_legacy_inline_and_tolerates_missing_file(self):
+        corrupt = os.path.join(self.generate_dir, "spectral_ndvi_aaaaaaaaaaaa.stats.json")
+        Path(corrupt).write_text("not json", encoding="utf-8")
+        rows = [
+            Analysis(type=8, data=json.dumps({
+                "index_type": "NDVI", "matched_fid_list": [7],
+                "fid_stats": [{"fid": 7, "mean": 0.25, "pixel_count": 4}],
+            })),
+            Analysis(type=8, data=json.dumps({
+                "fid_count": 2, "fid_stats_file": "spectral_ndvi_0123456789ab.stats.json",
+            })),
+            Analysis(type=8, data=json.dumps({
+                "fid_count": 1, "fid_stats_file": "spectral_ndvi_aaaaaaaaaaaa.stats.json",
+            })),
+            Analysis(type=8, data=json.dumps({"fid_count": 1, "fid_stats_file": "../../miner/yunnan.kml"})),
+            Analysis(type=8, data="not json"),
+            Analysis(type=1, data=json.dumps({"fid_stats": [{"fid": 1}]})),
+        ]
+        db.session.add_all(rows)
+        db.session.commit()
+
+        # 旧记录：明细内联在 data 里
+        self.assertEqual(
+            self._spectral_detail(rows[0].id),
+            {"matched_fid_list": [7], "fid_stats": [{"fid": 7, "mean": 0.25, "pixel_count": 4}]},
+        )
+        # 明细文件丢失、损坏、文件名被改写、记录不是 JSON：一律空明细，不拼路径去读
+        empty = {"matched_fid_list": [], "fid_stats": []}
+        for row in rows[1:5]:
+            self.assertEqual(self._spectral_detail(row.id), empty, msg=row.data)
+        # 别的类型的历史记录与不存在的记录号
+        for record_id in (rows[5].id, 999999):
+            resp = self.client.get(f"/api/history/spectral_stats/{record_id}")
+            self.assertEqual((resp.status_code, resp.get_json()["code"]), (404, 1))
+
+    FIXTURE_DIR = Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "project-hub-v1"
+
+    def _spectral_history_contract_scenario(self):
+        """前后端共用的契约场景：项目 A 两座矿、无项目的独立计算、三种旧记录、空项目。"""
+        a, item = self._make_project_mines(2, name="光谱历史示例项目 A")
+        create_project({"name": "光谱历史示例项目 B", "region": "大理州"})
+        empty = create_project({"name": "光谱历史示例项目 C", "region": "玉溪市"})["id"]
+        for payload in (
+            {"project_id": a, "list": [item], "index_type": "NDVI", "year": "2024", "band_map": {"nir": 4, "red": 3}},
+            {"list": [up_url + self._make_constant_geo_tif("contract_standalone")],
+             "index_type": "NDVI", "band_map": {"nir": 4, "red": 3}},
+        ):
+            status, body = self._post_spectral(payload)
+            self.assertEqual((status, body["code"]), (200, 0))
+            self._record_result_files(body["data"])
+        for raw in ("{}", "not json", ""):
+            db.session.add(Analysis(type=8, data=raw))
+        db.session.commit()
+        record = Analysis.query.filter_by(type=8).order_by(Analysis.id).first()
+
+        listing = "/api/history/list?type=%s&page=1&limit=20" % quote("光谱指数计算")
+        return {
+            "spectral-history-project": self.client.get(f"{listing}&project_id={a}").get_json(),
+            "spectral-history-empty": self.client.get(f"{listing}&project_id={empty}").get_json(),
+            "spectral-history-invalid-project": self.client.get(f"{listing}&project_id=abc").get_json(),
+            "spectral-history-missing-project": self.client.get(f"{listing}&project_id=999999").get_json(),
+            "spectral-history-all": self.client.get(listing).get_json(),
+            "spectral-detail": self.client.get(f"/api/history/spectral_stats/{record.id}").get_json(),
+            "spectral-detail-missing": self.client.get("/api/history/spectral_stats/999999").get_json(),
+        }
+
+    def test_spectral_history_contract_matches_shared_fixtures(self):
+        """前后端共用的契约样例：真实响应须与 tests/fixtures/project-hub-v1 逐字段一致。"""
+        responses = self._spectral_history_contract_scenario()
+        for name, response in responses.items():
+            path = self.FIXTURE_DIR / f"{name}.json"
+            self.assertTrue(path.exists(), msg=f"缺少契约样例 {path}")
+            self.assertEqual(
+                normalize_contract(response),
+                json.loads(path.read_text(encoding="utf-8")),
+                msg=name,
+            )
 
     def test_project_index_uses_only_active_project_vector_and_writes_matching_fid(self):
         tif = self._make_constant_geo_tif("project_ndvi")

@@ -9,6 +9,7 @@ from applications.common.utils import type_utils
 from applications.common.utils.http import fail_api, success_api, table_api
 from applications.common.utils.type_utils import items_handle
 from applications.extensions import db
+from applications.interface.spectral_history import load_spectral_detail
 from applications.interface.standalone_results import purge_orphaned_standalone_outputs, standalone_job_ids_in
 from applications.models.analysis import Analysis
 from applications.models.project import Project
@@ -42,10 +43,35 @@ def history_list():
         query = query.filter(func.json_extract(metadata, "$.project_id") == project_id)
     log = query.order_by(desc(Analysis.create_time), desc(Analysis.id)).layui_paginate()
     # 只在序列化副本解析 JSON，避免把 dict 写回 ORM 的字符串字段。
-    items = [dict(vars(row), data=json.loads(row.data) if row.data else None) for row in log.items]
+    items = [dict(vars(row), data=_record_data(row.data)) for row in log.items]
     records = model_to_dicts(schema=AnalysisSchema, data=items)
     items_handle(records)
     return table_api(data=records, count=log.total)
+
+
+def _record_data(raw):
+    """历史记录的 data 列。旧记录可能为空或不是合法 JSON：与筛选时的 json_valid 同样对待，
+    解析不了的按无数据返回，不让一条坏记录拖垮整页列表。"""
+    try:
+        value = json.loads(raw) if raw else None
+    except (TypeError, ValueError):
+        return None
+    # 接口契约是对象；合法 JSON 但不是对象（数组、标量）的旧记录同样按无数据返回
+    return value if isinstance(value, dict) else None
+
+
+@history_api.get('/spectral_stats/<int:record_id>')
+def spectral_stats(record_id):
+    """光谱历史的逐矿明细。记录里只存有界摘要，明细展开时才按记录编号读取。"""
+    # 延迟取值：明细与结果图同目录，测试替换的是 api.analysis 模块里的目录
+    from applications.api.analysis import generate_dir
+
+    row = Analysis.query.filter_by(
+        id=record_id, type=type_utils.str_to_type("光谱指数计算")
+    ).first()
+    if row is None:
+        return fail_api("记录不存在", status=404)
+    return success_api(data=load_spectral_detail(row.data, generate_dir))
 
 
 """

@@ -1,0 +1,38 @@
+{
+  "code": 0,
+  "count": 1,
+  "data": [
+    {
+      "after_img": "/_uploads/photos/res/spectral_ndvi_000000000000.png",
+      "before_img": "/_uploads/photos/res/preview_000000000000.png",
+      "before_img1": "",
+      "data": {
+        "band_map": {
+          "nir": 4,
+          "red": 3
+        },
+        "boundary_count": 2,
+        "boundary_status": "ok",
+        "fid_count": 2,
+        "fid_stats_file": "spectral_ndvi_000000000000.stats.json",
+        "image_mean": 0.724074,
+        "index_type": "NDVI",
+        "max": 0.833333,
+        "mean": 0.583333,
+        "mean_scope": "mine_boundary",
+        "min": 0.5,
+        "project_id": 1,
+        "sync_warning": "project_routing",
+        "synced_to_miner": false,
+        "valid_pixel_count": 2,
+        "year": "2024"
+      },
+      "id": 1,
+      "is_hole": false,
+      "type": "光谱指数计算"
+    }
+  ],
+  "limit": 10,
+  "msg": "",
+  "success": true
+}

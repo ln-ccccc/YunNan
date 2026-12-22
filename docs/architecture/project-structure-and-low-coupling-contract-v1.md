@@ -357,3 +357,11 @@ PROJECT_STORAGE_ROOT/projects/{project_id}/
 ### 光谱历史的项目范围
 
 新光谱记录在 Analysis.data 保存正整数 project_id，独立计算为 null。它标识发起计算的项目，统计范围仍取 mean_scope，项目发布状态以实际同步回执为准。GET /api/history/list 在 type=光谱指数计算 时可传 project_id，服务端分页前只选该未删除项目的记录，无数据返回空列表，非法参数返回 400，项目不存在返回 404，未登录仍拒绝。省略 project_id 保留原历史查询语义，旧记录不推测归属。此筛选不改变已有访问权限。
+
+### 光谱历史的记录容量与逐矿明细
+
+`analysis.data` 是 `varchar(2048)`，生产库为 MySQL 严格模式，超长写入直接失败（实测 26 座矿山即超限，SQLite 不拦截）。光谱记录因此只保存有界摘要：固定字段加 `fid_count`，逐矿明细 `fid_stats` 与 `matched_fid_list` 不再内联，原子写入结果图同目录的 `spectral_<指数>_<12位编号>.stats.json`，文件名记在 `fid_stats_file`，仅供服务端使用。摘要超过 2000 字符按计算失败处理，不截断。
+
+明细经 `GET /api/history/spectral_stats/{记录号}` 读取，需登录；记录必须是光谱类型，否则 404。响应 `data` 为 `{matched_fid_list, fid_stats}`。旧记录（明细内联在 data 里）同样经此接口返回；明细文件丢失、损坏或文件名不符时返回空列表，不影响摘要。历史列表中的旧记录若 data 为空、不是合法 JSON 或不是对象，按 `data: null` 返回。
+
+成功、无数据、参数错误、失败四种响应以及逐矿明细样例在 `tests/fixtures/project-hub-v1/spectral-*.json`，由后端测试与真实响应逐字段比对，GeoView 测试读取同一批文件。回滚只回滚代码：不涉及表结构变更，旧代码读取新记录时忽略新增字段。

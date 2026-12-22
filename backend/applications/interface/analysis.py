@@ -21,6 +21,7 @@ from applications.kml_roi.index_sync import sync_miner_index_rows
 from applications.kml_roi.kml import load_vector_features
 from applications.kml_roi.raster_ops import raster_bounds_4326
 from applications.kml_roi.spatial_index import filter_features_by_bounds
+from applications.interface.spectral_history import spectral_record_data, write_spectral_detail
 from applications.models.analysis import Analysis
 
 WGS84 = "EPSG:4326"
@@ -285,7 +286,8 @@ def spectral_index_calculation(
 
         color_mapped = cv2.applyColorMap(normalized, color_map)
         color_mapped[~valid_mask] = 0
-        output_name = f"spectral_{index_type.lower()}_{uuid.uuid4().hex[:12]}.png"
+        token = uuid.uuid4().hex[:12]
+        output_name = f"spectral_{index_type.lower()}_{token}.png"
         output_path = os.path.join(out_dir, output_name)
         cv2.imwrite(output_path, color_mapped)
 
@@ -300,7 +302,8 @@ def spectral_index_calculation(
             sync_result = {"synced": False, "reason": "project_routing"}
         use_boundary = boundary_status == "ok" and boundary_values.size > 0
         result_values = boundary_values if use_boundary else image_values
-        data = json.dumps(
+        # Analysis.data 列长 2048：逐矿明细落受控文件，历史记录只留有界摘要
+        data = spectral_record_data(
             {
                 "index_type": index_type,
                 "project_id": project_id,
@@ -314,11 +317,13 @@ def spectral_index_calculation(
                 "boundary_status": boundary_status,
                 "boundary_count": boundary_count,
                 "valid_pixel_count": int(result_values.size),
-                "matched_fid_list": [row["fid"] for row in fid_stats],
-                "fid_stats": fid_stats,
+                "fid_stats_file": write_spectral_detail(
+                    out_dir, index_type, token, [row["fid"] for row in fid_stats], fid_stats
+                ),
                 "synced_to_miner": bool(sync_result.get("synced")),
                 "sync_warning": None if sync_result.get("synced") else sync_result.get("reason"),
-            }
+            },
+            fid_stats,
         )
         save_analysis(type_, preview_input_url, output_url, pic2="", data=data)
         output_urls.append(output_url)

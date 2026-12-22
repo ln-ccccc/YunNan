@@ -6,7 +6,9 @@ from xml.etree import ElementTree as ET
 from openpyxl import load_workbook
 from sqlalchemy import desc
 
+from applications.common.path_global import generate_dir
 from applications.extensions import db
+from applications.interface.spectral_history import load_spectral_detail
 from applications.kml_roi.index_sync import INDEX_FILE_MAP, sync_miner_index_rows
 from applications.models.analysis import Analysis
 from applications.models.project import Project, ProjectActivityLog, ProjectDataset, ProjectMineBinding
@@ -242,7 +244,8 @@ def _sync_analysis_workbooks(analysis_rows, miner_root: Path):
         meta = _safe_json_load(row.data, {})
         index_type = str(meta.get("index_type") or "").strip().upper()
         year = str(meta.get("year") or "").strip()
-        fid_stats = meta.get("fid_stats") or []
+        # 旧记录明细内联、新记录明细在受控文件，统一经存储契约读取
+        fid_stats = load_spectral_detail(row.data, generate_dir)["fid_stats"]
         if not index_type or not fid_stats:
             continue
         target_path = miner_root / INDEX_FILE_MAP.get(index_type, "")

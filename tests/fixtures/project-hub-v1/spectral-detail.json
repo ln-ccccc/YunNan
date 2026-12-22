@@ -1,0 +1,23 @@
+{
+  "code": 0,
+  "data": {
+    "fid_stats": [
+      {
+        "fid": 530102,
+        "mean": 0.5,
+        "pixel_count": 1
+      },
+      {
+        "fid": 530103,
+        "mean": 0.666667,
+        "pixel_count": 1
+      }
+    ],
+    "matched_fid_list": [
+      530102,
+      530103
+    ]
+  },
+  "msg": "成功",
+  "success": true
+}

@@ -128,6 +128,7 @@ class TestAuthAPI(unittest.TestCase):
         checks = [
             ("GET", "/api/model/list/image_restoration", None),
             ("GET", "/api/history/list", None),
+            ("GET", "/api/history/spectral_stats/1", None),
             ("POST", "/api/analysis/spectral_indices", {}),
             ("POST", "/api/file/upload", {}),
         ]
