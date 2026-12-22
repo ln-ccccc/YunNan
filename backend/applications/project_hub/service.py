@@ -497,7 +497,7 @@ def get_project_overview(project_id):
             "readiness": readiness,
             "capabilities": build_capabilities(project, assets, readiness),
             "blockers": blockers,
-            "next_actions": build_next_actions(readiness),
+            "next_actions": [] if project.status == "archived" else build_next_actions(readiness),
             "counts": _build_project_counts(project, assets),
             "recent_activity": _serialize_overview_activity_list(project.activities[:20]),
         }

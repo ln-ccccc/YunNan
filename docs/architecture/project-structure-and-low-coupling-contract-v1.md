@@ -178,7 +178,7 @@ HTTP 响应沿用标准 envelope：`{success, code, data}`。`data` 是完整的
 - `can_review_result` 仅在任一 `ClassificationResult.vector_status` 为 `ready` 或 `ready_empty` 时为真。
 - `can_export = can_review_result`。
 
-`blockers` 的元素形状固定为 `{code, severity}`。`next_actions` 由后端按检查顺序输出领域 `{action_code, target}`；它不得返回 Vue 路由、页面标签或其他前端实现细节。`counts` 必须且只能包含 `mines`、`assets`、`queued_jobs`、`running_jobs`、`failed_assets`；其中 `queued_jobs` 单列原始任务状态 `queued`，`running_jobs` 只统计原始任务状态 `running`。
+`blockers` 的元素形状固定为 `{code, severity}`。`next_actions` 由后端按检查顺序输出领域 `{action_code, target}`；归档项目返回空的 next_actions，保留就绪检查和只读能力。它不得返回 Vue 路由、页面标签或其他前端实现细节。`counts` 必须且只能包含 `mines`、`assets`、`queued_jobs`、`running_jobs`、`failed_assets`；其中 `queued_jobs` 单列原始任务状态 `queued`，`running_jobs` 只统计原始任务状态 `running`。
 
 规则所有权：
 

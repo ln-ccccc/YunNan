@@ -535,6 +535,15 @@ class TestProjectReadModels(unittest.TestCase):
 
         self._assert_overview_fixture("overview-blocked.json")
 
+    def test_archived_overview_keeps_checks_without_configuration_actions(self):
+        self._seed_project(
+            lifecycle_status="archived",
+            remark="仅完成项目基础信息登记。",
+            latest_activity_at="2026-09-01T08:00:00Z",
+        )
+        db.session.commit()
+        self._assert_overview_fixture("overview-archived.json")
+
     def test_overview_partial_project_matches_fixture(self):
         self._seed_partial_project()
 
