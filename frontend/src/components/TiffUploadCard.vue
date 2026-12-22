@@ -1,7 +1,7 @@
 <template>
   <el-card
     class="tiff-upload-card"
-    style="border: 4px dashed var(--el-border-color)"
+    style="border: 1px solid var(--el-border-color)"
   >
     <div
       v-if="modelValue.length"
@@ -24,7 +24,7 @@
     >
       <i class="iconfont icon-yunduanshangchuan" />
       <div class="el-upload__text">
-        将文件夹拖到此处，或<em>点击上传整个文件夹</em>
+        将文件夹拖到此处，或<em>选择整个文件夹</em>
       </div>
       <div class="el-upload__tip">
         递归读取文件夹内容，仅上传受支持影像（tif/img/jp2/ENVI 成对）
@@ -87,19 +87,14 @@
       @change="handleFileSelect"
     >
     <el-row justify="center">
-      <div style="color:#909399; font-size: 12px;">
-        支持拖拽或点击选择，自动过滤非影像文件；ENVI 影像请将 .dat/.bin 与同名 .hdr 一起选择
-      </div>
-    </el-row>
-    <el-row justify="center">
       <el-collapse class="format-help">
         <el-collapse-item title="格式适配说明与大小上限" name="fmt">
           <div class="format-help-body">
             <p>· 地理栅格：tif / tiff / img（ERDAS）/ jp2 / ENVI（.dat 或 .bin + 同名 .hdr 成对上传）——直读不转换，需带坐标系（CRS）</p>
             <p>· DOM / DSM 影像通常为 GeoTIFF 或 IMG，直接上传即可</p>
             <p>· 多光谱 / 高光谱：多波段直读，光谱指数页可指定 NIR/RED/GREEN/SWIR 波段号</p>
-            <p>· 单文件上限 8GB（超过自动走分片续传，上限 100GB）；ENVI 头文件不计入大小</p>
-            <p>· 分片上传支持暂停续传——暂停后重新点击开始处理将从断点继续</p>
+            <p>· 分类上传超过分片阈值时自动分片，ENVI 请控制在单次 512 MB 以内</p>
+            <p>· 分类分片上传支持暂停续传——暂停后重新点击开始处理将从断点继续</p>
           </div>
         </el-collapse-item>
       </el-collapse>

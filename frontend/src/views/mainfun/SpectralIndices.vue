@@ -3,19 +3,20 @@
     <Tabinfor>
       <template #left>
         <div id="sub-title">
-          光谱指数计算<i class="iconfont icon-dianji" />
+          光谱指数计算
         </div>
       </template>
     </Tabinfor>
-    <el-divider />
-    <WorkflowTrack :steps="workflowSteps" />
-    <p id="wf-data">
-      请上传<span class="go-bold">tif/tiff遥感影像</span><i class="iconfont icon-tupiantianjia" />并选择指数类型
-    </p>
+    <WorkflowTrack :steps="workflowSteps" :files="fileList.length" :results="imgArr.length"
+      :running="running" />
+    <div id="wf-data" class="source-context">
+      {{ projectId ? '项目 ' + projectId : '未指定项目' }} · 请按影像元数据核对波段序号
+    </div>
     <el-row type="flex" justify="center">
       <el-col :span="24">
         <TiffUploadCard
           v-model="fileList"
+          :inert="running ? '' : null"
           clear-text="清空影像"
         >
           <el-row id="wf-params" justify="center" class="option-row">
@@ -46,7 +47,7 @@
             </el-form>
           </el-row>
           <div id="wf-run" class="handle-button">
-            <el-button type="primary" class="btn-animate btn-animate__shiny" @click="startCompute">
+            <el-button type="primary" :loading="running" class="btn-animate" @click="startCompute">
               开始计算
             </el-button>
           </div>
@@ -58,7 +59,7 @@
     <Tabinfor>
       <template #left>
         <div id="sub-title">
-          结果图预览<i class="iconfont icon-dianji" />
+          结果与历史
         </div>
       </template>
       <template #right>
@@ -98,11 +99,12 @@ export default {
   },
   data() {
     return {
+      running: false,
       workflowSteps: [
         { label: "数据源", target: "wf-data" },
         { label: "参数设置", target: "wf-params" },
         { label: "执行分析", target: "wf-run" },
-        { label: "结果预览", target: "wf-results" },
+        { label: "结果与下载", target: "wf-results" },
       ],
       fileList: [],
       imgArr: [],
@@ -146,8 +148,19 @@ export default {
       }).catch(() => {});
     },
     startCompute() {
+      if (this.running) return;
       if (!this.fileList.length) {
         this.$message.error("请先上传tif文件");
+        return;
+      }
+      if (this.year.trim() && !/^\d{4}$/.test(this.year.trim())) {
+        this.$message.error("年份请填四位数字或留空");
+        return;
+      }
+      const bands = { NDVI: ["nir", "red"], NDWI: ["green", "nir"], NDSI: ["green", "swir"], NDBI: ["swir", "nir"] };
+      const [first, second] = bands[this.indexType].map(key => this.bandMap[key]);
+      if (![first, second].every(value => Number.isInteger(value) && value > 0) || first === second) {
+        this.$message.error(this.indexType + " 需要两个不同的正整数波段序号");
         return;
       }
       const formData = new FormData();
@@ -156,6 +169,13 @@ export default {
       }
       formData.append("type", "光谱指数计算");
       formData.append("keepRawTiff", "true");
+      const parameters = {
+        index_type: this.indexType,
+        year: this.year.trim(),
+        band_map: { ...this.bandMap },
+        ...(this.projectId ? { project_id: this.projectId } : {})
+      };
+      this.running = true;
       this.createSrc(formData).then((res) => {
         const uploadItems = res.data.data || [];
         const list = uploadItems.map((item) => ({
@@ -164,10 +184,7 @@ export default {
         }));
         return this.imgUpload({
           list,
-          index_type: this.indexType,
-          year: this.year,
-          band_map: this.bandMap,
-          ...(this.projectId ? { project_id: this.projectId } : {})
+          ...parameters
         }, "spectral_indices");
       }).then((res) => {
         const backendMsg = res?.data?.msg || "";
@@ -183,6 +200,8 @@ export default {
         if (err?.silent !== false) {
           this.$message.error(err?.message || err?.response?.data?.msg || "计算失败");
         }
+      }).finally(() => {
+        this.running = false;
       });
     }
   }

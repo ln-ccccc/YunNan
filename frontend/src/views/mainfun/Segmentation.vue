@@ -7,14 +7,11 @@
         </div>
       </template>
     </Tabinfor>
-    <el-divider />
-
-    <WorkflowTrack :steps="workflowSteps" />
-
-    <p id="wf-data">
-      请上传<span class="go-bold">tif/tiff遥感影像</span>（用于KML矿山定位）
-    </p>
-
+    <WorkflowTrack :steps="workflowSteps" :files="fileList.length" :results="imgArr.length"
+      :running="running" requires-year :year="roiYear" />
+    <div id="wf-data" class="source-context">
+      {{ projectId ? '项目 ' + projectId : '未指定项目' }} · 地物分类需填写影像年份
+    </div>
     <el-row
       type="flex"
       justify="space-evenly"
@@ -22,10 +19,11 @@
       <el-col :span="24">
         <TiffUploadCard
           v-model="fileList"
+          :inert="running ? '' : null"
           clear-text="清空图片"
           @select="onFilesSelected"
         >
-          <div id="wf-params" style="text-align: center; margin-bottom: 20px;">
+          <div id="wf-params" style="text-align: center; margin-bottom: 8px;">
             <el-input
               v-model="roiYear"
               style="width: 240px;"
@@ -55,7 +53,7 @@
             </el-select>
           </el-row>
           <p class="option-hint">
-            相邻切片重叠后在重叠处按离切片中心的远近加权融合：切片接缝消失，换一处下刀结果也最接近。比例越大越稳、越慢。
+            重叠区加权融合，比例越大耗时越长。
           </p>
           <el-row justify="center">
             <p>
@@ -73,76 +71,80 @@
             </p>
           </el-row>
           <p class="option-hint">
-            默认整幅解译。勾选后（仅单张影像）：点「开始处理」，上传完成时在地图上按住鼠标拖出要解译的范围。
+            默认整幅。仅单张影像支持上传后在地图框选。
           </p>
-          <el-row
-            justify="center"
-            align="middle"
-          >
-            <i
-              class="iconfont icon-tuxingtuxiangchuli"
-            />
-            <p>图像增强：</p>
-            <p>
-              <label class="prehandle-label container">
-                <input
-                  ref="clahe"
-                  type="checkbox"
+          <details class="advanced-options">
+            <summary>高级预处理{{ uploadSrc.prehandle || uploadSrc.denoise ? " · 已启用" : "" }}</summary>
+            <el-row
+              justify="center"
+              align="middle"
+            >
+              <i
+                class="iconfont icon-tuxingtuxiangchuli"
+              />
+              <p>图像增强：</p>
+              <p>
+                <label class="prehandle-label container">
+                  <input
+                    ref="clahe"
+                    type="checkbox"
 
-                  @change="selectClahe(4)"
-                >
-                <span class="checkmark" />
-                <span class="go-bold label-words">CLAHE</span>
-              </label>
-            </p>
-            <p>
-              <label class="prehandle-label container">
-                <input
-                  ref="sharpen"
-                  type="checkbox"
+                    @change="selectClahe(4)"
+                  >
+                  <span class="checkmark" />
+                  <span class="go-bold label-words">CLAHE</span>
+                </label>
+              </p>
+              <p>
+                <label class="prehandle-label container">
+                  <input
+                    ref="sharpen"
+                    type="checkbox"
 
-                  @change="selectSharpen(4)"
-                >
-                <span class="checkmark" />
-                <span class="go-bold label-words">锐化</span>
-              </label>
-            </p>
-          </el-row>
-          <el-row
-            justify="center"
-            align="middle"
-          >
-            <i
-              class="iconfont icon-agora_AIjiangzao"
-            />
-            <p>降噪处理：</p>
-            <p>
-              <label class="prehandle-label container">
-                <input
-                  ref="smooth"
-                  type="checkbox"
+                    @change="selectSharpen(4)"
+                  >
+                  <span class="checkmark" />
+                  <span class="go-bold label-words">锐化</span>
+                </label>
+              </p>
+            </el-row>
+            <el-row
+              justify="center"
+              align="middle"
+            >
+              <i
+                class="iconfont icon-agora_AIjiangzao"
+              />
+              <p>降噪处理：</p>
+              <p>
+                <label class="prehandle-label container">
+                  <input
+                    ref="smooth"
+                    type="checkbox"
 
-                  @change="selectSmooth()"
-                >
-                <span class="checkmark" />
-                <span class="go-bold label-words">平滑</span>
-              </label>
-              <label class="prehandle-label container">
-                <input
-                  ref="filter"
-                  type="checkbox"
+                    @change="selectSmooth()"
+                  >
+                  <span class="checkmark" />
+                  <span class="go-bold label-words">平滑</span>
+                </label>
+                <label class="prehandle-label container">
+                  <input
+                    ref="filter"
+                    type="checkbox"
 
-                  @change="selectFilter()"
-                >
-                <span class="checkmark" />
-                <span class="go-bold label-words">滤波</span>
-              </label>
-            </p>
-          </el-row>
+                    @change="selectFilter()"
+                  >
+                  <span class="checkmark" />
+                  <span class="go-bold label-words">滤波</span>
+                </label>
+              </p>
+            </el-row>
+          </details>
           <div id="wf-run" class="handle-button">
             <el-button
               type="primary"
-              class="btn-animate btn-animate__shiny"
+              :loading="running"
+              class="btn-animate"
               @click="upload('地物分类','semantic_segmentation')"
             >
               开始处理
@@ -270,9 +272,7 @@
         <div
           id="sub-title"
         >
-          结果图预览<i
-            class="iconfont icon-dianji"
-          />
+          结果与历史
         </div>
       </template>
     </Tabinfor>
@@ -359,11 +359,12 @@ export default {
   },
   data() {
     return {
+      running: false,
       workflowSteps: [
         { label: "数据源", target: "wf-data" },
         { label: "参数设置", target: "wf-params" },
         { label: "执行分析", target: "wf-run" },
-        { label: "结果预览", target: "wf-results" },
+        { label: "结果与下载", target: "wf-results" },
       ],
       isUpload: true,
       canUpload: true,
@@ -523,12 +524,17 @@ export default {
   right: 0;
   width: 220px;
 }
+.advanced-options {
+  text-align: center;
+  color: var(--text-secondary);
+}
+.advanced-options summary { cursor: pointer; }
 .option-label {
   margin-right: 8px;
   font-weight: 600;
 }
 .option-hint {
-  margin: 4px 24px 14px;
+  margin: 2px 24px 6px;
   color: #64748b;
   font-size: 13px;
   line-height: 1.6;

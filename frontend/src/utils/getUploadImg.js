@@ -65,7 +65,7 @@ function upload(type, funUrl) {
     this.$message.error("请上传图片！");
     return;
   }
-  if (uploadInFlight) {
+  if (uploadInFlight || this.running) {
     this.$message.warning("已有一次上传正在进行，请等待完成或先取消");
     return;
   }
@@ -159,6 +159,7 @@ function upload(type, funUrl) {
     showClose: false,
   });
   uploadInFlight = true;
+  this.running = true;
 
   // 通道分流：任一文件或批总量超过阈值（512MB）整批走分片续传（100GB 上限、
   // 失败重传单块、页面重开自动续传）；小文件批次保持原单发 multipart，行为零回归
@@ -186,7 +187,6 @@ function upload(type, funUrl) {
 
   uploadPromise.then((res) => {
     notification.close();
-    uploadInFlight = false;
     percent.value = 100;
     progressText.value = '100%';
     const uploadItems = res.data.data || [];
@@ -200,7 +200,7 @@ function upload(type, funUrl) {
         this.$message.error("地物分类仅支持 tif/tiff 影像，请重新上传");
         return;
       }
-      (async () => {
+      return (async () => {
         const jobs = [];
         const standaloneJobs = [];
         const standaloneSources = [];
@@ -373,7 +373,7 @@ function upload(type, funUrl) {
           const detail = errorMessages[0] ? `：${errorMessages[0].slice(0, 120)}` : "";
           this.$message.error(`项目推理失败，未生成任何结果${detail}`);
         }
-        this.fileList = [];
+        if (allCards.length || standaloneHandled) this.fileList = [];
         this.getMore();
       })().catch((err) => {
         // 断链语义（江西 083985f 同款）：任务可能仍在后端执行，不误报"推理失败"
@@ -434,7 +434,7 @@ function upload(type, funUrl) {
     // 此前会四分支全穿透零提示，用户点了没反应（2026-09-22 审查 P1）
     this.$message.error(err?.message || '上传失败，请重试');
   }).finally(() => {
-    // 兜底复位：then 分支已复位，防御提前 return 路径（如非 tif 提示）
+    this.running = false;
     uploadInFlight = false;
   })
 }

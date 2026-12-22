@@ -6,36 +6,51 @@
       type="button"
       class="workflow-step"
       :class="{ 'is-active': activeTarget === step.target }"
+      :aria-current="activeTarget === step.target ? 'step' : undefined"
       @click="scrollToStep(step.target)"
     >
       <span class="workflow-step-num">{{ String(index + 1).padStart(2, '0') }}</span>
       <span class="workflow-step-label">{{ step.label }}</span>
     </button>
+    <span role="status">{{ message }}</span>
   </nav>
 </template>
 
 <script>
 // 解译工作流分步条：对齐江西 analysis-workflow 的「01 数据源 → 02 参数 → 03 执行 → 04 结果」结构。
-// 纯锚点导航，不承载业务状态；页面各阶段用 id 标注。
 export default {
   name: "WorkflowTrack",
   props: {
+    files: Number,
+    running: Boolean,
+    results: Number,
+    requiresYear: Boolean,
+    year: String,
     steps: {
       type: Array,
       required: true,
     },
   },
-  data() {
-    return {
-      activeTarget: this.steps.length ? this.steps[0].target : "",
-    };
+  computed: {
+    activeTarget() {
+      if (this.running) return "wf-run";
+      if (!this.files) return "wf-data";
+      return this.requiresYear && !/^\d{4}$/.test(this.year.trim()) ? "wf-params" : "wf-run";
+    },
+    message() {
+      if (this.running) return "正在处理，请勿重复提交";
+      if (!this.files) return this.results ? '历史记录 · 已加载 ' + this.results + ' 组' : "等待选择影像";
+      if (this.activeTarget === "wf-params") return "请填写四位年份";
+      return '已选 ' + this.files + ' 个文件，核对参数后执行';
+    },
   },
   methods: {
     scrollToStep(target) {
       const el = document.getElementById(target);
       if (!el) return;
-      this.activeTarget = target;
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
+      const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      el.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
+      el.querySelector("input, button")?.focus({ preventScroll: true });
     },
   },
 };
@@ -45,8 +60,11 @@ export default {
 .workflow-track {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  color: var(--text-secondary);
+  font-size: 13px;
   gap: 8px;
-  margin: 4px 0 12px;
+  margin: 12px 0;
 }
 
 .workflow-step {
@@ -55,7 +73,7 @@ export default {
   gap: 8px;
   padding: 7px 14px;
   border: 1px solid var(--border-color);
-  border-radius: 999px;
+  border-radius: 8px;
   background: var(--bg-tertiary);
   color: var(--text-secondary);
   font-size: 13px;
