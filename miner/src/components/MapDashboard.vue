@@ -194,7 +194,7 @@ const rightSidebarCollapsed = ref(
 const basemapVisible = ref(true);
 const offlineFallback = ref(false);
 const basemapLabel = computed(() => {
-  if (offlineFallback.value) return '项目瓦片加载失败，已切换到离线底图';
+  if (offlineFallback.value) return '瓦片加载失败，仅显示定位网格';
   const manifest = mapManifest.value;
   const version = manifest?.basemap_version;
   return (manifest?.basemap_name || '项目底图') + (version ? ` · v${version}` : '');

@@ -125,11 +125,9 @@ const makeLocalLayer = (url, minZoom = 0, maxNativeZoom = localTileMaxNativeZoom
   });
 };
 
-const makeOfflineLayer = (label) => L.gridLayer({
-  tileSize: 256,
-  minZoom: 0,
-  maxZoom: 19,
-  createTile: (coords, done) => {
+// Leaflet 从图层实例读取 createTile，不读取同名 options 字段。
+const OfflineGrid = L.GridLayer.extend({
+  createTile(coords) {
     const tile = document.createElement('canvas');
     tile.width = 256;
     tile.height = 256;
@@ -144,13 +142,12 @@ const makeOfflineLayer = (label) => L.gridLayer({
 
       ctx.fillStyle = 'rgba(31,45,61,0.55)';
       ctx.font = '12px sans-serif';
-      ctx.fillText(label, 10, 18);
+      ctx.fillText('定位网格 · 无影像', 10, 18);
 
       ctx.fillStyle = 'rgba(31,45,61,0.35)';
       ctx.font = '11px monospace';
       ctx.fillText(`z:${coords.z} x:${coords.x} y:${coords.y}`, 10, 36);
     }
-    done(null, tile);
     return tile;
   }
 });
@@ -194,11 +191,8 @@ const initMap = () => {
     }
   }
 
-  const offlineMaps = {
-    base: makeOfflineLayer('离线底图-标准'),
-    satellite: makeOfflineLayer('离线底图-影像'),
-    terrain: makeOfflineLayer('离线底图-地形')
-  };
+  const grid = new OfflineGrid({ tileSize: 256, minZoom: 0, maxZoom: 19 });
+  const offlineMaps = { base: grid, satellite: grid, terrain: grid };
 
   if (useTdt) {
     baseMaps = {
