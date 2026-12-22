@@ -46,7 +46,7 @@
                   :preview-teleported="true"
                 />
                 <div class="img-infor">
-                  <span>预测结果</span>
+                  <span>分析结果</span>
                   <span
                     @click="
                       downloadimgWithWords(
@@ -91,8 +91,8 @@
                   v-if="item.data && item.data.index_type"
                   class="spectral-stat"
                 >
-                  <div>{{ item.data.index_type }} 矿山边界内平均值：{{ formatNumber(item.data.mean) }}</div>
-                  <div v-if="item.data.valid_pixel_count !== undefined">
+                  <div><span v-if="item.data.year">{{ item.data.year }} 年 · </span>{{ item.data.index_type }} {{ meanScopeLabel(item.data) }}：{{ formatNumber(item.data.mean) }}</div>
+                  <div v-if="item.data.valid_pixel_count != null">
                     有效像元：{{ item.data.valid_pixel_count }}
                   </div>
                   <div v-if="item.data.boundary_status && item.data.boundary_status !== 'ok'">
@@ -147,6 +147,7 @@
 import { downloadimgWithWords } from "@/utils/download.js";
 import { buildClassificationResultRoute } from "@/utils/classificationResultContext.mjs";
 import { formatBbox } from "@/utils/roiGeometry.mjs";
+import { meanScopeLabel, formatNumber } from "@/utils/spectralStats.mjs";
 import global from "@/global";
 
 export default {
@@ -196,12 +197,8 @@ export default {
       }
       this.$router.push(target);
     },
-    formatNumber(value) {
-      if (value === null || value === undefined || Number.isNaN(Number(value))) {
-        return "暂无";
-      }
-      return Number(value).toFixed(4);
-    },
+    meanScopeLabel,
+    formatNumber,
     boundaryStatusText(status) {
       const statusMap = {
         kml_missing: "未找到KML边界文件",
@@ -237,7 +234,7 @@ export default {
   margin: 4px auto 10px;
   text-align: left;
   font-size: 15px;
-  color: #303133;
+  color: var(--text-primary);
 }
 .standalone-downloads span {
   cursor: pointer;
@@ -282,6 +279,6 @@ export default {
   }
 }
 .el-divider /deep/{
-  background-color: white;
+  background-color: var(--bg-card);
 }
 </style>
