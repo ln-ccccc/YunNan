@@ -107,29 +107,21 @@ def _mine_boundary_stats(
     if not features:
         return np.array([], dtype=np.float32), "no_boundary_overlap", 0, []
 
-    masks_by_fid = {}
+    # 同一矿山可包含多个图斑。按 FID 合并后逐矿栅格化，避免同时保留每座矿的整幅掩膜。
+    geometries_by_fid = {}
     for feature_fid, geom_4326 in features:
-        geom_src = transform_geom(WGS84, src.crs, geom_4326, precision=6)
+        fid_key = str(feature_fid).strip()
+        geometries_by_fid.setdefault(fid_key, []).append(geom_4326)
+
+    union_mask = np.zeros(valid_mask.shape, dtype=bool)
+    fid_stats = []
+    for fid_key, geometries in geometries_by_fid.items():
         feature_mask = geometry_mask(
-            [geom_src],
+            [transform_geom(WGS84, src.crs, geom, precision=6) for geom in geometries],
             out_shape=(src.height, src.width),
             transform=src.transform,
             invert=True,
         )
-        if not np.any(feature_mask):
-            continue
-        fid_key = str(feature_fid).strip()
-        if fid_key in masks_by_fid:
-            masks_by_fid[fid_key] |= feature_mask
-        else:
-            masks_by_fid[fid_key] = feature_mask
-
-    if not masks_by_fid:
-        return np.array([], dtype=np.float32), "no_boundary_overlap", len(features), []
-
-    union_mask = np.zeros(valid_mask.shape, dtype=bool)
-    fid_stats = []
-    for fid_key, feature_mask in masks_by_fid.items():
         union_mask |= feature_mask
         values = index_data[valid_mask & feature_mask]
         if values.size == 0:
@@ -142,6 +134,8 @@ def _mine_boundary_stats(
             }
         )
 
+    if not np.any(union_mask):
+        return np.array([], dtype=np.float32), "no_boundary_overlap", len(features), []
     boundary_values = index_data[valid_mask & union_mask]
     if boundary_values.size == 0:
         return boundary_values, "no_valid_pixels", len(features), fid_stats

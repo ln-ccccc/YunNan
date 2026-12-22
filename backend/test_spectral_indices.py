@@ -416,6 +416,29 @@ class TestSpectralIndicesAPI(unittest.TestCase):
             self.assertEqual((meta["min"], meta["max"]), (-0.5, expected))
             self.assertAlmostEqual(meta["mean"], (4 * expected - 4) / 12)
 
+    def test_ndvi_unions_overlapping_parts_of_one_mine_once(self):
+        tif = self._make_constant_geo_tif()
+        path = Path(self.upload_tmp) / tif
+        from applications.interface.analysis import _mine_boundary_stats
+
+        parts = [
+            ("901", {"type": "Polygon", "coordinates": [
+                [[x, 17], [x+2, 17], [x+2, 21], [x, 21], [x, 17]]
+            ]})
+            for x in (100, 101)
+        ]
+        values = np.full((4, 4), 0.5, dtype=np.float32)
+        valid = np.ones_like(values, dtype=bool)
+        with rasterio.open(path) as src, patch(
+            "applications.interface.analysis.load_vector_features", return_value=parts
+        ):
+            result, status, count, stats = _mine_boundary_stats(src, path, values, valid, path)
+            self.assertEqual((result.size, status, count), (12, "ok", 2))
+            self.assertEqual(stats, [{"fid": 901, "pixel_count": 12, "mean": 0.5}])
+            valid[:, :3] = False
+            result, status, count, stats = _mine_boundary_stats(src, path, values, valid, path)
+            self.assertEqual((result.size, status, count, stats), (0, "no_valid_pixels", 2, []))
+
     def test_project_index_uses_only_active_project_vector_and_writes_matching_fid(self):
         tif = self._make_constant_geo_tif("project_ndvi")
         project = create_project({"name": "Dali", "region": "Dali"})
