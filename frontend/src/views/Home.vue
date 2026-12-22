@@ -31,7 +31,7 @@
             name="fade"
             mode="out-in"
           >
-            <component :is="Component" />
+            <component :is="Component" :key="['SpectralIndices', 'Segmentation'].includes($route.name) ? $route.query.project_id : undefined" />
           </transition>
         </router-view>
         <el-backtop
