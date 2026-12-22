@@ -349,3 +349,7 @@ PROJECT_STORAGE_ROOT/projects/{project_id}/
 - 不引入 OpenProject、Plane、GeoNode 或 MapStore 的整套平台；仅借鉴其状态、资源与工作台设计思想。
 - 不做在线训练、模型权重上传、React 重写、浏览器大影像上传/切片。
 - 不做完整 RBAC、审批流、实时多人 GIS 编辑、工时或通用任务看板。
+
+### 矿山矢量压缩包输入
+
+`POST /api/projects/{id}/spatial/mines/preview` 和 `POST /api/projects/{id}/spatial/mines` 共用 JSON 输入。KML、GeoJSON 保留文本 `content`。仅当 `filename` 后缀为 `.kmz` 时，`content` 为标准 Base64 字符串（无 Data URL 前缀），原包不超过 44 MiB，内含一个非加密、单图层且解压不超过 50 MiB 的 KML。仅在内存读取该 KML，不解压附件到磁盘。成功返回 `source_format=kmz`，保留受控原包和规范化 GeoJSON。空包、损坏、歧义或超限返回 400，不改变当前矿界。导入仍需有效的唯一数字 FID 映射。

@@ -256,7 +256,7 @@ project_storage/
     └── outputs/
 ```
 
-新项目的矿山 KML/GeoJSON 直接在四步向导中上传。大型 TIF/TIFF 及同名 `.ovr`、`.tfw`、`.aux.xml`、`.prj`、`.enp` 文件必须先复制到 `project_storage/incoming/`，然后在第三步选择，不能在页面提交任意服务器路径。
+新项目的矿山 KML、KMZ（原包 ≤44 MiB，内含一个非加密单图层 KML，解压 ≤50 MiB）或 GeoJSON 直接在四步向导中上传。大型 TIF/TIFF 及同名 `.ovr`、`.tfw`、`.aux.xml`、`.prj`、`.enp` 文件必须先复制到 `project_storage/incoming/`，然后在第三步选择，不能在页面提交任意服务器路径。
 
 `spatial-worker` 复用 `yunnan-runtime:current`，执行 GDAL 校验和 XYZ 离线切片。任务状态检查：
 

@@ -1,3 +1,4 @@
+import base64
 import csv
 import io
 import json
@@ -2343,6 +2344,59 @@ class TestProjectAPI(unittest.TestCase):
         self.assertIn("png_base64", body)
         self.assertGreater(len(body["png_base64"]), 100)
         self.assertEqual(body["source_width"], 64)
+
+    def test_kmz_preview_import_and_rejection_preserve_active_mines(self):
+        self.login_as_admin()
+        project_id = self._create_project()
+        url = f"/api/projects/{project_id}/spatial/mines"
+        kml = """<kml xmlns="http://www.opengis.net/kml/2.2"><Document>
+          <Placemark><name>123</name><Polygon><outerBoundaryIs><LinearRing><coordinates>
+          102,25 103,25 103,26 102,26 102,25
+          </coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark></Document></kml>"""
+
+        def pack(*names):
+            output = io.BytesIO()
+            with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                for name in names:
+                    archive.writestr(name, kml)
+            return base64.b64encode(output.getvalue()).decode("ascii")
+
+        payload = {"filename": "sample.KMZ", "content": pack("maps/doc.kml", "image.png")}
+        preview = self.client.post(url + "/preview", json=payload)
+        self.assertEqual(preview.status_code, 200, preview.data)
+        data = self._json(preview)["data"]
+        self.assertEqual((data["source_format"], data["feature_count"]), ("kmz", 1))
+        plain = {"filename": "sample.kml", "content": kml}
+        plain_preview = self.client.post(url + "/preview", json=plain)
+        self.assertEqual(plain_preview.status_code, 200, plain_preview.data)
+        plain_data = self._json(plain_preview)["data"]
+        for key in ("feature_count", "crs", "bounds", "sample"):
+            self.assertEqual(data[key], plain_data[key])
+
+        field = next(key for key in data["field_names"] if key.lower() == "name")
+        payload["field_mapping"] = {"fid": field}
+        response = self.client.post(url, json=payload)
+        self.assertEqual(response.status_code, 200, response.data)
+        active = ProjectSpatialResource.query.filter_by(status="active").one()
+        self.assertEqual(active.source_format, "kmz")
+        self.assertEqual((self.storage_root / active.source_path).read_bytes(),
+                         base64.b64decode(payload["content"]))
+        self.assertEqual(ProjectMineBinding.query.one().mine_fid, 123)
+
+        for invalid in ("", "!", "YWJj", pack(), pack("a.kml", "b.kml")):
+            response = self.client.post(url, json={**payload, "content": invalid})
+            self.assertEqual(response.status_code, 400, response.data)
+        with patch("applications.project_hub.spatial_service.MAX_KMZ_BYTES", 10):
+            self.assertEqual(self.client.post(url, json=payload).status_code, 400)
+        with patch("applications.project_hub.spatial_service.MAX_MINE_VECTOR_BYTES", 10):
+            self.assertEqual(self.client.post(url, json=payload).status_code, 400)
+        self.assertEqual(ProjectSpatialResource.query.one().status, "active")
+        self.assertEqual(ProjectMineBinding.query.one().mine_fid, 123)
+        plain["field_mapping"] = payload["field_mapping"]
+        response = self.client.post(url, json=plain)
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual(ProjectSpatialResource.query.filter_by(status="active").one().source_format, "kml")
+        self.assertEqual(ProjectMineBinding.query.one().mine_fid, 123)
 
     def test_replace_mines_rejects_malformed_payload_with_400(self):
         """矿山绑定入参形状校验（2026-11-22 回归 P3-1）。

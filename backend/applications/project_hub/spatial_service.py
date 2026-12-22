@@ -1,9 +1,13 @@
+import base64
+import io
 import json
 import math
 import os
 import re
 import shutil
 import uuid
+import zipfile
+import zlib
 from itertools import islice
 from pathlib import Path
 
@@ -18,7 +22,8 @@ from applications.project_hub.spatial_storage import ensure_storage_layout, reso
 
 
 MAX_MINE_VECTOR_BYTES = 50 * 1024 * 1024
-SUPPORTED_MINE_EXTENSIONS = {".geojson", ".json", ".kml"}
+MAX_KMZ_BYTES = 44 * 1024 * 1024
+SUPPORTED_MINE_EXTENSIONS = {".geojson", ".json", ".kml", ".kmz"}
 FIELD_CANDIDATES = {
     "fid": ("FID_1", "FID", "OBJECTID", "id"),
     "name": ("name", "mine_name", "GGKSMC", "SBKSMC", "ZLKSMC", "矿山名称", "矿山名"),
@@ -117,22 +122,60 @@ def _suggest_fields(field_names, features=()):
     return result
 
 
+def _read_kmz(content):
+    if not isinstance(content, str) or len(content) > 4 * ((MAX_KMZ_BYTES + 2) // 3):
+        raise ValueError("KMZ 需要 Base64 编码且原包不能超过 44 MiB")
+    try:
+        raw = base64.b64decode(content, validate=True)
+    except ValueError as exc:
+        raise ValueError("KMZ 编码无效") from exc
+    if len(raw) > MAX_KMZ_BYTES:
+        raise ValueError("KMZ 原包不能超过 44 MiB")
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            entries = [item for item in archive.infolist() if item.filename.lower().endswith(".kml")]
+            if len(entries) != 1:
+                raise ValueError("KMZ 必须包含一个且仅一个 KML 文件")
+            entry = entries[0]
+            if entry.flag_bits & 1 or entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                raise ValueError("KMZ 不支持加密或特殊压缩方式")
+            if entry.file_size > MAX_MINE_VECTOR_BYTES:
+                raise ValueError("KMZ 内的 KML 不能超过 50 MiB")
+            with archive.open(entry) as stream:
+                return raw, _content_bytes(stream.read(MAX_MINE_VECTOR_BYTES + 1))
+    except (zipfile.BadZipFile, EOFError, zlib.error, NotImplementedError) as exc:
+        raise ValueError("KMZ 文件损坏或压缩方式不受支持") from exc
+
+
 def _open_vector(filename, content):
     extension = Path(str(filename or "")).suffix.lower()
     if extension not in SUPPORTED_MINE_EXTENSIONS:
-        raise ValueError("矿山文件仅支持 KML、GeoJSON")
-    raw = _content_bytes(content)
-    virtual_path = f"/vsimem/project-mine-{uuid.uuid4().hex}{extension}"
-    gdal.FileFromMemBuffer(virtual_path, raw)
-    dataset = ogr.Open(virtual_path)
-    if dataset is None:
+        raise ValueError("矿山文件仅支持 KML、KMZ、GeoJSON")
+    if extension == ".kmz":
+        raw, vector = _read_kmz(content)
+        suffix = ".kml"
+    else:
+        raw = vector = _content_bytes(content)
+        suffix = extension
+    virtual_path = f"/vsimem/project-mine-{uuid.uuid4().hex}{suffix}"
+    gdal.FileFromMemBuffer(virtual_path, vector)
+    try:
+        if extension == ".kmz":
+            dataset = gdal.OpenEx(virtual_path, gdal.OF_VECTOR, allowed_drivers=["KML", "LIBKML"])
+            if dataset is not None and dataset.GetLayerCount() != 1:
+                raise ValueError("请将 KMZ 中的矿界合并为一个图层")
+        else:
+            dataset = ogr.Open(virtual_path)
+        if dataset is None:
+            raise ValueError("矿山文件无法解析，请检查格式")
+        return dataset, virtual_path, extension, raw
+    except Exception:
         gdal.Unlink(virtual_path)
-        raise ValueError("矿山文件无法解析，请检查格式")
-    return dataset, virtual_path, extension
+        raise
 
 
 def _extract_vector(filename, content):
-    dataset, virtual_path, extension = _open_vector(filename, content)
+    dataset, virtual_path, extension, raw = _open_vector(filename, content)
     try:
         layer = dataset.GetLayer(0)
         if layer is None:
@@ -196,6 +239,8 @@ def _extract_vector(filename, content):
             raise ValueError("矿山文件不包含要素")
         return {
             "extension": extension,
+            "source_format": "geojson" if extension == ".json" else extension[1:],
+            "raw": raw,
             "field_names": field_names,
             "features": features,
             "bounds": bounds,
@@ -248,7 +293,7 @@ def preview_mine_vector(filename, content):
     suggested_mapping = _suggest_fields(extracted["field_names"], extracted["features"])
     return {
         "filename": Path(filename).name,
-        "source_format": "kml" if extracted["extension"] == ".kml" else "geojson",
+        "source_format": extracted["source_format"],
         "feature_count": len(extracted["features"]),
         "field_names": extracted["field_names"],
         "suggested_mapping": suggested_mapping,
@@ -382,7 +427,7 @@ def import_mine_vector(project_id, filename, content, field_mapping=None, actor=
             raise ValueError(f"字段映射不存在: {target}={field_name}")
     bindings = _binding_rows(extracted["features"], mapping)
     normalized_features = _canonicalize_mine_features(extracted["features"], mapping.get("fid"))
-    raw = _content_bytes(content)
+    raw = extracted["raw"]
 
     latest_version = (
         db.session.query(func.max(ProjectSpatialResource.version))
@@ -397,7 +442,7 @@ def import_mine_vector(project_id, filename, content, field_mapping=None, actor=
         version=latest_version + 1,
         status="processing",
         source_path="pending",
-        source_format="kml" if extension == ".kml" else "geojson",
+        source_format=extracted["source_format"],
         feature_count=len(extracted["features"]),
         crs="EPSG:4326",
         bounds_json=json.dumps(extracted["bounds"]),
