@@ -7,6 +7,7 @@ data 里，读取时两种形态同样对待。
 """
 
 import json
+import math
 import os
 import re
 import uuid
@@ -63,7 +64,18 @@ def load_spectral_detail(raw_data, detail_dir):
             return dict(_EMPTY_DETAIL)
         meta = payload
 
-    return {
-        "matched_fid_list": list(meta.get("matched_fid_list") or []),
-        "fid_stats": list(meta.get("fid_stats") or []),
-    }
+    ids = meta.get("matched_fid_list", [])
+    rows = meta.get("fid_stats", [])
+    if not isinstance(ids, list) or not isinstance(rows, list):
+        return dict(_EMPTY_DETAIL)
+    if any(type(fid) not in (int, str) for fid in ids):
+        return dict(_EMPTY_DETAIL)
+    for row in rows:
+        if not isinstance(row, dict) or type(row.get("fid")) not in (int, str):
+            return dict(_EMPTY_DETAIL)
+        mean, count = row.get("mean"), row.get("pixel_count")
+        if mean is not None and not (type(mean) is int or type(mean) is float and math.isfinite(mean)):
+            return dict(_EMPTY_DETAIL)
+        if count is not None and (type(count) is not int or count < 0):
+            return dict(_EMPTY_DETAIL)
+    return {"matched_fid_list": ids, "fid_stats": rows}

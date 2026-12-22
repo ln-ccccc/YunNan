@@ -632,6 +632,10 @@ class TestSpectralIndicesAPI(unittest.TestCase):
         empty = {"matched_fid_list": [], "fid_stats": []}
         for row in rows[1:5]:
             self.assertEqual(self._spectral_detail(row.id), empty, msg=row.data)
+        for invalid in (123, "bad", {"fid": 7}, [None], [{}], [{"fid": 7, "mean": "bad"}]):
+            with self.subTest(invalid=invalid):
+                Path(corrupt).write_text(json.dumps({"fid_stats": invalid}), encoding="utf-8")
+                self.assertEqual(self._spectral_detail(rows[2].id), empty)
         # 别的类型的历史记录与不存在的记录号
         for record_id in (rows[5].id, 999999):
             resp = self.client.get(f"/api/history/spectral_stats/{record_id}")
