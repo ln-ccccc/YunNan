@@ -115,7 +115,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleKeydown));
   padding: 20px;
   border: 1px solid var(--jx-border);
   border-radius: 16px;
-  background: #fcfdfd;
+  background: var(--jx-bg-elevated);
   color: var(--jx-text);
   box-shadow: 0 24px 80px rgba(15, 40, 43, 0.24);
 }
