@@ -188,7 +188,7 @@ input,
 select {
   width: 100%;
   box-sizing: border-box;
-  border: 1px solid rgba(35, 86, 78, 0.18);
+  border: 1px solid var(--jx-border);
   border-radius: 10px;
   padding: 9px 11px;
 }
@@ -218,14 +218,14 @@ select {
 .list-count {
   margin-right: auto;
   font-size: 13px;
-  color: #5d6f6d;
+  color: var(--jx-text-muted);
 }
 
 .project-card {
-  border: 1px solid rgba(35, 86, 78, 0.15);
+  border: 1px solid var(--jx-border);
   border-radius: 12px;
   padding: 12px;
-  background: #f8fcfa;
+  background: var(--jx-surface);
   color: inherit;
   text-align: left;
   cursor: pointer;
@@ -233,14 +233,14 @@ select {
 
 .project-card.active {
   border-color: #2f7a68;
-  background: #edf7f3;
+  background: var(--jx-selected);
 }
 
 .status-pill {
   border-radius: 999px;
   padding: 3px 8px;
-  background: #edf7f3;
-  color: #1f5c4d;
+  background: var(--jx-selected);
+  color: var(--jx-primary);
   font-size: 12px;
 }
 
@@ -253,24 +253,24 @@ select {
 
 .primary-btn {
   border: none;
-  background: #2f7a68;
-  color: #fff;
+  background: var(--jx-primary);
+  color: var(--jx-primary-ink);
 }
 
 .secondary-btn {
-  border: 1px solid rgba(47, 122, 104, 0.24);
-  background: #eaf6f1;
-  color: #1f5c4d;
+  border: 1px solid var(--jx-border);
+  background: var(--jx-selected);
+  color: var(--jx-primary);
 }
 
 .error-text {
   margin: 0;
-  color: #b43c2f;
+  color: var(--jx-danger);
 }
 
 .empty-block {
   margin: 0;
-  color: #5d6f6d;
+  color: var(--jx-text-muted);
 }
 
 @media (max-width: 720px) {
@@ -284,17 +284,17 @@ select {
 .danger-btn {
   background: rgba(192, 57, 43, 0.1);
   border: 1px solid #c0392b;
-  color: #c0392b;
+  color: var(--jx-danger);
   border-radius: 6px;
   padding: 6px 12px;
   cursor: pointer;
   font-size: 13px;
 }
-.danger-btn:hover { background: #c0392b; color: #fff; }
-.ghost-btn { border: none; background: transparent; color: #1f5c4d; cursor: pointer; border-radius: 10px; padding: 8px 12px; }
-.ghost-btn:hover { background: #eaf6f1; }
+.danger-btn:hover { background: var(--jx-danger); color: var(--jx-primary-ink); }
+.ghost-btn { border: none; background: transparent; color: var(--jx-primary); cursor: pointer; border-radius: 10px; padding: 8px 12px; }
+.ghost-btn:hover { background: var(--jx-selected); }
 .project-card-inference {
   font-size: 12px;
-  color: #5a7d75;
+  color: var(--jx-text-muted);
 }
 </style>

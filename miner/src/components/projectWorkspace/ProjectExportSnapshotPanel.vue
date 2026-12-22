@@ -170,7 +170,7 @@ function formatTimestamp(value) {
 }
 
 .sub-panel {
-  border-top: 1px solid rgba(35, 86, 78, 0.1);
+  border-top: 1px solid var(--jx-border);
   padding-top: 12px;
 }
 
@@ -179,10 +179,10 @@ function formatTimestamp(value) {
   grid-template-columns: minmax(120px, 1fr) auto minmax(150px, 1fr) minmax(150px, 1fr) auto;
   align-items: center;
   gap: 10px;
-  border: 1px solid rgba(35, 86, 78, 0.1);
+  border: 1px solid var(--jx-border);
   border-radius: 12px;
   padding: 11px 12px;
-  background: #f8fcfa;
+  background: var(--jx-surface);
 }
 
 .snapshot-row {
@@ -205,30 +205,30 @@ button {
 
 .primary-btn {
   border: none;
-  background: #2f7a68;
-  color: #fff;
+  background: var(--jx-primary);
+  color: var(--jx-primary-ink);
 }
 
 .secondary-btn {
-  border: 1px solid rgba(47, 122, 104, 0.24);
-  background: #eaf6f1;
-  color: #1f5c4d;
+  border: 1px solid var(--jx-border);
+  background: var(--jx-selected);
+  color: var(--jx-primary);
 }
 
 .link-btn {
   border: none;
   background: transparent;
-  color: #2f7a68;
+  color: var(--jx-primary);
 }
 
 .muted-text,
 .empty-block,
 small {
-  color: #5d6f6d;
+  color: var(--jx-text-muted);
 }
 
 .error-text {
-  color: #b43c2f;
+  color: var(--jx-danger);
 }
 
 @media (max-width: 840px) {

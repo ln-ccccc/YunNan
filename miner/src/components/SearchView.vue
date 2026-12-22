@@ -97,14 +97,14 @@ const openMap = (projectId, fid = null) => {
 </script>
 
 <style scoped>
-.search-view { max-width: 860px; margin: 0 auto; padding: 28px 24px; color: #264b45; }
+.search-view { max-width: 860px; margin: 0 auto; padding: 28px 24px; color: var(--jx-text); }
 .view-header { margin-bottom: 18px; }
 .view-header h1 { margin: 4px 0 6px; font-size: 22px; }
-.kicker { color: #5a7d75; font-size: 13px; margin: 0; }
+.kicker { color: var(--jx-text-muted); font-size: 13px; margin: 0; }
 
 .view-body {
-  background: rgba(255, 255, 255, 0.9);
-  border: 1px solid rgba(38, 75, 69, 0.15);
+  background: var(--jx-surface);
+  border: 1px solid var(--jx-border);
   border-radius: 10px;
   padding: 18px 20px;
 }
@@ -112,22 +112,22 @@ const openMap = (projectId, fid = null) => {
 .search-row { display: flex; gap: 10px; margin-bottom: 16px; }
 .search-row input {
   flex: 1; padding: 9px 12px; border-radius: 6px;
-  border: 1px solid rgba(38, 75, 69, 0.3); font-size: 14px;
+  border: 1px solid var(--jx-border); font-size: 14px;
 }
 .primary-btn {
-  background: #2f6f61; color: #fff; border: none; border-radius: 6px;
+  background: var(--jx-primary); color: var(--jx-primary-ink); border: none; border-radius: 6px;
   padding: 8px 22px; cursor: pointer; font-size: 14px;
 }
-.primary-btn:hover { background: #264b45; }
+.primary-btn:hover { background: var(--jx-primary); }
 
-h3 { font-size: 14px; color: #2f6f61; margin: 14px 0 8px; }
+h3 { font-size: 14px; color: var(--jx-primary); margin: 14px 0 8px; }
 
 .hit-row {
   display: flex; flex-direction: column; gap: 2px;
-  background: rgba(38, 75, 69, 0.04); border: 1px solid rgba(38, 75, 69, 0.1);
+  background: var(--jx-surface-muted); border: 1px solid var(--jx-border);
   border-radius: 8px; padding: 10px 14px; margin-bottom: 8px; cursor: pointer;
 }
 .hit-row:hover { border-color: #2f6f61; }
-.muted-text { color: #5a7d75; font-size: 12px; }
-.empty-block { color: #7ba39a; font-size: 14px; text-align: center; padding: 18px 0; }
+.muted-text { color: var(--jx-text-muted); font-size: 12px; }
+.empty-block { color: var(--jx-text-muted); font-size: 14px; text-align: center; padding: 18px 0; }
 </style>

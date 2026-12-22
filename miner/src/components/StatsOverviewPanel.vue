@@ -114,15 +114,15 @@ onMounted(fetchOverview);
 
 <style scoped>
 .stats-panel {
-  background: rgba(255, 255, 255, 0.85);
-  border: 1px solid rgba(38, 75, 69, 0.15);
+  background: var(--jx-surface);
+  border: 1px solid var(--jx-border);
   border-radius: 10px;
   padding: 14px 16px;
   margin-bottom: 16px;
 }
 
 .stats-loading, .stats-error {
-  color: #264b45;
+  color: var(--jx-text);
   padding: 12px 0;
   text-align: center;
   font-size: 14px;
@@ -135,8 +135,8 @@ onMounted(fetchOverview);
 }
 
 .stat-card {
-  background: rgba(38, 75, 69, 0.05);
-  border: 1px solid rgba(38, 75, 69, 0.12);
+  background: var(--jx-surface-muted);
+  border: 1px solid var(--jx-border);
   border-radius: 8px;
   padding: 10px 12px;
   display: flex;
@@ -149,17 +149,17 @@ onMounted(fetchOverview);
   background: rgba(225, 112, 85, 0.08);
 }
 
-.stat-label { font-size: 12px; color: #5a7d75; }
-.stat-value { font-size: 22px; font-weight: 700; color: #264b45; }
-.stat-card.alert .stat-value { color: #c0392b; }
-.stat-sub { font-size: 11px; color: #7ba39a; }
+.stat-label { font-size: 12px; color: var(--jx-text-muted); }
+.stat-value { font-size: 22px; font-weight: 700; color: var(--jx-text); }
+.stat-card.alert .stat-value { color: var(--jx-danger); }
+.stat-sub { font-size: 11px; color: var(--jx-text-muted); }
 
 .class-share { margin-top: 14px; }
-.share-title { font-size: 13px; color: #264b45; font-weight: 600; display: block; margin-bottom: 8px; }
+.share-title { font-size: 13px; color: var(--jx-text); font-weight: 600; display: block; margin-bottom: 8px; }
 .share-bars { display: flex; flex-direction: column; gap: 5px; }
 .share-row { display: flex; align-items: center; gap: 8px; }
-.share-name { width: 40px; font-size: 12px; color: #5a7d75; }
-.share-track { flex: 1; height: 10px; background: rgba(38, 75, 69, 0.08); border-radius: 5px; overflow: hidden; }
+.share-name { width: 40px; font-size: 12px; color: var(--jx-text-muted); }
+.share-track { flex: 1; height: 10px; background: var(--jx-surface-muted); border-radius: 5px; overflow: hidden; }
 .share-fill { height: 100%; border-radius: 5px; }
-.share-percent { width: 52px; text-align: right; font-size: 12px; color: #264b45; }
+.share-percent { width: 52px; text-align: right; font-size: 12px; color: var(--jx-text); }
 </style>

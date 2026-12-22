@@ -1,9 +1,11 @@
 <template>
   <div class="login-page">
+    <ThemeSwitch />
     <div class="login-card">
-      <p class="login-kicker">废弃矿山生态自然恢复过程管理系统V1.0</p>
+      <svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true"><path d="M5 29 16 10l8 14 5-8 7 13M10 29h21M13 16l3 4 3-4" /></svg>
+      <p class="login-kicker">云南矿山生态修复智能监测平台</p>
       <h1>管理员登录</h1>
-      <p class="login-subtitle">输入管理员账号和密码后访问平台。</p>
+
       <form class="login-form" @submit.prevent="submitLogin">
         <label>
           <span>账号</span>
@@ -23,6 +25,7 @@
 </template>
 
 <script setup>
+import ThemeSwitch from './ThemeSwitch.vue';
 import { ref } from 'vue';
 
 const props = defineProps({
@@ -71,7 +74,7 @@ const submitLogin = () => {
   border-radius: 22px;
   padding: 28px;
   box-shadow: 0 24px 48px rgba(20, 54, 48, 0.14);
-  color: #163030;
+  color: var(--jx-text);
 }
 
 .login-kicker,
@@ -82,7 +85,7 @@ label span {
 }
 
 .login-kicker {
-  color: #2f7a68;
+  color: var(--jx-primary);
   font-size: 13px;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -90,7 +93,7 @@ label span {
 
 .login-card h1 {
   margin: 10px 0 8px;
-  font-size: 34px;
+  font-size: 26px;
 }
 
 .login-subtitle {
@@ -116,7 +119,7 @@ label span {
   border-radius: 12px;
   padding: 12px 14px;
   background: #fff;
-  color: #163030;
+  color: var(--jx-text);
   font: inherit;
 }
 
@@ -141,6 +144,6 @@ label span {
 }
 
 .error-text.visible {
-  color: #b43c2f;
+  color: var(--jx-danger);
 }
 </style>

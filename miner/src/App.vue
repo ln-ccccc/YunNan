@@ -10,7 +10,7 @@
     <aside v-if="showSidebar" class="side-nav" :class="{ collapsed: navCollapsed }">
       <div class="brand" title="废弃矿山生态自然恢复过程管理系统V1.0">
         <svg class="brand-mark" viewBox="0 0 40 40" aria-hidden="true"><path d="M5 29 16 10l8 14 5-8 7 13M10 29h21M13 16l3 4 3-4" /></svg>
-        <div v-if="!navCollapsed" class="brand-copy">废弃矿山生态自然恢复<span>过程管理系统V1.0</span></div>
+        <div v-if="!navCollapsed" class="brand-copy">云南矿山<span>生态修复智能监测平台</span></div>
       </div>
       <nav class="nav-list" aria-label="主导航">
         <button type="button"
@@ -48,6 +48,7 @@
           </button>
         </div>
       </div>
+      <ThemeSwitch :compact="navCollapsed" />
       <div v-if="!navCollapsed" class="nav-footer">
         <span class="username">{{ sessionState.username }}</span>
         <button type="button" class="logout-btn" @click="handleLogout">退出</button>
@@ -102,6 +103,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 
 import { resolveInitialView } from './auth/authGuards.js';
 import { fetchSession, login as loginRequest, logout as logoutRequest } from './auth/sessionClient.js';
+import ThemeSwitch from './components/ThemeSwitch.vue';
 import LoginPage from './components/LoginPage.vue';
 import MapDashboard from './components/MapDashboard.vue';
 import EditingView from './components/EditingView.vue';

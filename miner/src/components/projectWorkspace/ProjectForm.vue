@@ -203,7 +203,7 @@ select,
 textarea {
   box-sizing: border-box;
   width: 100%;
-  border: 1px solid rgba(35, 86, 78, 0.18);
+  border: 1px solid var(--jx-border);
   border-radius: 10px;
   padding: 9px 11px;
 }
@@ -221,31 +221,31 @@ button {
 
 .primary-btn {
   border: none;
-  background: #2f7a68;
-  color: #fff;
+  background: var(--jx-primary);
+  color: var(--jx-primary-ink);
 }
 
 .secondary-btn {
-  border: 1px solid rgba(47, 122, 104, 0.24);
-  background: #eaf6f1;
-  color: #1f5c4d;
+  border: 1px solid var(--jx-border);
+  background: var(--jx-selected);
+  color: var(--jx-primary);
 }
 
 .ghost-btn {
   border: none;
   background: transparent;
-  color: #2f7a68;
+  color: var(--jx-primary);
 }
 
 .error-text {
   margin: 0;
-  color: #b43c2f;
+  color: var(--jx-danger);
 }
 
 .field-error {
   display: block;
   margin-top: 4px;
-  color: #b43c2f;
+  color: var(--jx-danger);
   font-size: 12px;
 }
 

@@ -98,10 +98,10 @@ function formatTimestamp(value) {
 
 .activity-item {
   justify-content: space-between;
-  border: 1px solid rgba(35, 86, 78, 0.1);
+  border: 1px solid var(--jx-border);
   border-radius: 12px;
   padding: 11px 12px;
-  background: #f8fcfa;
+  background: var(--jx-surface);
 }
 
 .activity-item strong {
@@ -111,17 +111,17 @@ function formatTimestamp(value) {
 .result-pill {
   border-radius: 999px;
   padding: 3px 8px;
-  background: #edf7f3;
-  color: #1f5c4d;
+  background: var(--jx-selected);
+  color: var(--jx-primary);
   font-size: 12px;
 }
 
 .secondary-btn {
-  border: 1px solid rgba(47, 122, 104, 0.24);
+  border: 1px solid var(--jx-border);
   border-radius: 10px;
   padding: 8px 12px;
-  background: #eaf6f1;
-  color: #1f5c4d;
+  background: var(--jx-selected);
+  color: var(--jx-primary);
   font: inherit;
   cursor: pointer;
 }
@@ -129,11 +129,11 @@ function formatTimestamp(value) {
 .muted-text,
 .empty-block,
 small {
-  color: #5d6f6d;
+  color: var(--jx-text-muted);
 }
 
 .error-text {
-  color: #b43c2f;
+  color: var(--jx-danger);
 }
 
 @media (max-width: 620px) {

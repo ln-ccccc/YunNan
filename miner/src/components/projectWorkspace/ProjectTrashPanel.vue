@@ -113,10 +113,10 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleKeydown));
   overflow-y: auto;
   box-sizing: border-box;
   padding: 20px;
-  border: 1px solid rgba(35, 86, 78, 0.18);
+  border: 1px solid var(--jx-border);
   border-radius: 16px;
   background: #fcfdfd;
-  color: #1f3a35;
+  color: var(--jx-text);
   box-shadow: 0 24px 80px rgba(15, 40, 43, 0.24);
 }
 
@@ -155,9 +155,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleKeydown));
   justify-content: space-between;
   gap: 12px;
   padding: 12px;
-  border: 1px solid rgba(35, 86, 78, 0.12);
+  border: 1px solid var(--jx-border);
   border-radius: 12px;
-  background: #f8fcfa;
+  background: var(--jx-surface);
 }
 
 .trash-info {
@@ -170,7 +170,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleKeydown));
 .trash-info span,
 .muted-text,
 .empty-block {
-  color: #5d6f6d;
+  color: var(--jx-text-muted);
   font-size: 13px;
 }
 
@@ -181,7 +181,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', handleKeydown));
 }
 
 .error-text {
-  color: #b43c2f;
+  color: var(--jx-danger);
 }
 
 button {
@@ -197,26 +197,26 @@ button:disabled {
 }
 
 .secondary-btn {
-  border: 1px solid rgba(47, 122, 104, 0.24);
-  background: #eaf6f1;
-  color: #1f5c4d;
+  border: 1px solid var(--jx-border);
+  background: var(--jx-selected);
+  color: var(--jx-primary);
 }
 
 .danger-btn {
   border: 1px solid #c0392b;
   background: rgba(192, 57, 43, 0.1);
-  color: #c0392b;
+  color: var(--jx-danger);
 }
 
 .danger-btn:not(:disabled):hover {
-  background: #c0392b;
-  color: #fff;
+  background: var(--jx-danger);
+  color: var(--jx-primary-ink);
 }
 
 .close-btn {
   border: none;
   background: none;
-  color: #5a7d75;
+  color: var(--jx-text-muted);
   font-size: 22px;
   line-height: 1;
   padding: 4px 8px;

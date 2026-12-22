@@ -137,15 +137,15 @@ const handleImportFile = async (event) => {
 
 <style scoped>
 .archive-panel {
-  background: #fff;
-  border: 1px solid rgba(38, 75, 69, 0.15);
+  background: var(--jx-surface);
+  border: 1px solid var(--jx-border);
   border-radius: 10px;
   padding: 16px 18px;
 }
 
 .panel-title-row { display: flex; align-items: baseline; gap: 12px; margin-bottom: 12px; }
-.panel-title-row h2 { margin: 0; font-size: 17px; color: #264b45; }
-.muted-text { color: #7ba39a; font-size: 12px; }
+.panel-title-row h2 { margin: 0; font-size: 17px; color: var(--jx-text); }
+.muted-text { color: var(--jx-text-muted); font-size: 12px; }
 
 .error-strip { margin-bottom: 8px; }
 
@@ -156,13 +156,13 @@ const handleImportFile = async (event) => {
 }
 
 .archive-card {
-  background: rgba(38, 75, 69, 0.04);
-  border: 1px solid rgba(38, 75, 69, 0.1);
+  background: var(--jx-surface-muted);
+  border: 1px solid var(--jx-border);
   border-radius: 8px;
   padding: 12px;
 }
 
-.archive-card h3 { margin: 0 0 8px; font-size: 14px; color: #264b45; }
+.archive-card h3 { margin: 0 0 8px; font-size: 14px; color: var(--jx-text); }
 
 .asset-type-list, .backup-list, .activity-list {
   list-style: none;
@@ -183,9 +183,9 @@ const handleImportFile = async (event) => {
 .import-row { margin-bottom: 8px; }
 
 .secondary-btn {
-  background: #fff;
+  background: var(--jx-surface);
   border: 1px solid #2f6f61;
-  color: #2f6f61;
+  color: var(--jx-primary);
   border-radius: 6px;
   padding: 6px 14px;
   cursor: pointer;
@@ -194,6 +194,6 @@ const handleImportFile = async (event) => {
 .secondary-btn:hover { background: rgba(47, 111, 97, 0.08); }
 .secondary-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
-.error-text { color: #c0392b; font-size: 13px; }
-.empty-block { color: #7ba39a; font-size: 13px; padding: 16px 0; text-align: center; }
+.error-text { color: var(--jx-danger); font-size: 13px; }
+.empty-block { color: var(--jx-text-muted); font-size: 13px; padding: 16px 0; text-align: center; }
 </style>

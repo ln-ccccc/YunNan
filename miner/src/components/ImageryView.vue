@@ -564,15 +564,15 @@ loadProjects();
 </script>
 
 <style scoped>
-.imagery-view { max-width: 1020px; margin: 0 auto; padding: 28px 24px; color: #264b45; }
+.imagery-view { max-width: 1020px; margin: 0 auto; padding: 28px 24px; color: var(--jx-text); }
 .view-header { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 18px; }
 .view-header h1 { margin: 4px 0 6px; font-size: 22px; }
-.kicker { color: #5a7d75; font-size: 13px; margin: 0; }
-.muted-text { color: #5a7d75; font-size: 12px; }
+.kicker { color: var(--jx-text-muted); font-size: 13px; margin: 0; }
+.muted-text { color: var(--jx-text-muted); font-size: 12px; }
 
 .view-body {
-  background: rgba(255, 255, 255, 0.9);
-  border: 1px solid rgba(38, 75, 69, 0.15);
+  background: var(--jx-surface);
+  border: 1px solid var(--jx-border);
   border-radius: 10px;
   padding: 18px 20px;
 }
@@ -581,34 +581,34 @@ loadProjects();
 .row label { font-size: 14px; }
 .row select, .tool-row select, .tool-row input {
   padding: 7px 10px; border-radius: 6px;
-  border: 1px solid rgba(38, 75, 69, 0.3); font-size: 13px;
+  border: 1px solid var(--jx-border); font-size: 13px;
 }
 
-h3 { font-size: 14px; color: #2f6f61; margin: 12px 0 8px; }
+h3 { font-size: 14px; color: var(--jx-primary); margin: 12px 0 8px; }
 
-.candidate-table { border: 1px solid rgba(38, 75, 69, 0.12); border-radius: 8px; overflow: hidden; margin-bottom: 14px; max-height: 240px; overflow-y: auto; }
+.candidate-table { border: 1px solid var(--jx-border); border-radius: 8px; overflow: hidden; margin-bottom: 14px; max-height: 240px; overflow-y: auto; }
 .candidate-row {
   display: grid; grid-template-columns: 2fr 1fr 0.6fr 1fr 0.6fr; gap: 8px;
   padding: 8px 12px; font-size: 13px; align-items: center;
-  border-bottom: 1px solid rgba(38, 75, 69, 0.06); cursor: pointer;
+  border-bottom: 1px solid var(--jx-border); cursor: pointer;
 }
-.candidate-row.head { background: rgba(38, 75, 69, 0.06); font-weight: 600; cursor: default; }
-.candidate-row:not(.head):hover { background: rgba(38, 75, 69, 0.04); }
+.candidate-row.head { background: var(--jx-surface-muted); font-weight: 600; cursor: default; }
+.candidate-row:not(.head):hover { background: var(--jx-surface-muted); }
 .candidate-row.selected { background: rgba(47, 111, 97, 0.12); }
 .cand-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.cand-pick { color: #2f6f61; font-size: 12px; text-align: right; }
+.cand-pick { color: var(--jx-primary); font-size: 12px; text-align: right; }
 .cand-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
 .cand-delete-btn {
-  background: rgba(192, 57, 43, 0.08); border: 1px solid #c0392b; color: #c0392b;
+  background: rgba(192, 57, 43, 0.08); border: 1px solid #c0392b; color: var(--jx-danger);
   border-radius: 6px; padding: 2px 8px; cursor: pointer; font-size: 12px; white-space: nowrap;
 }
-.cand-delete-btn:hover:not(:disabled) { background: #c0392b; color: #fff; }
+.cand-delete-btn:hover:not(:disabled) { background: var(--jx-danger); color: var(--jx-primary-ink); }
 .cand-delete-btn:disabled { opacity: 0.55; cursor: not-allowed; }
 
 .tool-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 14px; }
 .tool-card {
-  background: rgba(38, 75, 69, 0.03);
-  border: 1px solid rgba(38, 75, 69, 0.12);
+  background: var(--jx-surface-muted);
+  border: 1px solid var(--jx-border);
   border-radius: 8px; padding: 14px;
 }
 .tool-card h3 { margin: 0 0 10px; }
@@ -616,44 +616,44 @@ h3 { font-size: 14px; color: #2f6f61; margin: 12px 0 8px; }
 .tool-row label { font-size: 13px; min-width: 110px; }
 .tool-row input { width: 130px; }
 
-.draw-hint { font-size: 12px; color: #5a7d75; margin-bottom: 6px; }
+.draw-hint { font-size: 12px; color: var(--jx-text-muted); margin-bottom: 6px; }
 .draw-ops { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
 
 .map-shell { position: relative; margin-bottom: 10px; }
 .clip-map {
   width: 100%; height: 320px; border-radius: 8px;
-  border: 1px solid rgba(38, 75, 69, 0.2); background: #e8efec; cursor: crosshair;
+  border: 1px solid var(--jx-border); background: #e8efec; cursor: crosshair;
 }
 .map-hint {
   position: absolute; top: 8px; left: 8px; margin: 0;
-  background: rgba(255, 255, 255, 0.88); border-radius: 6px; padding: 4px 10px; font-size: 12px;
+  background: var(--jx-surface); border-radius: 6px; padding: 4px 10px; font-size: 12px;
 }
 
-.primary-btn { background: #2f6f61; color: #fff; border: none; border-radius: 6px; padding: 8px 18px; cursor: pointer; font-size: 13px; }
-.primary-btn:hover { background: #264b45; }
+.primary-btn { background: var(--jx-primary); color: var(--jx-primary-ink); border: none; border-radius: 6px; padding: 8px 18px; cursor: pointer; font-size: 13px; }
+.primary-btn:hover { background: var(--jx-primary); }
 .primary-btn:disabled { opacity: 0.45; cursor: not-allowed; }
-.secondary-btn { background: #fff; border: 1px solid #2f6f61; color: #2f6f61; border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 12px; }
+.secondary-btn { background: var(--jx-surface); border: 1px solid #2f6f61; color: var(--jx-primary); border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 12px; }
 .secondary-btn:hover { background: rgba(47, 111, 97, 0.08); }
 
 .result-line { font-size: 13px; margin-top: 8px; }
 .result-line.ok { color: #00a383; }
-.result-line.error { color: #c0392b; }
+.result-line.error { color: var(--jx-danger); }
 
 .slice-list { margin-top: 10px; display: flex; flex-direction: column; gap: 4px; }
 .slice-row {
   display: flex; justify-content: space-between; align-items: center;
-  background: rgba(255, 255, 255, 0.6); border-radius: 6px; padding: 5px 10px; font-size: 12px;
+  background: var(--jx-surface); border-radius: 6px; padding: 5px 10px; font-size: 12px;
 }
 .slice-link {
   padding: 0;
   border: none;
   background: none;
-  color: #2f6f61;
+  color: var(--jx-primary);
   font: inherit;
   font-weight: 600;
   cursor: pointer;
 }
 
-.error-text { color: #c0392b; font-size: 13px; }
-.empty-block { color: #7ba39a; font-size: 14px; text-align: center; padding: 18px 0; }
+.error-text { color: var(--jx-danger); font-size: 13px; }
+.empty-block { color: var(--jx-text-muted); font-size: 14px; text-align: center; padding: 18px 0; }
 </style>

@@ -341,11 +341,11 @@ function normalizeInteger(value) {
 }
 
 .ghost-btn {
-  border: 1px solid rgba(35, 86, 78, 0.28);
+  border: 1px solid var(--jx-border);
   border-radius: 10px;
   padding: 7px 11px;
   background: transparent;
-  color: #2f7a68;
+  color: var(--jx-primary);
   cursor: pointer;
 }
 
@@ -370,8 +370,8 @@ function normalizeInteger(value) {
 .file-facts[data-level="coarse"],
 .file-facts[data-level="unknown"] { border-left-color: #b43c2f; background: rgba(180, 60, 47, 0.07); }
 
-.ok-text { color: #2f7a68; }
-.warn-text { color: #b43c2f; }
+.ok-text { color: var(--jx-primary); }
+.warn-text { color: var(--jx-danger); }
 
 .dataset-form {
   display: grid;
@@ -407,7 +407,7 @@ function normalizeInteger(value) {
 
 .advanced summary {
   cursor: pointer;
-  color: #5d6f6d;
+  color: var(--jx-text-muted);
 }
 
 .full-width {
@@ -426,7 +426,7 @@ select,
 textarea {
   box-sizing: border-box;
   width: 100%;
-  border: 1px solid rgba(35, 86, 78, 0.18);
+  border: 1px solid var(--jx-border);
   border-radius: 10px;
   padding: 9px 11px;
 }
@@ -444,8 +444,8 @@ textarea {
   border: none;
   border-radius: 10px;
   padding: 8px 12px;
-  background: #2f7a68;
-  color: #fff;
+  background: var(--jx-primary);
+  color: var(--jx-primary-ink);
   cursor: pointer;
 }
 
@@ -455,15 +455,15 @@ textarea {
 }
 
 .muted-text {
-  color: #5d6f6d;
+  color: var(--jx-text-muted);
 }
 
 .error-text {
-  color: #b43c2f;
+  color: var(--jx-danger);
 }
 
 .success-text {
-  color: #2f7a68;
+  color: var(--jx-primary);
 }
 
 @media (max-width: 720px) {

@@ -228,16 +228,16 @@ loadProjects();
   max-width: 860px;
   margin: 0 auto;
   padding: 28px 24px;
-  color: #264b45;
+  color: var(--jx-text);
 }
 .view-header { margin-bottom: 18px; }
 .view-header h1 { margin: 4px 0 6px; font-size: 22px; }
-.kicker { color: #5a7d75; font-size: 13px; margin: 0; }
-.muted-text { color: #5a7d75; font-size: 12px; }
+.kicker { color: var(--jx-text-muted); font-size: 13px; margin: 0; }
+.muted-text { color: var(--jx-text-muted); font-size: 12px; }
 
 .view-body {
-  background: rgba(255, 255, 255, 0.9);
-  border: 1px solid rgba(38, 75, 69, 0.15);
+  background: var(--jx-surface);
+  border: 1px solid var(--jx-border);
   border-radius: 10px;
   padding: 18px 20px;
 }
@@ -247,8 +247,8 @@ loadProjects();
 .toolbar-row label { font-size: 14px; }
 .toolbar-row select {
   padding: 7px 10px; border-radius: 6px;
-  border: 1px solid rgba(38, 75, 69, 0.3); font-size: 13px;
+  border: 1px solid var(--jx-border); font-size: 13px;
 }
 
-.empty-block { margin: 18px 0; text-align: center; color: #5a7d75; font-size: 13px; }
+.empty-block { margin: 18px 0; text-align: center; color: var(--jx-text-muted); font-size: 13px; }
 </style>

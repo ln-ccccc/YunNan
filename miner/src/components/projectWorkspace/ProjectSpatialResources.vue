@@ -519,9 +519,9 @@ function formatFileSize(value) {
   flex-direction: column;
   gap: 14px;
   padding: 18px;
-  border: 1px solid rgba(35, 86, 78, 0.1);
+  border: 1px solid var(--jx-border);
   border-radius: 18px;
-  background: rgba(255, 255, 255, 0.88);
+  background: var(--jx-surface);
   box-shadow: 0 12px 30px rgba(31, 66, 61, 0.08);
 }
 
@@ -564,11 +564,11 @@ function formatFileSize(value) {
 }
 
 .blocked-reason {
-  color: #9a4b1f;
+  color: var(--jx-warning);
 }
 
 .muted-text {
-  color: #5d6f6d;
+  color: var(--jx-text-muted);
 }
 
 .wizard-steps {
@@ -580,15 +580,15 @@ function formatFileSize(value) {
 .wizard-steps span {
   padding: 10px;
   border-radius: 10px;
-  background: #edf2f0;
-  color: #61716e;
+  background: var(--jx-surface-muted);
+  color: var(--jx-text-muted);
   text-align: center;
 }
 
 .wizard-steps span.active,
 .wizard-steps span.done {
-  background: #dff1ea;
-  color: #236b59;
+  background: var(--jx-selected);
+  color: var(--jx-primary);
 }
 
 .wizard-panel {
@@ -596,9 +596,9 @@ function formatFileSize(value) {
   flex-direction: column;
   gap: 12px;
   padding: 14px;
-  border: 1px solid rgba(35, 86, 78, 0.12);
+  border: 1px solid var(--jx-border);
   border-radius: 14px;
-  background: #f8fcfa;
+  background: var(--jx-surface);
 }
 
 .file-input-label {
@@ -610,7 +610,7 @@ function formatFileSize(value) {
 
 .selected-file {
   margin: 0;
-  color: #1f5c4d;
+  color: var(--jx-primary);
 }
 
 .mapping-grid {
@@ -637,7 +637,7 @@ function formatFileSize(value) {
   align-items: center;
   padding: 10px;
   border-radius: 10px;
-  background: #fff;
+  background: var(--jx-surface);
 }
 
 .candidate-item input {
@@ -647,8 +647,8 @@ function formatFileSize(value) {
 .job-item {
   padding: 12px;
   border-radius: 12px;
-  border: 1px solid rgba(35, 86, 78, 0.08);
-  background: #fff;
+  border: 1px solid var(--jx-border);
+  background: var(--jx-surface);
 }
 
 .job-item p {
@@ -661,7 +661,7 @@ progress {
 
 .mine-list-panel {
   padding-top: 14px;
-  border-top: 1px solid rgba(35, 86, 78, 0.12);
+  border-top: 1px solid var(--jx-border);
 }
 
 .mine-list {
@@ -681,9 +681,9 @@ progress {
   gap: 10px;
   align-items: center;
   padding: 12px;
-  border: 1px solid rgba(35, 86, 78, 0.08);
+  border: 1px solid var(--jx-border);
   border-radius: 12px;
-  background: #f7faf8;
+  background: var(--jx-surface);
 }
 
 .mine-item div {
@@ -708,11 +708,11 @@ button {
 input,
 select {
   box-sizing: border-box;
-  border: 1px solid rgba(35, 86, 78, 0.15);
+  border: 1px solid var(--jx-border);
   border-radius: 12px;
   padding: 10px 12px;
-  background: #fff;
-  color: #163030;
+  background: var(--jx-surface);
+  color: var(--jx-text);
 }
 
 button {
@@ -723,21 +723,21 @@ button {
 
 .primary-btn {
   border: none;
-  background: #2f7a68;
-  color: #fff;
+  background: var(--jx-primary);
+  color: var(--jx-primary-ink);
 }
 
 .secondary-btn {
-  border: 1px solid rgba(47, 122, 104, 0.2);
-  background: #eaf6f1;
-  color: #1f5c4d;
+  border: 1px solid var(--jx-border);
+  background: var(--jx-selected);
+  color: var(--jx-primary);
 }
 
 .ghost-btn,
 .link-btn {
   border: none;
   background: transparent;
-  color: #2f7a68;
+  color: var(--jx-primary);
 }
 
 /* 禁用态要看得出来（2026-11-24 浏览器验收）：全局对 button:disabled 只设了鼠标指针，
@@ -750,12 +750,12 @@ button {
 }
 
 .success-text {
-  color: #237a59;
+  color: var(--jx-primary);
   font-weight: 600;
 }
 
 .error-text {
-  color: #b43c2f;
+  color: var(--jx-danger);
   margin: 0;
 }
 

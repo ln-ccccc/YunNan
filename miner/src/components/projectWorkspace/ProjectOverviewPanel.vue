@@ -206,16 +206,16 @@ function formatYearRange(startYear, endYear) {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  border: 1px solid rgba(35, 86, 78, 0.1);
+  border: 1px solid var(--jx-border);
   border-radius: 12px;
   padding: 12px;
-  background: #f4faf7;
+  background: var(--jx-surface-muted);
 }
 
 .summary-card small,
 .muted-text,
 .empty-block {
-  color: #5d6f6d;
+  color: var(--jx-text-muted);
 }
 
 .check-list {
@@ -233,7 +233,7 @@ function formatYearRange(startYear, endYear) {
   gap: 8px;
   border-radius: 10px;
   padding: 10px;
-  background: #f8fcfa;
+  background: var(--jx-surface);
 }
 
 button {
@@ -244,24 +244,24 @@ button {
 }
 
 .secondary-btn {
-  border: 1px solid rgba(47, 122, 104, 0.24);
-  background: #eaf6f1;
-  color: #1f5c4d;
+  border: 1px solid var(--jx-border);
+  background: var(--jx-selected);
+  color: var(--jx-primary);
 }
 
 .ghost-btn {
   border: none;
   background: transparent;
-  color: #2f7a68;
+  color: var(--jx-primary);
 }
 
 .success-text {
-  color: #237a59;
+  color: var(--jx-primary);
 }
 
 .warning-text,
 .error-text {
-  color: #b43c2f;
+  color: var(--jx-danger);
 }
 
 @media (max-width: 900px) {
@@ -278,11 +278,11 @@ button {
 .danger-btn {
   background: rgba(192, 57, 43, 0.1);
   border: 1px solid #c0392b;
-  color: #c0392b;
+  color: var(--jx-danger);
   border-radius: 6px;
   padding: 6px 14px;
   cursor: pointer;
   font-size: 13px;
 }
-.danger-btn:hover { background: #c0392b; color: #fff; }
+.danger-btn:hover { background: var(--jx-danger); color: var(--jx-primary-ink); }
 </style>

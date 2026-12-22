@@ -123,48 +123,48 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.settings-view { max-width: 720px; margin: 0 auto; padding: 28px 24px; color: #264b45; }
+.settings-view { max-width: 720px; margin: 0 auto; padding: 28px 24px; color: var(--jx-text); }
 .view-header { margin-bottom: 18px; }
 .view-header h1 { margin: 4px 0 6px; font-size: 22px; }
-.kicker { color: #5a7d75; font-size: 13px; margin: 0; }
+.kicker { color: var(--jx-text-muted); font-size: 13px; margin: 0; }
 
 .view-body {
-  background: rgba(255, 255, 255, 0.9);
-  border: 1px solid rgba(38, 75, 69, 0.15);
+  background: var(--jx-surface);
+  border: 1px solid var(--jx-border);
   border-radius: 10px;
   padding: 18px 20px;
 }
 
 .info-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; margin-bottom: 14px; }
 .info-card {
-  background: rgba(38, 75, 69, 0.05); border: 1px solid rgba(38, 75, 69, 0.12);
+  background: var(--jx-surface-muted); border: 1px solid var(--jx-border);
   border-radius: 8px; padding: 10px 14px; display: flex; flex-direction: column; gap: 4px;
 }
-.info-card span { font-size: 12px; color: #5a7d75; }
+.info-card span { font-size: 12px; color: var(--jx-text-muted); }
 .info-card strong { font-size: 15px; }
 
-h3 { font-size: 14px; color: #2f6f61; margin: 14px 0 8px; }
+h3 { font-size: 14px; color: var(--jx-primary); margin: 14px 0 8px; }
 
 .module-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .module-list li {
   display: flex; justify-content: space-between; font-size: 13px;
-  background: rgba(38, 75, 69, 0.04); border-radius: 6px; padding: 8px 12px;
+  background: var(--jx-surface-muted); border-radius: 6px; padding: 8px 12px;
 }
 .ok { color: #00a383; }
 .pending { color: #b8860b; }
 
-.muted-text { color: #5a7d75; font-size: 12px; }
+.muted-text { color: var(--jx-text-muted); font-size: 12px; }
 .password-form { display: grid; gap: 10px; margin-top: 6px; max-width: 420px; }
 .pwd-row { display: grid; gap: 4px; }
-.pwd-row label { font-size: 13px; color: #264b45; }
+.pwd-row label { font-size: 13px; color: var(--jx-text); }
 .pwd-row input {
-  padding: 8px 10px; border-radius: 6px; border: 1px solid rgba(38, 75, 69, 0.3); font-size: 13px;
+  padding: 8px 10px; border-radius: 6px; border: 1px solid var(--jx-border); font-size: 13px;
 }
 .primary-btn {
-  background: #2f6f61; color: #fff; border: none; border-radius: 6px;
+  background: var(--jx-primary); color: var(--jx-primary-ink); border: none; border-radius: 6px;
   padding: 8px 18px; cursor: pointer; font-size: 13px; justify-self: start;
 }
 .primary-btn:disabled { cursor: not-allowed; opacity: 0.55; }
-.ok-text { color: #2f6f61; font-size: 13px; }
+.ok-text { color: var(--jx-primary); font-size: 13px; }
 .note { margin-top: 14px; }
 </style>

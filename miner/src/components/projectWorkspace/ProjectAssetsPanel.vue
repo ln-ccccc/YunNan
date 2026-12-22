@@ -169,10 +169,10 @@ button {
 }
 
 select {
-  border: 1px solid rgba(35, 86, 78, 0.18);
+  border: 1px solid var(--jx-border);
   border-radius: 10px;
   padding: 9px 11px;
-  background: #fff;
+  background: var(--jx-surface);
 }
 
 .asset-row {
@@ -180,33 +180,33 @@ select {
   grid-template-columns: minmax(180px, 1.6fr) auto auto minmax(130px, 1fr);
   align-items: center;
   gap: 10px;
-  border: 1px solid rgba(35, 86, 78, 0.1);
+  border: 1px solid var(--jx-border);
   border-radius: 12px;
   padding: 12px;
-  background: #f8fcfa;
+  background: var(--jx-surface);
 }
 
 .asset-error {
   grid-column: 1 / -1;
-  color: #b43c2f;
+  color: var(--jx-danger);
 }
 
 .muted-text,
 .empty-block {
-  color: #5d6f6d;
+  color: var(--jx-text-muted);
 }
 
 .status-pill {
   border-radius: 999px;
   padding: 3px 8px;
-  background: #edf7f3;
-  color: #1f5c4d;
+  background: var(--jx-selected);
+  color: var(--jx-primary);
   font-size: 12px;
 }
 
 .status-pill[data-status='failed'] {
   background: #fff0ee;
-  color: #b43c2f;
+  color: var(--jx-danger);
 }
 
 .primary-btn,
@@ -218,18 +218,18 @@ select {
 
 .primary-btn {
   border: none;
-  background: #2f7a68;
-  color: #fff;
+  background: var(--jx-primary);
+  color: var(--jx-primary-ink);
 }
 
 .secondary-btn {
-  border: 1px solid rgba(47, 122, 104, 0.24);
-  background: #eaf6f1;
-  color: #1f5c4d;
+  border: 1px solid var(--jx-border);
+  background: var(--jx-selected);
+  color: var(--jx-primary);
 }
 
 .error-text {
-  color: #b43c2f;
+  color: var(--jx-danger);
 }
 
 @media (max-width: 840px) {
