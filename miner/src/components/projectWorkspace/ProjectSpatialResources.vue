@@ -22,9 +22,9 @@
       <section v-if="wizardStep === 2" class="wizard-panel">
         <label class="file-input-label">
           选择矿山文件
-          <input type="file" accept=".kml,.geojson,.json" :disabled="busy || !canConfigure" @change="handleMineFile" />
+          <input type="file" accept=".kml,.kmz,.geojson,.json" :disabled="busy || !canConfigure" @change="handleMineFile" />
         </label>
-        <p class="muted-text">支持 KML、GeoJSON，最大 50 MB。预览确认后会导入文件中的全部矿山。</p>
+        <p class="muted-text">KML、GeoJSON 上限 50 MiB。KMZ 上限 44 MiB，限一个未加密的单图层 KML，解压后不超过 50 MiB。预览确认后会导入文件中的全部矿山。</p>
         <p v-if="mineFileName" class="selected-file">已选择：{{ mineFileName }}</p>
 
         <div v-if="minePreview" class="mapping-grid">
@@ -357,6 +357,7 @@ function handleBasemapUpload(event) {
 }
 
 const wizardStep = ref(2);
+let readRevision = 0;
 const mineFileName = ref('');
 const mineFileContent = ref('');
 const localError = ref('');
@@ -419,29 +420,44 @@ function syncWizardStep({ refreshCandidates = false } = {}) {
   }
 }
 
+// KMZ 通过既有 JSON 接口传输，Base64 后仍须低于 BFF 的 60 MiB 限制。
+function readKmz(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.slice(reader.result.indexOf(',') + 1));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
 async function handleMineFile(event) {
   const file = event?.target?.files?.[0];
   if (!file) return;
 
+  const revision = ++readRevision;
   emit('clear-mine-preview');
   localError.value = '';
   mineFileName.value = '';
   mineFileContent.value = '';
 
-  if (file.size > MAX_MINE_FILE_BYTES) {
-    localError.value = '矿山文件不能超过 50 MB';
+  const kmz = /\.kmz$/i.test(file.name);
+  if (file.size > (kmz ? 44 * 1024 * 1024 : MAX_MINE_FILE_BYTES)) {
+    localError.value = kmz ? 'KMZ 原包不能超过 44 MiB' : '矿山文件不能超过 50 MiB';
     event.target.value = '';
     return;
   }
 
   try {
+    const content = await (kmz ? readKmz(file) : file.text());
+    if (revision !== readRevision) return;
     mineFileName.value = file.name;
-    mineFileContent.value = await file.text();
+    mineFileContent.value = content;
     emit('preview-mine', {
       filename: mineFileName.value,
       content: mineFileContent.value,
     });
   } catch (error) {
+    if (revision !== readRevision) return;
     localError.value = error?.message || '矿山文件读取失败，请重新选择文件';
   }
 }
